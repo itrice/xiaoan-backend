@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: xiaoan-qa
-  labels:
-    app.kubernetes.io/name: xiaoan-backend
-    app.kubernetes.io/environment: qa
