@@ -28,12 +28,6 @@
         "deployment": "xiaoan-backend",
         "manifestsPath": "deploy/k8s/overlays/dev"
       },
-      "qa": {
-        "branch": "qa",
-        "namespace": "xiaoan-qa",
-        "deployment": "xiaoan-backend",
-        "manifestsPath": "deploy/k8s/overlays/qa"
-      },
       "production": {
         "branch": "main",
         "namespace": "xiaoan-prod",

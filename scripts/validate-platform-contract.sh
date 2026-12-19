@@ -39,10 +39,6 @@ jq -e '
   (.deploy.environments.dev.namespace | type == "string" and length > 0) and
   (.deploy.environments.dev.deployment | type == "string" and length > 0) and
   (.deploy.environments.dev.manifestsPath | type == "string" and length > 0) and
-  (.deploy.environments.qa.branch == "qa") and
-  (.deploy.environments.qa.namespace | type == "string" and length > 0) and
-  (.deploy.environments.qa.deployment | type == "string" and length > 0) and
-  (.deploy.environments.qa.manifestsPath | type == "string" and length > 0) and
   (.deploy.environments.production.branch == "main") and
   (.deploy.environments.production.namespace | type == "string" and length > 0) and
   (.deploy.environments.production.deployment | type == "string" and length > 0) and
