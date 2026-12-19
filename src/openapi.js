@@ -3570,6 +3570,10 @@ const TAGS = [
     description: "语文生字词与英语单词的录入、到期复习清单、批量勾选和听写出题。"
   },
   {
+    name: "学习",
+    description: "M1 服务端驱动的学习会话、幂等事件与不透明音频授权。"
+  },
+  {
     name: "家庭",
     description: "家庭注册、家长会话、孩子档案与家庭级审计。"
   },
@@ -3578,6 +3582,37 @@ const TAGS = [
     description: "平台管理员登录、邀请码和家庭配额管理。"
   }
 ];
+
+const familySessionHeader = {
+  name: "x-family-session",
+  in: "header",
+  required: true,
+  schema: { type: "string" }
+};
+
+const learningSessionSchema = {
+  type: "object",
+  required: ["session", "progress", "task", "allowedActions", "completed"],
+  properties: {
+    session: {
+      type: "object",
+      required: ["id", "kind", "subject", "status", "policyVersion"],
+      additionalProperties: true
+    },
+    progress: {
+      type: "object",
+      required: ["total", "completed"],
+      additionalProperties: true
+    },
+    task: {
+      anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }]
+    },
+    allowedActions: { type: "array", items: { type: "string" } },
+    completed: { type: "boolean" },
+    result: { type: "object", additionalProperties: true }
+  },
+  additionalProperties: true
+};
 
 const components = {
   schemas: {
@@ -3715,6 +3750,94 @@ const paths = {
           ref("Health"),
           { ok: true, schemaVersion: 17, toolCount: 9 }
         )
+      }
+    }
+  },
+  "/api/learning/v2/sessions": {
+    post: {
+      tags: ["学习"],
+      summary: "创建学习会话",
+      description: "由后端根据登录家庭与当前孩子的到期内容和教材选择会话；请求体不能指定租户或孩子。",
+      operationId: "createLearningSession",
+      parameters: [familySessionHeader],
+      requestBody: requestBody({
+        type: "object",
+        required: ["kind", "subject"],
+        properties: {
+          kind: { type: "string", enum: ["math", "dictation"] },
+          subject: { type: "string", enum: ["math", "chinese", "english"] },
+          requestId: { type: "string", minLength: 1, maxLength: 200 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("学习会话与当前任务", learningSessionSchema),
+        401: errorResponse("需要有效的家庭会话"),
+        422: errorResponse("会话类型、学科或当前孩子内容不可用")
+      }
+    }
+  },
+  "/api/learning/v2/sessions/{sessionId}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取并恢复学习会话",
+      description: "会话、任务、当前页面和允许动作均由学习后端生成。跨家庭或跨孩子返回不可见错误。",
+      operationId: "getLearningSession",
+      parameters: [
+        familySessionHeader,
+        { name: "sessionId", in: "path", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("当前学习会话", learningSessionSchema),
+        404: errorResponse("学习会话不存在或无权访问")
+      }
+    }
+  },
+  "/api/learning/v2/sessions/{sessionId}/events": {
+    post: {
+      tags: ["学习"],
+      summary: "提交学习动作",
+      description: "只提交原始动作和作答，不能提交独立完成或掌握结论。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
+      operationId: "submitLearningEvent",
+      parameters: [
+        familySessionHeader,
+        { name: "sessionId", in: "path", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["eventId", "kind"],
+        properties: {
+          eventId: { type: "string", minLength: 1, maxLength: 200 },
+          kind: {
+            type: "string",
+            enum: ["request_hint", "reveal_answer", "submit_answer", "pause", "resume", "end_session"]
+          },
+          payload: { type: "object", additionalProperties: true }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的学习会话与可选反馈", learningSessionSchema),
+        404: errorResponse("学习会话不存在或无权访问"),
+        409: errorResponse("事件与当前会话状态冲突")
+      }
+    }
+  },
+  "/api/learning/v2/audio/{audioId}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取听写音频",
+      description: "audioId 必须由当前孩子、会话与任务签发；浏览器家庭会话不能访问其他家庭音频。",
+      operationId: "getLearningAudio",
+      parameters: [
+        familySessionHeader,
+        { name: "audioId", in: "path", required: true, schema: { type: "string" } },
+        { name: "format", in: "query", required: false, schema: { type: "string", enum: ["mp3", "ogg"], default: "mp3" } }
+      ],
+      responses: {
+        200: binaryResponse("授权的听写音频", "audio/*"),
+        401: errorResponse("需要有效的家庭会话"),
+        404: errorResponse("音频不存在、已过期或无权访问")
       }
     }
   },

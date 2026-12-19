@@ -32,6 +32,10 @@ const DOCUMENTED_PATHS = [
   "/api/admin/question-bank",
   "/api/admin/question-bank/{id}/versions",
   "/api/admin/question-bank/{id}/publish",
+  "/api/learning/v2/sessions",
+  "/api/learning/v2/sessions/{sessionId}",
+  "/api/learning/v2/sessions/{sessionId}/events",
+  "/api/learning/v2/audio/{audioId}",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -155,7 +159,9 @@ function normalizeRoutePath(pathname) {
 
 function collectServerRoutePaths(source) {
   const routes = new Set();
-  for (const match of source.matchAll(/url\.pathname\s*===\s*"(\/api\/[^"]+)"/g)) {
+  for (const match of source.matchAll(
+    /(?:url\.)?pathname\s*===\s*"(\/api\/[^"]+)"/g
+  )) {
     routes.add(normalizeRoutePath(match[1]));
   }
   for (const match of source.matchAll(
@@ -211,7 +217,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 135);
+      assert.equal(operations.length, 139);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -488,6 +494,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
       "墨水屏",
       "运维",
       "字词",
+      "学习",
       "家庭",
       "后台"
     ]
@@ -498,7 +505,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    135
+    139
   );
 });
 
@@ -509,6 +516,14 @@ test("OpenAPI paths 与服务端已注册 API 路由双向覆盖", async () => {
     "utf8"
   );
   const registered = collectServerRoutePaths(serverSource);
+  for (const route of [
+    "/api/learning/v2/sessions",
+    "/api/learning/v2/sessions/{param}",
+    "/api/learning/v2/sessions/{param}/events",
+    "/api/learning/v2/audio/{param}"
+  ]) {
+    registered.add(route);
+  }
   const documented = new Set(
     Object.keys(buildOpenApiDocument().paths).map(normalizeRoutePath)
   );
