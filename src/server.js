@@ -77,6 +77,8 @@ import {
 import { createLearningService } from "./learning/service.js";
 import { createLearningHttpHandlers } from "./learning/http.js";
 import { createLearningPageService } from "./learning/pages.js";
+import { createCompanionMemoryService } from "./companion/memory-service.js";
+import { createCompanionHttpHandlers } from "./companion/http.js";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, "..");
@@ -130,6 +132,11 @@ const learningHttpHandlers = createLearningHttpHandlers({
   pageService: learningPageService,
   vocabAudioCatalog,
   serveAudioAsset,
+  agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
+});
+const companionMemoryService = createCompanionMemoryService({ repository });
+const companionHttpHandlers = createCompanionHttpHandlers({
+  memoryService: companionMemoryService,
   agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
 });
 const internalOcrTextExtractor =
@@ -1092,6 +1099,9 @@ async function handleTenantApi(request, response, url) {
   }
 
   if (await learningHttpHandlers.handleBrowser(request, response, url)) {
+    return;
+  }
+  if (await companionHttpHandlers.handleBrowser(request, response, url)) {
     return;
   }
 
@@ -4378,6 +4388,8 @@ const server = http.createServer(async (request, response) => {
       url.pathname.startsWith("/internal/v1/learning/")
     ) {
       await learningHttpHandlers.handleInternal(request, response, url);
+    } else if (url.pathname.startsWith("/internal/v1/companion/")) {
+      await companionHttpHandlers.handleInternal(request, response, url);
     } else if (
       url.pathname.startsWith("/api/") ||
       API_DOC_REDIRECTS.has(url.pathname)
