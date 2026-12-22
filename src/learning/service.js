@@ -722,6 +722,20 @@ export function createLearningService({
     };
   }
 
+  function nextPendingTask(sessionId, currentTaskId) {
+    const currentTask = getTaskRow(currentTaskId);
+    if (!currentTask) return null;
+    return (
+      db
+        .prepare(
+          `SELECT id, position FROM learning_tasks
+           WHERE session_id = ? AND status = 'pending' AND position > ?
+           ORDER BY position ASC LIMIT 1`
+        )
+        .get(sessionId, currentTask.position) || null
+    );
+  }
+
   function buildSessionView(session) {
     const progress = countSessionTasks(session.id);
     const task = getTaskRow(session.currentTaskId);
@@ -743,11 +757,21 @@ export function createLearningService({
         completed: session.status === "completed"
       };
     }
+    const hasNextDictationTask =
+      session.kind === "dictation" &&
+      Boolean(nextPendingTask(session.id, session.currentTaskId));
     const allowedActions =
       session.status === "paused"
         ? ["resume", "end_session"]
         : session.status === "active"
-          ? ["request_hint", "reveal_answer", "submit_answer", "pause", "end_session"]
+          ? [
+              "request_hint",
+              "reveal_answer",
+              "submit_answer",
+              "pause",
+              "end_session",
+              ...(hasNextDictationTask ? ["next_item"] : [])
+            ]
           : [];
     return {
       session: {
@@ -1294,6 +1318,45 @@ export function createLearningService({
         const task = getTaskRow(session.currentTaskId);
         if (!task || task.sessionId !== session.id) {
           fail(409, "LEARNING_TASK_NOT_AVAILABLE", "当前没有可继续的学习任务");
+        }
+
+        if (eventKind === "next_item") {
+          if (session.kind !== "dictation") {
+            fail(422, "LEARNING_NEXT_ITEM_UNSUPPORTED", "只有听写会话支持“下一个”");
+          }
+          const nextTask = nextPendingTask(session.id, task.id);
+          if (!nextTask) {
+            fail(409, "LEARNING_NO_NEXT_ITEM", "当前已经是最后一项");
+          }
+          db.prepare(
+            `UPDATE learning_tasks
+             SET status = 'skipped', completed_at = ?
+             WHERE id = ? AND status IN ('pending', 'presented')`
+          ).run(receivedAt, task.id);
+          db.prepare(
+            `UPDATE learning_tasks
+             SET status = 'presented', presented_at = COALESCE(presented_at, ?)
+             WHERE id = ? AND status = 'pending'`
+          ).run(receivedAt, nextTask.id);
+          db.prepare(
+            `UPDATE learning_sessions SET current_task_id = ?, updated_at = ?
+             WHERE id = ?`
+          ).run(nextTask.id, receivedAt, session.id);
+          const result = buildSessionView({
+            ...session,
+            currentTaskId: nextTask.id,
+            updatedAt: receivedAt
+          });
+          writeReceipt({
+            eventId,
+            session,
+            taskId: task.id,
+            eventKind,
+            result,
+            createdAt: receivedAt
+          });
+          db.exec("COMMIT");
+          return result;
         }
 
         if (

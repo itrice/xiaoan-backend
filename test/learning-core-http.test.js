@@ -276,6 +276,36 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     const familyId = family.payload.family.id;
     const studentId = family.payload.students[0].id;
     seedLearningContent(server.databasePath, familyId, studentId);
+    {
+      const db = new DatabaseSync(server.databasePath);
+      try {
+        const timestamp = "2026-12-01T00:00:00.000Z";
+        const bookTermId = Number(
+          db.prepare(
+            `INSERT INTO en_terms (
+              term, phonetic, pos, meaning_zh, example_en, example_zh,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            "book",
+            "/bʊk/",
+            "n.",
+            "书",
+            "This is a book.",
+            "这是一本书。",
+            timestamp,
+            timestamp
+          ).lastInsertRowid
+        );
+        db.prepare(
+          `INSERT INTO vocab_items (
+            student_id, subject, term_id, due_at, status, created_at, updated_at
+          ) VALUES (?, 'english', ?, ?, 'active', ?, ?)`
+        ).run(studentId, bookTermId, "2026-12-18", timestamp, timestamp);
+      } finally {
+        db.close();
+      }
+    }
     const devicePublicId = "dev_learning_http_0001";
     seedDevice(server.databasePath, {
       familyId,
@@ -464,6 +494,7 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
       dictation.payload.allowed_actions.includes("request_audio_replay"),
       true
     );
+    assert.equal(dictation.payload.allowed_actions.includes("next_item"), true);
     const audio = await rawFetch(
       `${baseUrl}/internal/v1/learning/audio/${audioId}?rate=normal`,
       { headers }
@@ -490,6 +521,25 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(replayAudio.response.status, 200);
     assert.equal(replayAudio.payload.session.presentation.audio_id, audioId);
     assert.equal(replayAudio.payload.session.presentation.rate, "normal");
+
+    const nextItem = await requestJson(
+      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "idempotency-key": "evt_next_item_01"
+        },
+        body: {
+          event_id: "evt_next_item_01",
+          name: "next_item",
+          payload: { source: "voice" }
+        }
+      }
+    );
+    assert.equal(nextItem.response.status, 200);
+    assert.notEqual(nextItem.payload.session.presentation.audio_id, audioId);
+    assert.ok(nextItem.payload.session.presentation.audio_id);
 
     const submitted = await requestJson(
       `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,

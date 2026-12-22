@@ -24,7 +24,8 @@ const INTERNAL_EVENT_KINDS = Object.freeze({
   reveal_answer: "reveal_answer",
   submit_result: "submit_answer",
   submit_answer: "submit_answer",
-  request_audio_replay: "request_audio_replay"
+  request_audio_replay: "request_audio_replay",
+  next_item: "next_item"
 });
 
 class LearningHttpError extends Error {
