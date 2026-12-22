@@ -1008,6 +1008,9 @@ export function createLearningService({
     const dictationPhonetic = audio?.phonetic || content.phonetic;
     const dictationWord = audio?.term || content.term;
     const displayAnswer = audio?.displayTerm || content.term;
+    const dictationCueText = String(
+      session.subject === "chinese" ? dictationPhonetic : content.meaning
+    ).trim();
     const hint =
       task.hintLevel <= 0
         ? ""
@@ -1036,6 +1039,14 @@ export function createLearningService({
             : "listen_to_write",
         audioId: audio?.audioId || null,
         audioExpiresAt: audio?.expiresAt || null,
+        ...(dictationCueText
+          ? {
+              dictationCue: {
+                type: session.subject === "chinese" ? "pinyin" : "meaning",
+                text: dictationCueText
+              }
+            }
+          : {}),
         hint,
         ...(showAnswer
           ? {

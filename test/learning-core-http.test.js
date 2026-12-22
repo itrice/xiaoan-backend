@@ -757,7 +757,7 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     const mathEtag = mathPageResponse.headers.get("etag");
     assert.ok(mathEtag);
     assert.equal(mathPageResponse.headers.get("x-etag"), mathEtag);
-    assert.equal(mathPageResponse.headers.get("x-layout-version"), "eink-learning-v1");
+    assert.equal(mathPageResponse.headers.get("x-layout-version"), "eink-learning-v2");
     assert.match(
       mathPageResponse.headers.get("cache-control"),
       /private.*no-transform/
@@ -896,14 +896,15 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
         byId.get(englishPageId).render_payload_json.includes("apple"),
         false
       );
-      assert.equal(
-        byId.get(englishPageId).render_payload_json.includes("苹果"),
-        false
-      );
+      assert.equal(byId.get(englishPageId).render_payload_json.includes("苹果"), true);
       assert.equal(byId.get(chinesePageId).page_type, "dictation_prompt");
       assert.equal(
         byId.get(chinesePageId).render_payload_json.includes("春天"),
         false
+      );
+      assert.equal(
+        byId.get(chinesePageId).render_payload_json.includes("chūn tiān"),
+        true
       );
       assert.equal(byId.get(hintPageId).page_type, "math_hint");
       assert.match(byId.get(hintPageId).render_payload_json, /分母不变/);

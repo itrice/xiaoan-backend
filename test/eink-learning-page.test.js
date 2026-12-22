@@ -43,3 +43,23 @@ test("学习页面拒绝空内容和超出单页可读范围的内容", async ()
       error.code === "LEARNING_PAGE_TEXT_TOO_LONG"
   );
 });
+
+test("听写页面可显示带声调的语文拼音和英语中文释义", () => {
+  const chineseSvg = buildLearningPageSvg({
+    headerLeft: "语文 · 词语听写",
+    headerRight: "1/12",
+    body: "拼音：chūn tiān\n\n请听语音，在纸上写出对应的词语。",
+    footer: "听不清可语音请求重听"
+  });
+  assert.match(chineseSvg, /拼音：chūn tiān/);
+  assert.doesNotMatch(chineseSvg, /春天/);
+
+  const englishSvg = buildLearningPageSvg({
+    headerLeft: "英语 · 单词听写",
+    headerRight: "1/12",
+    body: "中文释义：苹果\n\n请听语音，在纸上写出对应的单词。",
+    footer: "听不清可语音请求重听"
+  });
+  assert.match(englishSvg, /中文释义：苹果/);
+  assert.doesNotMatch(englishSvg, /apple/i);
+});
