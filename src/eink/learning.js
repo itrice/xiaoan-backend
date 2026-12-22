@@ -15,7 +15,7 @@ import {
   truncateWithEllipsis
 } from "./text-layout.js";
 
-export const EINK_LEARNING_LAYOUT_VERSION = "eink-learning-v1";
+export const EINK_LEARNING_LAYOUT_VERSION = "eink-learning-v2";
 
 const HEADER = Object.freeze({ leftX: 24, rightX: 776, baseline: 42 });
 const DIVIDER_Y = 64;

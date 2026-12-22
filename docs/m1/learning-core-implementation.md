@@ -268,7 +268,7 @@ If-None-Match: "<last-etag>"   # 可选
 响应约束：
 
 - `200`：`application/octet-stream`、恰好 48,000 字节、800×480、1bpp、MSB 在左、`0=黑/1=白`、无 `Content-Encoding`；
-- 返回 `ETag` / `X-Etag`、`X-Layout-Version: eink-learning-v1` 和 `Cache-Control: private, no-cache, no-transform`；
+- 返回 `ETag` / `X-Etag`、`X-Layout-Version: eink-learning-v2` 和 `Cache-Control: private, no-cache, no-transform`；
 - `If-None-Match` 命中同一帧时返回 `304` 且无 body；
 - 参数错误/越权不是位图：不存在或跨设备/家庭/孩子返回 `404 LEARNING_PAGE_NOT_FOUND`；设备绑定失效返回 `403 LEARNING_DEVICE_BINDING_INVALID`；会话或任务已切换/完成返回 `409 LEARNING_PAGE_STALE`；授权或会话过期返回 `410 LEARNING_PAGE_EXPIRED`；
 - 页面授权由认证后的设备绑定二次校验，不能只凭 `page_id`；改绑孩子、跨设备、吊销设备和解绑均立即失效；
@@ -281,7 +281,7 @@ If-None-Match: "<last-etag>"   # 可选
 | `math_question` | 数学当前任务、无提示、未揭示答案 | 当前题面；若只有图片而无安全文字题面，不签发页面 |
 | `math_hint` | 数学当前任务已请求提示、未揭示答案 | 后端返回的当前提示文本，提示后作答不记独立掌握 |
 | `math_retry` | 数学当前任务已揭示答案 | 只显示“独立重做”引导，不在新页面重复答案解析 |
-| `dictation_prompt` | 英语/语文听写任务、未揭示答案 | 听取指令或当前安全提示；不包含单词拼写、汉字/词语答案或释义答案 |
+| `dictation_prompt` | 英语/语文听写任务、未揭示答案 | 语文显示带声调拼音，英语显示对应中文释义，并显示听取指令或当前安全提示；不包含英语单词拼写或语文词语答案 |
 
 页面状态与服务端当前任务强绑定：请求提示、揭示答案、进入下一任务、暂停/恢复、结束或超时都会使旧状态页面失效；重新获取会话时只返回仍匹配当前状态的页面。旧 `/api/eink/*` 保留给旧路径和兼容调试，不作为新 Agent 主链路。
 

@@ -127,18 +127,27 @@ function buildPageSpec(domainView) {
   }
   const chinese = session.subject === "chinese";
   const hint = String(presentation.hint || "").trim();
+  const cue = presentation.dictationCue;
+  const cueText = String(cue?.text || "").trim();
+  const cueLabel = cue?.type === "pinyin" ? "拼音" : "中文释义";
+  const instruction = chinese
+    ? "请听语音，在纸上写出对应的词语。"
+    : "请听语音，在纸上写出对应的单词。";
+  const bodyLines = [];
+  if (cueText) {
+    bodyLines.push(`${cueLabel}：${cueText}`);
+  }
+  if (hint && (!cueText || !hint.includes(cueText))) {
+    bodyLines.push(`提示：${hint}`);
+  }
+  bodyLines.push(instruction);
   return {
     ...common,
     pageType: "dictation_prompt",
     renderModel: {
       headerLeft: chinese ? "语文 · 词语听写" : "英语 · 单词听写",
       headerRight: common.headerRight,
-      body:
-        hint
-          ? `提示：${hint}`
-          : chinese
-            ? "请听语音，在纸上写下听到的词语。"
-            : "请听语音，在纸上写下听到的单词。",
+      body: bodyLines.join("\n\n"),
       footer: "听不清可语音请求重听；写完后在网页或手机核对"
     }
   };
