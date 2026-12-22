@@ -3620,6 +3620,39 @@ const M1_LEARNING_PAGES_CHECKSUM_SOURCE = JSON.stringify({
   payload: "safe_server_snapshot"
 });
 
+const M2_COMPANION_MEMORY_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS companion_memories (
+    id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    category TEXT NOT NULL CHECK (
+      category IN ('interest', 'preference', 'goal', 'important_experience')
+    ),
+    content TEXT NOT NULL CHECK (length(content) BETWEEN 2 AND 200),
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK (
+      status IN ('proposed', 'confirmed', 'archived')
+    ),
+    source TEXT NOT NULL CHECK (
+      source IN ('student', 'guardian', 'agent')
+    ),
+    created_by_type TEXT NOT NULL CHECK (
+      created_by_type IN ('student', 'guardian', 'agent')
+    ),
+    confirmed_by_type TEXT CHECK (
+      confirmed_by_type IN ('student', 'guardian')
+    ),
+    confirmed_at TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_companion_memories_owner
+  ON companion_memories(family_id, student_id, status, updated_at);
+`;
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -4275,6 +4308,26 @@ export const SCHEMA_MIGRATIONS = [
         "render_layout_version",
         "render_payload_json",
         "expires_at"
+      ]);
+    }
+  },
+  {
+    version: 35,
+    name: "m2_companion_memories",
+    checksumSource: M2_COMPANION_MEMORY_SCHEMA_SQL,
+    up(db) {
+      db.exec(M2_COMPANION_MEMORY_SCHEMA_SQL);
+      assertRequiredColumns(db, "companion_memories", [
+        "id",
+        "family_id",
+        "student_id",
+        "category",
+        "content",
+        "status",
+        "source",
+        "confirmed_by_type",
+        "created_at",
+        "updated_at"
       ]);
     }
   }
