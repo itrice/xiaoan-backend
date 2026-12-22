@@ -638,3 +638,52 @@ test("家长可信复核纸笔听写可作为独立证据，内部服务不能�
     fixture.repository.close();
   }
 });
+
+test("最后一项听写收到“下一个”时自动完成并保留幂等结果", () => {
+  const fixture = createFixture();
+  try {
+    addEnglishWord(fixture.repository, fixture.student, "friend");
+    addEnglishWord(fixture.repository, fixture.student, "apple");
+    const session = fixture.service.createSession(fixture.context, {
+      kind: "dictation",
+      subject: "english"
+    });
+    assert.equal(session.allowedActions.includes("next_item"), true);
+    assert.equal(session.allowedActions.includes("complete_session"), true);
+
+    const second = fixture.service.appendEvent(
+      fixture.context,
+      session.session.id,
+      { eventId: "evt_auto_finish_next_1", kind: "next_item" }
+    );
+    assert.equal(second.session.id, session.session.id);
+    assert.equal(second.allowedActions.includes("next_item"), false);
+    assert.equal(second.allowedActions.includes("complete_session"), true);
+
+    const finished = fixture.service.appendEvent(
+      fixture.context,
+      session.session.id,
+      { eventId: "evt_auto_finish_next_2", kind: "next_item" }
+    );
+    assert.equal(finished.session.status, "completed");
+    assert.equal(finished.completed, true);
+    assert.equal(finished.task, null);
+    assert.equal(
+      fixture.repository.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM learning_tasks WHERE session_id = ? AND status = 'skipped'"
+        )
+        .get(session.session.id).count,
+      2
+    );
+
+    const replayed = fixture.service.appendEvent(
+      fixture.context,
+      session.session.id,
+      { eventId: "evt_auto_finish_next_2", kind: "next_item" }
+    );
+    assert.deepEqual(replayed, finished);
+  } finally {
+    fixture.repository.close();
+  }
+});

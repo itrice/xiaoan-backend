@@ -29,7 +29,7 @@
 | `src/learning/http.js` | 浏览器 API、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33/v34/v35/v36 | 加法建立 `learning_*`、音频授权和页面授权表；v36 增加数学流程阶段、知识缺口和终端扫码绑定申请 |
+| `src/migrations.js` v33/v34/v36/v37 | 加法建立 `learning_*`、音频授权、页面授权和终端扫码绑定；v36 增加语文固定组词听写，v37 增加数学流程阶段与知识缺口 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
@@ -59,11 +59,15 @@ v34 新增：
 
 v35 新增：
 
+- `companion_memories` 保存孩子可确认、修改、归档的伙伴记忆；与 learning 表隔离。
+
+v36 新增：
+
 - `zh_occurrences.dictation_word` / `dictation_pinyin` 保存每个生字 occurrence 的固定组词及拼音；
 - `learning_audio_grants.display_term` / `phonetic` 保存本次听写的展示标签和固定组词拼音快照，错词修复沿用同一快照；
 - 中文听写选词先在“同一教材 × 同一单元”内按词语覆盖过滤生字，再应用会话数量上限；未覆盖生字朗读固定组词，展示“力（力量）”，标准答案使用“力量”，掌握轨道仍归原生字词条。
 
-v36 新增：
+v37 新增：
 
 - `learning_sessions.focus_json` 保存本次最小知识缺口、选择原因和修补轮次；
 - `learning_tasks.learning_phase` 区分 `diagnostic / repair / independent / transfer / retention`，`knowledge_point` 绑定当前知识点；
