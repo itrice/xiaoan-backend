@@ -111,23 +111,40 @@ jobs:
       - name: Build and push image
         id: image
         env:
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALIYUN_ACR_IMAGE: ${{ vars.ALIYUN_ACR_IMAGE }}
+          ALIYUN_ACR_USERNAME: ${{ secrets.ALIYUN_ACR_USERNAME }}
+          ALIYUN_ACR_PASSWORD: ${{ secrets.ALIYUN_ACR_PASSWORD }}
           IMAGE_NAME: ${{ needs.validate.outputs.image_name }}
           IMAGE_CONTEXT: ${{ needs.validate.outputs.image_context }}
           DOCKERFILE: ${{ needs.validate.outputs.dockerfile }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -z "${ALIYUN_ACR_IMAGE}" || -z "${ALIYUN_ACR_USERNAME}" || -z "${ALIYUN_ACR_PASSWORD}" ]]; then
+            echo "Missing Aliyun ACR configuration: set repository variable ALIYUN_ACR_IMAGE and secrets ALIYUN_ACR_USERNAME/ALIYUN_ACR_PASSWORD." >&2
+            exit 1
+          fi
+          if [[ "${ALIYUN_ACR_IMAGE}" != */*/* || "${ALIYUN_ACR_IMAGE}" == *" "* ]]; then
+            echo "ALIYUN_ACR_IMAGE must be a full repository such as registry.cn-hangzhou.aliyuncs.com/<namespace>/xiaoan-backend." >&2
+            exit 1
+          fi
+
           image_tag="sha-${GITHUB_SHA::12}"
           metadata_file="${RUNNER_TEMP}/docker-metadata.json"
+          aliyun_registry="${ALIYUN_ACR_IMAGE%%/*}"
+          aliyun_image="${ALIYUN_ACR_IMAGE}:${image_tag}"
 
-          printf '%s' "${REGISTRY_TOKEN}" |
-            docker login ghcr.io --username "${REGISTRY_USER}" --password-stdin
+          printf '%s' "${GHCR_TOKEN}" |
+            docker login ghcr.io --username "${GHCR_USER}" --password-stdin
+          printf '%s' "${ALIYUN_ACR_PASSWORD}" |
+            docker login "${aliyun_registry}" --username "${ALIYUN_ACR_USERNAME}" --password-stdin
 
           docker buildx build \
             --file "${DOCKERFILE}" \
             --tag "${IMAGE_NAME}:${image_tag}" \
+            --tag "${aliyun_image}" \
             --push \
             --metadata-file "${metadata_file}" \
             "${IMAGE_CONTEXT}"
@@ -138,7 +155,7 @@ jobs:
             exit 1
           fi
 
-          echo "image=${IMAGE_NAME}:${image_tag}" >> "${GITHUB_OUTPUT}"
+          echo "image=${aliyun_image}" >> "${GITHUB_OUTPUT}"
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
   deploy:
@@ -156,7 +173,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: read
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -181,22 +197,29 @@ jobs:
           set -euo pipefail
           kubectl apply -f "${MANIFESTS_PATH}/namespace.yaml"
 
-      - name: Refresh GHCR pull credential
+      - name: Refresh Aliyun ACR pull credential
         shell: bash
         env:
           NAMESPACE: ${{ needs.validate.outputs.namespace }}
           PULL_SECRET: ${{ needs.validate.outputs.pull_secret }}
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_URI: ${{ needs.build.outputs.image }}
+          REGISTRY_USER: ${{ secrets.ALIYUN_ACR_PULL_USERNAME || secrets.ALIYUN_ACR_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.ALIYUN_ACR_PULL_PASSWORD || secrets.ALIYUN_ACR_PASSWORD }}
         run: |
           set -euo pipefail
+          if [[ -z "${IMAGE_URI}" || -z "${REGISTRY_USER}" || -z "${REGISTRY_TOKEN}" ]]; then
+            echo "Missing Aliyun ACR pull configuration." >&2
+            exit 1
+          fi
+          registry_host="${IMAGE_URI%%/*}"
           umask 077
           docker_config="$(mktemp)"
           trap 'rm -f "${docker_config}"' EXIT
           jq -n \
+            --arg registry "${registry_host}" \
             --arg username "${REGISTRY_USER}" \
             --arg password "${REGISTRY_TOKEN}" \
-            '{auths: {"ghcr.io": {username: $username, password: $password, auth: ([$username, $password] | join(":") | @base64)}}}' \
+            '{auths: {($registry): {username: $username, password: $password, auth: ([$username, $password] | join(":") | @base64)}}}' \
             > "${docker_config}"
 
           kubectl -n "${NAMESPACE}" create secret generic "${PULL_SECRET}" \
