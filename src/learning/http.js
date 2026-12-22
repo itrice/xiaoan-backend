@@ -274,6 +274,33 @@ export function createLearningHttpHandlers({
       return true;
     }
 
+    if (
+      request.method === "GET" &&
+      pathname === "/api/learning/v2/progress"
+    ) {
+      sendJson(response, 200, service.getProgress(request.tenantContext));
+      return true;
+    }
+
+    if (
+      request.method === "GET" &&
+      pathname === "/api/learning/v2/reports/weekly"
+    ) {
+      const to =
+        url.searchParams.get("to") ||
+        url.searchParams.get("end") ||
+        new Date().toISOString();
+      const from =
+        url.searchParams.get("from") ||
+        new Date(Date.parse(to) - 6 * 24 * 60 * 60 * 1000).toISOString();
+      sendJson(
+        response,
+        200,
+        service.buildWeeklyReport(request.tenantContext, { from, to })
+      );
+      return true;
+    }
+
     const eventsMatch = SESSION_EVENTS_PATH.exec(pathname);
     if (eventsMatch && request.method === "POST") {
       const body = await readJson(request);

@@ -49,6 +49,10 @@ import {
 import { createAuthService } from "./security/auth-service.js";
 import { createDeviceService } from "./security/device-service.js";
 import {
+  renderPairingQrFrame,
+  renderPairingQrSvg
+} from "./security/device-pairing-qr.js";
+import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
   QuestionScanError
@@ -98,7 +102,13 @@ const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
 const authService = createAuthService({ repository });
-const deviceService = createDeviceService({ repository });
+const deviceService = createDeviceService({
+  repository,
+  webBaseUrl:
+    process.env.PUBLIC_WEB_URL ||
+    process.env.XIAOAN_WEB_URL ||
+    "http://192.168.1.66"
+});
 if (
   process.env.PLATFORM_ADMIN_LOGIN &&
   process.env.PLATFORM_ADMIN_PASSWORD
@@ -1184,6 +1194,83 @@ async function handleTenantApi(request, response, url) {
     );
   }
 
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/devices/pairing-claims"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.createPairingClaim({
+        name: body.name,
+        kind: body.kind,
+        ttlMs:
+          body.ttlMinutes === undefined
+            ? undefined
+            : Number(body.ttlMinutes) * 60 * 1000
+      })
+    );
+  }
+
+  const pairingClaimQrMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)$/
+  );
+  if (
+    pairingClaimQrMatch &&
+    request.method === "GET" &&
+    url.searchParams.get("format") === "svg"
+  ) {
+    const payload = deviceService.pairingClaimQrPayload(
+      pairingClaimQrMatch[1]
+    );
+    const body = Buffer.from(renderPairingQrSvg(payload), "utf8");
+    response.writeHead(200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    response.end(body);
+    return;
+  }
+
+  const pairingClaimPageMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/page$/
+  );
+  if (pairingClaimPageMatch && request.method === "GET") {
+    const authorized = deviceService.authorizePairingClaimPage({
+      claimId: pairingClaimPageMatch[1],
+      pollSecret: request.headers["x-pairing-claim-secret"]
+    });
+    const body = renderPairingQrFrame(authorized.qrPayload);
+    response.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Layout-Version": "m1-pairing-v1"
+    });
+    response.end(body);
+    return;
+  }
+
+  const pairingClaimPollMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/claim$/
+  );
+  if (pairingClaimPollMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const result = deviceService.claimPairingClaim({
+      claimId: pairingClaimPollMatch[1],
+      pollSecret: body.pollSecret
+    });
+    return sendJson(
+      response,
+      result.status === "pending" ? 202 : 201,
+      result
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/devices/me") {
     return sendJson(
       response,
@@ -1245,6 +1332,41 @@ async function handleTenantApi(request, response, url) {
             ? undefined
             : Number(body.ttlMinutes) * 60 * 1000
       })
+    );
+  }
+
+  const pairingClaimParentMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)$/
+  );
+  if (
+    pairingClaimParentMatch &&
+    request.method === "GET"
+  ) {
+    return sendJson(
+      response,
+      200,
+      deviceService.inspectPairingClaim(
+        request.tenantContext,
+        pairingClaimParentMatch[1]
+      )
+    );
+  }
+  const pairingClaimApproveParentMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/approve$/
+  );
+  if (
+    pairingClaimApproveParentMatch &&
+    request.method === "POST"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      deviceService.approvePairingClaim(
+        request.tenantContext,
+        pairingClaimApproveParentMatch[1],
+        { studentId: parseId(body.studentId) }
+      )
     );
   }
 
@@ -3036,18 +3158,26 @@ async function handleTenantApi(request, response, url) {
     const startBounds = dayBounds(startDate);
     const endBounds = dayBounds(endDate);
     const student = repository.getStudent();
+    const report = repository.buildWeeklyReport({
+      from: startBounds.from,
+      to: endBounds.to,
+      knowledgePoint: optionalKnowledgePoint(
+        url.searchParams.get("knowledgePoint")
+      ),
+      at: new Date().toISOString(),
+      studentId: student?.id || null
+    });
+    const learningV2 = learningService.buildWeeklyReport(
+      request.tenantContext,
+      {
+        from: startBounds.from,
+        to: endBounds.to
+      }
+    );
     return sendJson(
       response,
       200,
-      repository.buildWeeklyReport({
-        from: startBounds.from,
-        to: endBounds.to,
-        knowledgePoint: optionalKnowledgePoint(
-          url.searchParams.get("knowledgePoint")
-        ),
-        at: new Date().toISOString(),
-        studentId: student?.id || null
-      })
+      { ...report, learningV2 }
     );
   }
 

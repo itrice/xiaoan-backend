@@ -144,7 +144,8 @@ test("数学会话由服务端控制提示、证据、修复和幂等", () => {
       subject: "math"
     });
     assert.equal(created.session.kind, "math");
-    assert.equal(created.task.taskKind, "math_repair");
+    assert.equal(created.task.taskKind, "math_independent");
+    assert.equal(created.task.phase, "diagnostic");
     assert.equal(created.task.presentation.question, "3/4 + 1/4 等于多少？");
     assert.equal(Object.hasOwn(created.task.presentation, "answer"), false);
 
@@ -195,7 +196,19 @@ test("数学会话由服务端控制提示、证据、修复和幂等", () => {
     assert.equal(independent.result.independent, true);
     assert.equal(independent.result.nextStage, "INDEPENDENT");
     assert.equal(independent.result.intervalDays, 3);
-    assert.equal(independent.completed, true);
+    assert.equal(independent.completed, false);
+    assert.equal(independent.task.taskKind, "math_independent");
+    assert.equal(independent.task.phase, "independent");
+
+    const consolidated = submit(
+      fixture.service,
+      fixture.context,
+      created.session.id,
+      "evt_submit_0003",
+      { answer: "1" }
+    );
+    assert.equal(consolidated.result.independent, true);
+    assert.equal(consolidated.completed, true);
 
     const replay = submit(
       fixture.service,
@@ -209,7 +222,7 @@ test("数学会话由服务端控制提示、证据、修复和幂等", () => {
       fixture.repository.db
         .prepare("SELECT COUNT(*) AS count FROM learning_evidence")
         .get().count,
-      2
+      3
     );
 
     const activeSession = fixture.service.createSession(fixture.context, {

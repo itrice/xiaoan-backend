@@ -190,6 +190,32 @@ function mapDevicePairingCodeRow(row) {
   };
 }
 
+function mapDevicePairingClaimRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    pollSecretHash: row.poll_secret_hash,
+    name: row.name,
+    kind: row.kind,
+    status: row.status,
+    familyId: row.family_id === null ? null : Number(row.family_id),
+    studentId: row.student_id === null ? null : Number(row.student_id),
+    approvedByUserId:
+      row.approved_by_user_id === null
+        ? null
+        : Number(row.approved_by_user_id),
+    approvedAt: row.approved_at || null,
+    claimedAt: row.claimed_at || null,
+    claimedDeviceId:
+      row.claimed_device_id === null
+        ? null
+        : Number(row.claimed_device_id),
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    updatedAt: row.updated_at
+  };
+}
+
 function mapPlatformAdminRow(row) {
   if (!row) return null;
   return {
@@ -2242,6 +2268,228 @@ export class LearningRepository {
       return {
         code,
         device: this.getDevice(deviceId, code.familyId),
+        student
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  createDevicePairingClaim({
+    id,
+    pollSecretHash,
+    name,
+    kind,
+    expiresAt
+  } = {}) {
+    const claimId = String(id || "").trim();
+    const secretHash = String(pollSecretHash || "").trim();
+    if (!claimId || !secretHash) {
+      throw new LearningValidationError(
+        "DEVICE_CLAIM_INVALID",
+        "设备绑定申请无效"
+      );
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE device_pairing_claims
+         SET status = 'expired', updated_at = ?
+         WHERE status IN ('pending', 'approved') AND expires_at <= ?`
+      )
+      .run(timestamp, timestamp);
+    this.db
+      .prepare(
+        `INSERT INTO device_pairing_claims (
+          id, poll_secret_hash, name, kind, status, expires_at,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`
+      )
+      .run(
+        claimId,
+        secretHash,
+        String(name || "").slice(0, 100),
+        kind,
+        String(expiresAt),
+        timestamp,
+        timestamp
+      );
+    return this.getDevicePairingClaim(claimId);
+  }
+
+  getDevicePairingClaim(claimId) {
+    const id = String(claimId || "").trim();
+    if (!id) return null;
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE device_pairing_claims
+         SET status = 'expired', updated_at = ?
+         WHERE id = ? AND status IN ('pending', 'approved')
+           AND expires_at <= ?`
+      )
+      .run(timestamp, id, timestamp);
+    return mapDevicePairingClaimRow(
+      this.db
+        .prepare("SELECT * FROM device_pairing_claims WHERE id = ?")
+        .get(id)
+    );
+  }
+
+  approveDevicePairingClaim({
+    claimId,
+    familyId,
+    studentId,
+    approvedByUserId
+  } = {}) {
+    const claim = this.getDevicePairingClaim(claimId);
+    if (!claim) {
+      throw new LearningValidationError(
+        "DEVICE_CLAIM_NOT_FOUND",
+        "绑定二维码不存在或已失效"
+      );
+    }
+    if (claim.status === "expired") {
+      const error = new LearningValidationError(
+        "DEVICE_CLAIM_EXPIRED",
+        "绑定二维码已过期，请在设备上重新生成"
+      );
+      error.status = 410;
+      throw error;
+    }
+    if (claim.status !== "pending") {
+      const error = new LearningValidationError(
+        "DEVICE_CLAIM_UNAVAILABLE",
+        "绑定申请已处理，不能重复确认"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      const error = new LearningValidationError(
+        "DEVICE_STUDENT_NOT_FOUND",
+        "绑定孩子不存在、已归档或不属于当前家庭"
+      );
+      error.status = 404;
+      throw error;
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE device_pairing_claims
+         SET status = 'approved', family_id = ?, student_id = ?,
+             approved_by_user_id = ?, approved_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'pending'`
+      )
+      .run(
+        Number(familyId),
+        Number(studentId),
+        Number(approvedByUserId),
+        timestamp,
+        timestamp,
+        claim.id
+      );
+    return {
+      claim: this.getDevicePairingClaim(claim.id),
+      student
+    };
+  }
+
+  claimDevicePairingClaim({
+    claimId,
+    pollSecretHash,
+    publicId,
+    tokenHash
+  } = {}) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const claim = this.getDevicePairingClaim(claimId);
+      if (!claim) {
+        throw new LearningValidationError(
+          "DEVICE_CLAIM_NOT_FOUND",
+          "绑定申请不存在"
+        );
+      }
+      if (claim.pollSecretHash !== String(pollSecretHash || "")) {
+        const error = new LearningValidationError(
+          "DEVICE_CLAIM_SECRET_INVALID",
+          "设备绑定凭据无效"
+        );
+        error.status = 403;
+        throw error;
+      }
+      if (claim.status === "pending") {
+        this.db.exec("COMMIT");
+        return { pending: true, claim };
+      }
+      if (claim.status === "expired") {
+        const error = new LearningValidationError(
+          "DEVICE_CLAIM_EXPIRED",
+          "绑定二维码已过期"
+        );
+        error.status = 410;
+        throw error;
+      }
+      if (claim.status !== "approved" || !claim.familyId || !claim.studentId) {
+        const error = new LearningValidationError(
+          "DEVICE_CLAIM_USED",
+          "绑定申请已经领取"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const quotaRow = this.db
+        .prepare(
+          "SELECT max_devices FROM family_quotas WHERE family_id = ?"
+        )
+        .get(claim.familyId);
+      const maxDevices = Number(quotaRow?.max_devices || DEFAULT_DEVICE_QUOTA);
+      if (this.countActiveDevices(claim.familyId) >= maxDevices) {
+        const error = new LearningValidationError(
+          "DEVICE_QUOTA_REACHED",
+          "家庭设备数量已达到上限"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const timestamp = nowIso();
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO devices (
+            family_id, public_id, name, kind, bound_student_id, status,
+            token_hash, paired_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+        )
+        .run(
+          claim.familyId,
+          String(publicId),
+          claim.name,
+          claim.kind,
+          claim.studentId,
+          String(tokenHash),
+          timestamp,
+          timestamp,
+          timestamp
+        );
+      const deviceId = Number(inserted.lastInsertRowid);
+      this.db
+        .prepare(
+          `UPDATE device_pairing_claims
+           SET status = 'claimed', claimed_at = ?, claimed_device_id = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'approved'`
+        )
+        .run(timestamp, deviceId, timestamp, claim.id);
+      const student = this.getStudent(claim.studentId, {
+        familyId: claim.familyId
+      });
+      this.db.exec("COMMIT");
+      return {
+        pending: false,
+        claim: this.getDevicePairingClaim(claim.id),
+        device: this.getDevice(deviceId, claim.familyId),
         student
       };
     } catch (error) {

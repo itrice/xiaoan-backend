@@ -1,7 +1,7 @@
 # M1 学习核心实现说明
 
-> 状态：功能分支实现，页面代理已补，待跨项目联调
-> 日期：2026-12-18
+> 状态：P0 数学闭环、P1 家长端与扫码动态绑定已实现，待部署与真机复验
+> 日期：2026-12-20
 > 分支：`codex/m1-learning-core`
 > 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
@@ -29,7 +29,8 @@
 | `src/learning/http.js` | 浏览器 API、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33/v34/v35 | 加法建立 `learning_*`、音频授权和页面授权表，并为固定组词听写补充 occurrence 与音频授权字段 |
+| `src/migrations.js` v33/v34/v35/v36 | 加法建立 `learning_*`、音频授权和页面授权表；v36 增加数学流程阶段、知识缺口和终端扫码绑定申请 |
+| `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
 | `test/learning-core-http.test.js` | 家庭会话、内部 Agent 契约、设备绑定、幂等和音频授权 |
@@ -62,6 +63,14 @@ v35 新增：
 - `learning_audio_grants.display_term` / `phonetic` 保存本次听写的展示标签和固定组词拼音快照，错词修复沿用同一快照；
 - 中文听写选词先在“同一教材 × 同一单元”内按词语覆盖过滤生字，再应用会话数量上限；未覆盖生字朗读固定组词，展示“力（力量）”，标准答案使用“力量”，掌握轨道仍归原生字词条。
 
+v36 新增：
+
+- `learning_sessions.focus_json` 保存本次最小知识缺口、选择原因和修补轮次；
+- `learning_tasks.learning_phase` 区分 `diagnostic / repair / independent / transfer / retention`，`knowledge_point` 绑定当前知识点；
+- 数学题目从同一知识点的题目库确定性选题：诊断、修补、独立练习使用同一题，变式任务必须选择同知识点的**不同题**；没有第二道题时明确标记暂不能生成变式，不把原题换标签伪装成变式；
+- 前置关系从现有知识卡 `prerequisites_json` 读取，在到期、掌握阶段相同的候选中优先选择上游前置缺口；
+- `device_pairing_claims` 保存终端发起、家长确认、终端单次领取的短时绑定申请；数据库只存轮询密钥哈希，长期设备令牌仍只在领取响应中出现一次。
+
 关键约束：
 
 - `event_id` 与 `request_id` 的唯一性按家庭/孩子作用域隔离，不使用跨租户全局唯一值；
@@ -79,6 +88,8 @@ v35 新增：
 - 只有迁移/保持任务在延迟后独立完成，才进入 `RETAINED`；
 - 错答使阶段降为 `GUIDED`；下次复习默认提前；
 - 间隔候选为 1、3、7、14、30 天，由政策版本显式记录。
+- 一个数学会话按证据推进：先做 `diagnostic`；未独立答对进入 `repair`，修补后必须再完成 `independent`；只有独立、无提示、答案未揭示且服务端判对，才进入同知识点不同题的 `transfer` 变式；
+- `next_review_at` 仍由同一个掌握政策保存；到期且阶段为 `TRANSFER/RETAINED` 时，新会话首题直接生成 `retention` 延迟保持任务。
 
 ### 3.2 英语单词与语文词语听写
 
@@ -100,6 +111,8 @@ POST /api/learning/v2/sessions
 GET  /api/learning/v2/sessions/{session_id}
 POST /api/learning/v2/sessions/{session_id}/events
 GET  /api/learning/v2/audio/{audio_id}?format=mp3|ogg
+GET  /api/learning/v2/progress
+GET  /api/learning/v2/reports/weekly?to=<ISO time>
 ```
 
 浏览器会话视图包含：
@@ -109,6 +122,7 @@ GET  /api/learning/v2/audio/{audio_id}?format=mp3|ogg
 - `task`：当前任务和 `presentation`；
 - `allowedActions`；
 - `result`（仅在提交事件响应中）：是否独立、置信度、阶段/间隔变化和反馈。
+- 数学会话另有 `mathFlow`：当前阶段、最小缺口与原因、已执行步骤和下一复习安排。
 
 浏览器请求体目前使用领域字段：
 
@@ -271,21 +285,24 @@ If-None-Match: "<last-etag>"   # 可选
 
 已完成：
 
-- 数学当前任务生成、提示阶梯、答案门控、确定性判题、独立/提示证据、练习后自动补修复任务；
-- 数学按新掌握阶段选择修复、迁移或保持任务；
+- 数学诊断、最小知识缺口、提示修补、独立练习、同知识点不同题的真实变式、延迟保持与下次复习展示；
+- 数学当前任务生成、提示阶梯、答案门控、确定性判题、独立/提示证据、练习后动态推进任务；
+- `/api/learning/v2/progress` 与周报汇总 `learning_evidence / learning_mastery / learning_review_items`，输出稳定知识点、优先缺口、家长行动和真实数据边界；
 - 英语与语文听写任务、标准音频授权、低置信自评、键入校验、错词修复、延迟保持和隔离；
 - 暂停、恢复、结束、主动完成和重听事件；
 - 会话请求幂等、事件幂等、设备绑定和跨家庭隔离；
+- 家长端孩子管理、设备管理、进度、周报、手动配对码 UI，以及终端发起/家长确认/终端单次领取的扫码动态绑定；
+- Agent 为已认证设备定时上报 heartbeat，家长设备页据此显示在线状态；
 - 旧全量接口回归与旧 `m6-v1` 回归。
 
-尚未完成，不能在验收中声称：
+仍需后续迭代：
 
-- 知识图谱前置关系、完整变式题库与跨题迁移策略；
+- 变式目前要求同一知识点至少存在两道题；没有第二题时不会生成伪变式，需要家长继续录入题目；
+- 跨知识点迁移题和更高难度的变式生成策略；
 - `vocab_settings.daily_limit` 上限以外的完整训练计划/新词配额算法；当前听写会话采用 12 条以内的简化快照；
 - 图片型数学题、答案反馈页和更多题型的自定义页面排版；当前无安全文字题面的图片题不签发页面，需后续复用照片路径补齐；本轮未开放的页面类型必须返回明确错误或省略 `page_id`；
 - 慢速音频生成与可信家长复核的独立浏览器 UI；
-- 新策略到现有周报的统一投影；浏览器学习接口已补入 OpenAPI（标签“学习”）。
-- 真实 Agent 进程与真实设备联调、P95 延迟和极端内存/断网测试。
+- 真实固件编译、烧录后的扫码配对、心跳、断网复连、P95 延迟和极端内存测试；本机开发环境没有 ESP-IDF，需在已安装 ESP-IDF 的机器完成。
 
 ## 7. 迁移、回滚与上线
 
