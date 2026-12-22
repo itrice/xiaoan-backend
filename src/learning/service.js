@@ -788,7 +788,8 @@ export function createLearningService({
               "pause",
               "end_session",
               ...(hasPreviousDictationTask ? ["previous_item"] : []),
-              ...(hasNextDictationTask ? ["next_item"] : [])
+              ...(hasNextDictationTask ? ["next_item"] : []),
+              ...(session.kind === "dictation" ? ["complete_session"] : [])
             ]
           : [];
     return {
@@ -1344,7 +1345,34 @@ export function createLearningService({
           }
           const nextTask = nextPendingTask(session.id, task.id);
           if (!nextTask) {
-            fail(409, "LEARNING_NO_NEXT_ITEM", "当前已经是最后一项");
+            db.prepare(
+              `UPDATE learning_tasks
+               SET status = 'skipped', completed_at = ?
+               WHERE session_id = ? AND status IN ('pending', 'presented')`
+            ).run(receivedAt, session.id);
+            db.prepare(
+              `UPDATE learning_sessions
+               SET current_task_id = NULL, status = 'completed',
+                   completed_at = ?, updated_at = ?
+               WHERE id = ?`
+            ).run(receivedAt, receivedAt, session.id);
+            const result = buildSessionView({
+              ...session,
+              currentTaskId: null,
+              status: "completed",
+              completedAt: receivedAt,
+              updatedAt: receivedAt
+            });
+            writeReceipt({
+              eventId,
+              session,
+              taskId: task.id,
+              eventKind,
+              result,
+              createdAt: receivedAt
+            });
+            db.exec("COMMIT");
+            return result;
           }
           db.prepare(
             `UPDATE learning_tasks
