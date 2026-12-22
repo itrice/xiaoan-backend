@@ -49,6 +49,10 @@ import {
 import { createAuthService } from "./security/auth-service.js";
 import { createDeviceService } from "./security/device-service.js";
 import {
+  renderPairingQrFrame,
+  renderPairingQrSvg
+} from "./security/device-pairing-qr.js";
+import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
   QuestionScanError
@@ -100,7 +104,13 @@ const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
 const authService = createAuthService({ repository });
-const deviceService = createDeviceService({ repository });
+const deviceService = createDeviceService({
+  repository,
+  webBaseUrl:
+    process.env.PUBLIC_WEB_URL ||
+    process.env.XIAOAN_WEB_URL ||
+    "http://192.168.1.66"
+});
 if (
   process.env.PLATFORM_ADMIN_LOGIN &&
   process.env.PLATFORM_ADMIN_PASSWORD
@@ -701,6 +711,16 @@ function parseVocabEntry(subject, raw) {
     exampleEn: optionalText(raw.exampleEn, 500),
     exampleZh: optionalText(raw.exampleZh, 500),
     pinyinInBook: optionalText(raw.pinyinInBook, 100),
+    dictationWord:
+      subject === "chinese" &&
+      (raw.dictationWord !== undefined || raw.dictation_word !== undefined)
+        ? optionalText(raw.dictationWord ?? raw.dictation_word, 20)
+        : undefined,
+    dictationPinyin:
+      subject === "chinese" &&
+      (raw.dictationPinyin !== undefined || raw.dictation_pinyin !== undefined)
+        ? optionalText(raw.dictationPinyin ?? raw.dictation_pinyin, 100)
+        : undefined,
     unitId: parseVocabOptionalId(raw.unitId),
     lessonId: parseVocabOptionalId(raw.lessonId),
     listType:
@@ -1184,6 +1204,83 @@ async function handleTenantApi(request, response, url) {
     );
   }
 
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/devices/pairing-claims"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.createPairingClaim({
+        name: body.name,
+        kind: body.kind,
+        ttlMs:
+          body.ttlMinutes === undefined
+            ? undefined
+            : Number(body.ttlMinutes) * 60 * 1000
+      })
+    );
+  }
+
+  const pairingClaimQrMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)$/
+  );
+  if (
+    pairingClaimQrMatch &&
+    request.method === "GET" &&
+    url.searchParams.get("format") === "svg"
+  ) {
+    const payload = deviceService.pairingClaimQrPayload(
+      pairingClaimQrMatch[1]
+    );
+    const body = Buffer.from(renderPairingQrSvg(payload), "utf8");
+    response.writeHead(200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    response.end(body);
+    return;
+  }
+
+  const pairingClaimPageMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/page$/
+  );
+  if (pairingClaimPageMatch && request.method === "GET") {
+    const authorized = deviceService.authorizePairingClaimPage({
+      claimId: pairingClaimPageMatch[1],
+      pollSecret: request.headers["x-pairing-claim-secret"]
+    });
+    const body = renderPairingQrFrame(authorized.qrPayload);
+    response.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Layout-Version": "m1-pairing-v1"
+    });
+    response.end(body);
+    return;
+  }
+
+  const pairingClaimPollMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/claim$/
+  );
+  if (pairingClaimPollMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const result = deviceService.claimPairingClaim({
+      claimId: pairingClaimPollMatch[1],
+      pollSecret: body.pollSecret
+    });
+    return sendJson(
+      response,
+      result.status === "pending" ? 202 : 201,
+      result
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/devices/me") {
     return sendJson(
       response,
@@ -1245,6 +1342,41 @@ async function handleTenantApi(request, response, url) {
             ? undefined
             : Number(body.ttlMinutes) * 60 * 1000
       })
+    );
+  }
+
+  const pairingClaimParentMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)$/
+  );
+  if (
+    pairingClaimParentMatch &&
+    request.method === "GET"
+  ) {
+    return sendJson(
+      response,
+      200,
+      deviceService.inspectPairingClaim(
+        request.tenantContext,
+        pairingClaimParentMatch[1]
+      )
+    );
+  }
+  const pairingClaimApproveParentMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/approve$/
+  );
+  if (
+    pairingClaimApproveParentMatch &&
+    request.method === "POST"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      deviceService.approvePairingClaim(
+        request.tenantContext,
+        pairingClaimApproveParentMatch[1],
+        { studentId: parseId(body.studentId) }
+      )
     );
   }
 
@@ -2891,9 +3023,10 @@ async function handleTenantApi(request, response, url) {
   ) {
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const itemId = parseVocabItemId(url.searchParams.get("id"), "词条编号");
+    const studentId = currentVocabStudentId();
     let item;
     try {
-      item = vocabStore.getItem(currentVocabStudentId(), itemId);
+      item = vocabStore.getItem(studentId, itemId);
     } catch {
       throw new HttpError(404, "没有找到这个听写词条", {
         code: "AUDIO_ITEM_NOT_FOUND"
@@ -2904,7 +3037,12 @@ async function handleTenantApi(request, response, url) {
         code: "AUDIO_ITEM_SUBJECT_MISMATCH"
       });
     }
-    const asset = await vocabAudioCatalog.resolve(subject, item.term, "ogg");
+    const audioTerm = vocabStore.dictationAudioTerm(
+      studentId,
+      subject,
+      itemId
+    );
+    const asset = await vocabAudioCatalog.resolve(subject, audioTerm, "ogg");
     if (!asset) {
       throw new HttpError(404, "该词条没有可用的 OGG 音频", {
         code: "AUDIO_NOT_FOUND"
@@ -3030,18 +3168,26 @@ async function handleTenantApi(request, response, url) {
     const startBounds = dayBounds(startDate);
     const endBounds = dayBounds(endDate);
     const student = repository.getStudent();
+    const report = repository.buildWeeklyReport({
+      from: startBounds.from,
+      to: endBounds.to,
+      knowledgePoint: optionalKnowledgePoint(
+        url.searchParams.get("knowledgePoint")
+      ),
+      at: new Date().toISOString(),
+      studentId: student?.id || null
+    });
+    const learningV2 = learningService.buildWeeklyReport(
+      request.tenantContext,
+      {
+        from: startBounds.from,
+        to: endBounds.to
+      }
+    );
     return sendJson(
       response,
       200,
-      repository.buildWeeklyReport({
-        from: startBounds.from,
-        to: endBounds.to,
-        knowledgePoint: optionalKnowledgePoint(
-          url.searchParams.get("knowledgePoint")
-        ),
-        at: new Date().toISOString(),
-        studentId: student?.id || null
-      })
+      { ...report, learningV2 }
     );
   }
 
@@ -3435,7 +3581,9 @@ async function handleTenantApi(request, response, url) {
             lessonId,
             listType,
             pinyinInBook: entry.pinyinInBook || entry.pinyin,
-            position
+            position,
+            dictationWord: entry.dictationWord,
+            dictationPinyin: entry.dictationPinyin
           });
         }
       } else {
@@ -3836,6 +3984,19 @@ async function handleTenantApi(request, response, url) {
     }
     if (Object.hasOwn(body, "listType")) {
       patch.listType = parseVocabListType(subject, body.listType);
+      hasField = true;
+    }
+    if (
+      subject === "chinese" &&
+      (Object.hasOwn(body, "dictationWord") ||
+        Object.hasOwn(body, "dictationPinyin"))
+    ) {
+      if (Object.hasOwn(body, "dictationWord")) {
+        patch.dictationWord = optionalText(body.dictationWord, 20) || "";
+      }
+      if (Object.hasOwn(body, "dictationPinyin")) {
+        patch.dictationPinyin = optionalText(body.dictationPinyin, 100) || "";
+      }
       hasField = true;
     }
     if (!hasField) {

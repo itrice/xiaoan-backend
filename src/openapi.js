@@ -2866,6 +2866,17 @@ const vocabEntryInputSchema = {
     term: { type: "string", minLength: 1, maxLength: 50 },
     pinyin: { type: "string", maxLength: 100 },
     pinyinInBook: { type: "string", maxLength: 100 },
+    dictationWord: {
+      type: "string",
+      maxLength: 20,
+      description:
+        "语文单字未在本单元词语中覆盖时使用的固定组词，必须包含该生字。"
+    },
+    dictationPinyin: {
+      type: "string",
+      maxLength: 100,
+      description: "固定组词的拼音，用于听写提示。"
+    },
     meaning: { type: "string", maxLength: 200 },
     phonetic: { type: "string", maxLength: 100 },
     pos: { type: "string", maxLength: 20 },
@@ -2898,6 +2909,8 @@ const vocabItemsInputSchema = {
     },
     term: { type: "string", maxLength: 50 },
     pinyin: { type: "string", maxLength: 100 },
+    dictationWord: { type: "string", maxLength: 20 },
+    dictationPinyin: { type: "string", maxLength: 100 },
     meaning: { type: "string", maxLength: 200 },
     phonetic: { type: "string", maxLength: 100 },
     pos: { type: "string", maxLength: 20 },
@@ -2954,6 +2967,16 @@ const vocabOccurrencePatchSchema = {
     pinyin: {
       type: "string",
       description: "语文为拼音；英语可传音标（与 phonetic 等价）。"
+    },
+    dictationWord: {
+      type: "string",
+      maxLength: 20,
+      description: "语文单字的固定组词，必须包含该生字。"
+    },
+    dictationPinyin: {
+      type: "string",
+      maxLength: 100,
+      description: "固定组词拼音。"
     },
     phonetic: { type: "string", description: "英语本册音标。" },
     meaning: {
@@ -3208,6 +3231,18 @@ const vocabDictationItemSchema = {
       description: "听写提示；今日听写不下发答案，scope=review 或 new 时由 answer 字段返回。"
     },
     answer: { type: "string", description: "训练或复习模式用于前端核对的标准答案。" },
+    targetTerm: {
+      type: "string",
+      description: "被听写的原始生字或词条；固定组词听写时仍指向原字。"
+    },
+    display: {
+      type: "string",
+      description: "展示标签；固定组词形式为“力（力量）”。"
+    },
+    grouped: {
+      type: "boolean",
+      description: "是否使用固定组词代替原生字听写。"
+    },
     detail: { type: "string", description: "拼音或音标等细节。" },
     meaning: { type: "string", description: "释义。" }
   },
@@ -3367,6 +3402,14 @@ const vocabOccurrenceSchema = {
       description: "英语当前展示是否使用了本册 occurrence 释义。"
     },
     listType: { type: "string", enum: ["会认", "会写", "词语", "单词", "短语"] },
+    dictationWord: anyOfNullable({
+      type: "string",
+      description: "语文单字固定组词；其他词条为 null。"
+    }),
+    dictationPinyin: anyOfNullable({
+      type: "string",
+      description: "固定组词拼音；其他词条为 null。"
+    }),
     position: { type: "integer", minimum: 0 },
     unitId: { type: "integer", minimum: 1 },
     unitName: anyOfNullable({ type: "string" }),
@@ -3838,6 +3881,46 @@ const paths = {
         200: binaryResponse("授权的听写音频", "audio/*"),
         401: errorResponse("需要有效的家庭会话"),
         404: errorResponse("音频不存在、已过期或无权访问")
+      }
+    }
+  },
+  "/api/learning/v2/progress": {
+    get: {
+      tags: ["学习"],
+      summary: "读取当前孩子的掌握进度与复习安排",
+      description:
+        "只返回当前家庭和当前孩子的 learning v2 掌握证据汇总，包含知识阶段、稳定知识点、到期复习和系统建议的最小知识缺口。",
+      operationId: "getLearningProgress",
+      parameters: [familySessionHeader],
+      responses: {
+        200: jsonResponse("学习进度与复习计划", {
+          type: "object",
+          required: ["student", "summary", "knowledgePoints", "reviewPlan"],
+          additionalProperties: true
+        }),
+        401: errorResponse("需要有效的家庭会话")
+      }
+    }
+  },
+  "/api/learning/v2/reports/weekly": {
+    get: {
+      tags: ["学习", "反馈"],
+      summary: "生成基于 learning v2 证据的学习周报",
+      description:
+        "按指定结束时间向前汇总 7 天的真实作答、独立正确、提示使用、稳定知识点和优先缺口，并给出可执行家长行动。",
+      operationId: "getLearningWeeklyReport",
+      parameters: [
+        familySessionHeader,
+        { name: "to", in: "query", required: false, schema: { type: "string", format: "date-time" } }
+      ],
+      responses: {
+        200: jsonResponse("learning v2 周报", {
+          type: "object",
+          required: ["period", "totals", "knowledgePoints", "parentAction"],
+          additionalProperties: true
+        }),
+        400: errorResponse("时间范围无效"),
+        401: errorResponse("需要有效的家庭会话")
       }
     }
   },
@@ -6795,7 +6878,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -7346,6 +7429,123 @@ Object.assign(paths, {
       responses: {
         200: jsonResponse("设备信息与最后在线时间", { type: "object", additionalProperties: true }),
         401: errorResponse("设备令牌无效或已吊销")
+      }
+    }
+  },
+  "/api/devices/pairing-claims": {
+    post: {
+      tags: ["家庭"],
+      summary: "新终端发起扫码绑定申请",
+      description:
+        "终端无需预置家庭会话即可创建短时申请，返回仅终端保存的轮询密钥和可展示的二维码内容。二维码不包含长期设备令牌。",
+      operationId: "createDevicePairingClaim",
+      requestBody: requestBody({
+        type: "object",
+        properties: {
+          name: { type: "string", maxLength: 100 },
+          kind: { type: "string", enum: ["eink", "tablet", "phone", "other"] },
+          ttlMinutes: { type: "integer", minimum: 1, maximum: 60 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("绑定申请、轮询密钥与二维码内容", {
+          type: "object",
+          required: ["claimId", "pollSecret", "qrPayload", "pageUrl"],
+          additionalProperties: true
+        }),
+        400: errorResponse("设备类型或有效期无效")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}": {
+    get: {
+      tags: ["家庭"],
+      summary: "预览绑定申请或读取二维码 SVG",
+      description:
+        "format=svg 时公开返回二维码 SVG；其他请求需要家长会话，只返回申请状态和设备名称，用于扫码确认页。",
+      operationId: "inspectDevicePairingClaim",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } },
+        { name: "format", in: "query", required: false, schema: { type: "string", enum: ["svg"] } },
+        familySessionHeader
+      ],
+      responses: {
+        200: jsonResponse("绑定申请或二维码 SVG", {
+          oneOf: [
+            { type: "object", additionalProperties: true },
+            { type: "string" }
+          ]
+        }),
+        404: errorResponse("绑定申请不存在"),
+        410: errorResponse("绑定申请已过期")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}/approve": {
+    post: {
+      tags: ["家庭"],
+      summary: "家长确认扫码绑定并选择孩子",
+      description: "绑定孩子必须属于当前家长家庭。确认后申请仍须由原终端使用轮询密钥单次领取。",
+      operationId: "approveDevicePairingClaim",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } },
+        familySessionHeader
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("已确认的申请与孩子", { type: "object", additionalProperties: true }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("申请或孩子不存在"),
+        409: errorResponse("申请已被处理"),
+        410: errorResponse("申请已过期")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}/claim": {
+    post: {
+      tags: ["家庭"],
+      summary: "终端轮询并单次领取设备令牌",
+      description:
+        "轮询密钥只保存在发起申请的终端。家长确认前返回 202；确认后返回 201 和一次性设备令牌，重复领取返回 409。",
+      operationId: "claimDevicePairingClaim",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["pollSecret"],
+        properties: { pollSecret: { type: "string" } },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("设备令牌、设备与绑定孩子", { type: "object", additionalProperties: true }),
+        202: jsonResponse("等待家长确认", { type: "object", additionalProperties: true }),
+        403: errorResponse("轮询密钥无效"),
+        409: errorResponse("申请已被领取"),
+        410: errorResponse("申请已过期")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}/page": {
+    get: {
+      tags: ["家庭", "墨水屏"],
+      summary: "读取终端绑定二维码页面帧",
+      description: "仅原终端使用轮询密钥读取 800×480、48000 字节的 1bpp 二维码帧。",
+      operationId: "getDevicePairingClaimPage",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } },
+        { name: "x-pairing-claim-secret", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: binaryResponse("绑定二维码页面帧", "application/octet-stream"),
+        403: errorResponse("轮询密钥无效"),
+        410: errorResponse("申请已过期")
       }
     }
   },

@@ -7,6 +7,10 @@ import { createTenantContext } from "../security/tenant-context.js";
 import { answersMatch } from "../agent.js";
 import { toDateKey } from "../vocab/schedule.js";
 import {
+  loadChineseOccurrenceRows,
+  planChineseDictationRows
+} from "../vocab/chinese-dictation.js";
+import {
   LEARNING_POLICY_VERSION,
   addDaysIso,
   deriveDictationEvidence,
@@ -27,6 +31,20 @@ const SESSION_STATUSES = new Set([
 const WRITE_SOURCES = new Set(["parent_session", "internal_service"]);
 const EVENT_ID_PATTERN = /^[A-Za-z0-9_.:-]{8,128}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+const MATH_STAGE_RANK = new Map([
+  ["NOT_STARTED", 0],
+  ["GUIDED", 1],
+  ["INDEPENDENT", 2],
+  ["TRANSFER", 3],
+  ["RETAINED", 4]
+]);
+const MATH_PHASES = new Set([
+  "diagnostic",
+  "repair",
+  "independent",
+  "transfer",
+  "retention"
+]);
 
 export class LearningCoreError extends Error {
   constructor(message, { status = 400, code = "LEARNING_CORE_ERROR" } = {}) {
@@ -262,7 +280,7 @@ export function createLearningService({
       .prepare(
         `SELECT id, family_id, student_id, kind, subject, status,
                 time_budget_seconds, current_task_id, policy_version,
-                created_by_source, created_by_user_id, created_at,
+                focus_json, created_by_source, created_by_user_id, created_at,
                 updated_at, expires_at, completed_at
          FROM learning_sessions
          WHERE id = ? AND family_id = ?`
@@ -292,6 +310,7 @@ export function createLearningService({
       timeBudgetSeconds: Number(row.time_budget_seconds),
       currentTaskId: row.current_task_id,
       policyVersion: row.policy_version,
+      focus: parseJson(row.focus_json, {}),
       createdBySource: row.created_by_source,
       createdByUserId:
         row.created_by_user_id === null ? null : Number(row.created_by_user_id),
@@ -308,7 +327,8 @@ export function createLearningService({
       .prepare(
         `SELECT id, session_id, family_id, student_id, position, task_kind,
                 content_type, content_id, status, hint_level, answer_revealed,
-                attempts_count, created_at, presented_at, completed_at
+                attempts_count, learning_phase, knowledge_point, created_at,
+                presented_at, completed_at
          FROM learning_tasks WHERE id = ?`
       )
       .get(taskId);
@@ -326,6 +346,8 @@ export function createLearningService({
       hintLevel: Number(row.hint_level),
       answerRevealed: Number(row.answer_revealed) === 1,
       attemptsCount: Number(row.attempts_count),
+      learningPhase: row.learning_phase || "practice",
+      knowledgePoint: row.knowledge_point || "",
       createdAt: row.created_at,
       presentedAt: row.presented_at,
       completedAt: row.completed_at
@@ -368,10 +390,10 @@ export function createLearningService({
     const commonSelect =
       subject === "chinese"
         ? `t.id AS term_id, t.word AS term, t.pinyin_primary AS phonetic,
-                  t.meaning AS meaning, '' AS example,
+                  t.kind AS kind, t.meaning AS meaning, '' AS example,
                   '' AS example_translation`
         : `t.id AS term_id, t.term AS term, t.phonetic AS phonetic,
-                  t.meaning_zh AS meaning, t.example_en AS example,
+                  NULL AS kind, t.meaning_zh AS meaning, t.example_en AS example,
                   t.example_zh AS example_translation`;
     const termTable = subject === "chinese" ? "zh_terms" : "en_terms";
     const row = db
@@ -394,6 +416,7 @@ export function createLearningService({
       subject: row.subject,
       termId: Number(row.term_id),
       term: row.term,
+      kind: row.kind || null,
       phonetic: row.phonetic || "",
       meaning: row.meaning || "",
       example: row.example || "",
@@ -411,14 +434,17 @@ export function createLearningService({
     taskKind,
     contentType,
     contentId,
+    learningPhase = "practice",
+    knowledgePoint = "",
     createdAt
   }) {
     const taskId = idFactory("task");
     db.prepare(
       `INSERT INTO learning_tasks (
         id, session_id, family_id, student_id, position, task_kind,
-        content_type, content_id, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+        content_type, content_id, status, learning_phase, knowledge_point,
+        created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
     ).run(
       taskId,
       sessionId,
@@ -428,6 +454,8 @@ export function createLearningService({
       taskKind,
       contentType,
       contentId,
+      learningPhase,
+      knowledgePoint,
       createdAt
     );
     return taskId;
@@ -440,14 +468,16 @@ export function createLearningService({
     studentId,
     subject,
     term,
+    displayTerm = term,
+    phonetic = "",
     nowDate
   }) {
     const audioId = idFactory("aud");
     db.prepare(
       `INSERT INTO learning_audio_grants (
         audio_id, family_id, student_id, session_id, task_id, subject,
-        term, created_at, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        term, display_term, phonetic, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       audioId,
       familyId,
@@ -456,10 +486,91 @@ export function createLearningService({
       taskId,
       subject,
       term,
+      displayTerm,
+      phonetic,
       nowDate.toISOString(),
       addDaysIso(nowDate, 1)
     );
     return audioId;
+  }
+
+  function chineseDictationPlanForStudent(student) {
+    const settings = db
+      .prepare(
+        "SELECT chinese_textbook_id FROM vocab_settings WHERE student_id = ?"
+      )
+      .get(student.id);
+    let textbookId = null;
+    if (settings?.chinese_textbook_id) {
+      textbookId =
+        db
+          .prepare(
+            "SELECT id FROM textbooks WHERE id = ? AND subject = 'chinese'"
+          )
+          .get(settings.chinese_textbook_id)?.id || null;
+    }
+    if (!textbookId) {
+      textbookId =
+        db
+          .prepare(
+            `SELECT t.id
+             FROM textbooks t
+             WHERE t.subject = 'chinese'
+               AND EXISTS (
+                 SELECT 1 FROM zh_occurrences o WHERE o.textbook_id = t.id
+               )
+             ORDER BY t.grade, t.semester, t.id
+             LIMIT 1`
+          )
+          .get()?.id || null;
+    }
+    if (!textbookId) {
+      return {
+        textbookId: null,
+        rows: [],
+        planned: [],
+        classifications: [],
+        byOccurrenceId: new Map(),
+        firstByTermId: new Map()
+      };
+    }
+    const rows = loadChineseOccurrenceRows(db, textbookId);
+    return {
+      textbookId,
+      rows,
+      ...planChineseDictationRows(rows)
+    };
+  }
+
+  function resolveDictationCandidates(student, subject, rows) {
+    const defaultCandidate = (row) => ({
+      ...row,
+      audioTerm: row.content_term,
+      displayTerm: row.content_term,
+      dictationPhonetic:
+        subject === "chinese" ? row.zh_pinyin || "" : row.en_phonetic || ""
+    });
+    if (subject !== "chinese") {
+      return rows.map(defaultCandidate);
+    }
+    const plan = chineseDictationPlanForStudent(student);
+    return rows.flatMap((row) => {
+      const sourceOccurrenceId = Number(row.source_occurrence_id || 0);
+      const classification =
+        (sourceOccurrenceId &&
+          plan.byOccurrenceId.get(sourceOccurrenceId)) ||
+        plan.firstByTermId.get(Number(row.term_id));
+      if (!classification) return [defaultCandidate(row)];
+      if (classification.dictationSkipped) return [];
+      return [
+        {
+          ...row,
+          audioTerm: classification.dictationWord,
+          displayTerm: classification.dictationDisplay,
+          dictationPhonetic: classification.dictationPinyin
+        }
+      ];
+    });
   }
 
   function createDictationTasks({ sessionId, student, subject, nowDate }) {
@@ -474,7 +585,11 @@ export function createLearningService({
     );
     const rows = db
       .prepare(
-        `SELECT i.id, i.term_id, i.due_at, i.last_reviewed_at,
+        `SELECT i.id, i.term_id, i.source_occurrence_id, i.due_at,
+                i.last_reviewed_at,
+                COALESCE(z.word, e.term) AS content_term,
+                z.kind AS zh_kind, z.pinyin_primary AS zh_pinyin,
+                e.phonetic AS en_phonetic,
                 r.due_at AS learning_due_at,
                 EXISTS (
                   SELECT 1 FROM learning_evidence e
@@ -485,6 +600,10 @@ export function createLearningService({
                 ) AS has_learning_evidence
          FROM vocab_items i
          JOIN students s ON s.id = i.student_id
+         LEFT JOIN zh_terms z
+           ON i.subject = 'chinese' AND z.id = i.term_id
+         LEFT JOIN en_terms e
+           ON i.subject = 'english' AND e.id = i.term_id
          LEFT JOIN learning_review_items r
            ON r.family_id = s.family_id
           AND r.student_id = i.student_id
@@ -500,19 +619,21 @@ export function createLearningService({
              ELSE 3
            END,
            COALESCE(r.due_at, i.due_at, '9999-12-31'),
-           i.id
-         LIMIT ?`
+           i.id`
       )
       .all(
         student.id,
         student.familyId,
         subject,
         currentIso,
-        todayKey,
-        limit
+        todayKey
       );
+    const candidates = resolveDictationCandidates(student, subject, rows).slice(
+      0,
+      limit
+    );
     const tasks = [];
-    rows.forEach((row, position) => {
+    candidates.forEach((row, position) => {
       const taskKind =
         !row.has_learning_evidence
           ? "dictation_new"
@@ -536,7 +657,9 @@ export function createLearningService({
         familyId: student.familyId,
         studentId: student.id,
         subject,
-        term: content.term,
+        term: row.audioTerm || content.term,
+        displayTerm: row.displayTerm || content.term,
+        phonetic: row.dictationPhonetic || content.phonetic,
         nowDate
       });
       tasks.push(taskId);
@@ -544,62 +667,271 @@ export function createLearningService({
     return tasks;
   }
 
-  function createMathTask({ sessionId, student, nowDate }) {
+  function mathTrackKey(knowledgePoint) {
+    return `knowledge:${String(knowledgePoint || "未分类").trim()}`;
+  }
+
+  function loadMathGroups(student) {
     const rows = db
       .prepare(
-        `SELECT m.id, m.knowledge_point
+        `SELECT m.id, m.knowledge_point, m.status AS question_status,
+                m.due_at AS question_due_at, m.created_at,
+                COALESCE(lm.stage, 'NOT_STARTED') AS stage,
+                lm.next_review_at, lm.updated_at AS mastery_updated_at,
+                lr.content_id AS review_content_id,
+                lr.due_at AS review_due_at, lr.status AS review_status
+         FROM mistakes m
+         JOIN students s ON s.id = m.student_id
+         LEFT JOIN learning_mastery lm
+           ON lm.family_id = s.family_id
+          AND lm.student_id = m.student_id
+          AND lm.subject = 'math'
+          AND lm.track_key = 'knowledge:' || TRIM(m.knowledge_point)
+         LEFT JOIN learning_review_items lr
+           ON lr.family_id = lm.family_id
+          AND lr.student_id = lm.student_id
+          AND lr.subject = lm.subject
+          AND lr.track_key = lm.track_key
+          AND lr.status IN ('active', 'scheduled')
+         WHERE m.student_id = ? AND s.family_id = ? AND m.subject = 'math'
+         ORDER BY m.id`
+      )
+      .all(student.id, student.familyId);
+    const prerequisitesByPoint = new Map(
+      db
+        .prepare(
+          "SELECT name, prerequisites_json FROM knowledge_points WHERE name != ''"
+        )
+        .all()
+        .map((row) => [row.name, parseJson(row.prerequisites_json, [])])
+    );
+    const groups = new Map();
+    for (const row of rows) {
+      const knowledgePoint = String(row.knowledge_point || "未分类").trim();
+      const existing = groups.get(knowledgePoint);
+      if (existing) {
+        existing.contentIds.push(Number(row.id));
+        if (
+          row.review_due_at &&
+          (!existing.reviewDueAt || row.review_due_at < existing.reviewDueAt)
+        ) {
+          existing.reviewDueAt = row.review_due_at;
+          existing.reviewContentId = Number(row.review_content_id || row.id);
+          existing.reviewStatus = row.review_status;
+        }
+        if (
+          MATH_STAGE_RANK.get(row.stage) >
+          MATH_STAGE_RANK.get(existing.stage)
+        ) {
+          existing.stage = row.stage;
+        }
+        continue;
+      }
+      groups.set(knowledgePoint, {
+        knowledgePoint,
+        stage: row.stage,
+        contentIds: [Number(row.id)],
+        createdAt: row.created_at,
+        questionDueAt: row.question_due_at,
+        reviewDueAt: row.review_due_at || null,
+        reviewContentId: row.review_content_id
+          ? Number(row.review_content_id)
+          : null,
+        reviewStatus: row.review_status || null,
+        nextReviewAt: row.next_review_at || null,
+        lastUpdatedAt: row.mastery_updated_at || row.created_at,
+        prerequisites: prerequisitesByPoint.get(knowledgePoint) || []
+      });
+    }
+    return [...groups.values()].map((group) => ({
+      ...group,
+      upstreamCount: [...groups.values()].filter(
+        (other) =>
+          other.knowledgePoint !== group.knowledgePoint &&
+          other.prerequisites.includes(group.knowledgePoint)
+      ).length
+    }));
+  }
+
+  function selectMinimalMathGap(student, current = now()) {
+    const currentIso = current.toISOString();
+    const groups = loadMathGroups(student).sort((left, right) => {
+      const leftDue =
+        left.reviewDueAt && left.reviewDueAt <= currentIso ? 0 : 1;
+      const rightDue =
+        right.reviewDueAt && right.reviewDueAt <= currentIso ? 0 : 1;
+      if (leftDue !== rightDue) return leftDue - rightDue;
+      const stageDifference =
+        MATH_STAGE_RANK.get(left.stage) -
+        MATH_STAGE_RANK.get(right.stage);
+      if (stageDifference !== 0) return stageDifference;
+      if (left.upstreamCount !== right.upstreamCount) {
+        return right.upstreamCount - left.upstreamCount;
+      }
+      const leftReview = left.nextReviewAt || "9999-12-31";
+      const rightReview = right.nextReviewAt || "9999-12-31";
+      if (leftReview !== rightReview) return leftReview.localeCompare(rightReview);
+      return left.contentIds[0] - right.contentIds[0];
+    });
+    const selected = groups[0];
+    if (!selected) return null;
+    const overdue = Boolean(
+      selected.reviewDueAt && selected.reviewDueAt <= currentIso
+    );
+    return {
+      ...selected,
+      reason: overdue
+        ? `“${selected.knowledgePoint}”的复习已到期，先用一道题确认是否真正掌握。`
+        : selected.upstreamCount > 0
+          ? `“${selected.knowledgePoint}”是后续知识的前置点，先补这个最小缺口。`
+          : selected.stage === "NOT_STARTED"
+            ? `“${selected.knowledgePoint}”还没有可靠作答证据，先做一次诊断。`
+            : `“${selected.knowledgePoint}”当前处于 ${selected.stage}，用诊断题确认最容易补上的下一步。`
+    };
+  }
+
+  function selectMathContent(
+    student,
+    knowledgePoint,
+    { excludeIds = [], allowReuse = true } = {}
+  ) {
+    const excluded = new Set(excludeIds.map((id) => Number(id)));
+    const rows = db
+      .prepare(
+        `SELECT m.id
          FROM mistakes m
          JOIN students s ON s.id = m.student_id
          WHERE m.student_id = ? AND s.family_id = ? AND m.subject = 'math'
+           AND TRIM(m.knowledge_point) = ?
          ORDER BY
-           CASE
-             WHEN m.status IN ('mastered') THEN 2
-             WHEN m.due_at IS NOT NULL AND m.due_at <= ? THEN 0
-             ELSE 1
+           CASE m.status
+             WHEN 'relearning' THEN 0
+             WHEN 'new' THEN 1
+             WHEN 'practicing' THEN 2
+             ELSE 3
            END,
            COALESCE(m.due_at, '9999-12-31'),
-           m.id
-         LIMIT 1`
+           m.id`
       )
-      .get(student.id, student.familyId, nowDate.toISOString());
-    if (!rows) return [];
-    const mastery = db
+      .all(student.id, student.familyId, String(knowledgePoint).trim());
+    const unused = rows.find((row) => !excluded.has(Number(row.id)));
+    if (unused) return Number(unused.id);
+    return allowReuse && rows.length ? Number(rows[0].id) : null;
+  }
+
+  function usedMathContentIds(sessionId) {
+    return db
       .prepare(
-        `SELECT stage FROM learning_mastery
-         WHERE family_id = ? AND student_id = ? AND subject = 'math'
-           AND track_key = ?`
+        `SELECT content_id FROM learning_tasks
+         WHERE session_id = ? AND content_type = 'mistake'`
       )
-      .get(
-        student.familyId,
-        student.id,
-        `knowledge:${String(rows.knowledge_point || "未分类").trim()}`
-      );
-    const stage = mastery?.stage || "NOT_STARTED";
-    const taskKind =
-      stage === "INDEPENDENT"
-        ? "math_transfer"
-        : stage === "TRANSFER" || stage === "RETAINED"
-          ? "math_retention"
-          : "math_repair";
-    return [
-      insertTask({
-        sessionId,
-        familyId: student.familyId,
-        studentId: student.id,
-        position: 0,
-        taskKind,
-        contentType: "mistake",
-        contentId: Number(rows.id),
-        createdAt: nowDate.toISOString()
-      })
-    ];
+      .all(sessionId)
+      .map((row) => Number(row.content_id));
+  }
+
+  function insertMathTask({
+    sessionId,
+    student,
+    position,
+    phase,
+    knowledgePoint,
+    contentId,
+    createdAt
+  }) {
+    const taskKind = {
+      diagnostic: "math_independent",
+      repair: "math_repair",
+      independent: "math_independent",
+      transfer: "math_transfer",
+      retention: "math_retention"
+    }[phase];
+    if (!MATH_PHASES.has(phase) || !taskKind) {
+      throw new TypeError("数学学习阶段无效");
+    }
+    return insertTask({
+      sessionId,
+      familyId: student.familyId,
+      studentId: student.id,
+      position,
+      taskKind,
+      contentType: "mistake",
+      contentId,
+      learningPhase: phase,
+      knowledgePoint,
+      createdAt
+    });
+  }
+
+  function createMathTask({ sessionId, student, nowDate }) {
+    const groups = loadMathGroups(student);
+    const nowIsoValue = nowDate.toISOString();
+    const dueReview = groups
+      .filter(
+        (group) =>
+          group.reviewDueAt &&
+          group.reviewDueAt <= nowIsoValue &&
+          ["TRANSFER", "RETAINED"].includes(group.stage)
+      )
+      .sort((left, right) => left.reviewDueAt.localeCompare(right.reviewDueAt))[0];
+    if (dueReview) {
+      const contentId =
+        dueReview.reviewContentId ||
+        selectMathContent(student, dueReview.knowledgePoint);
+      if (contentId) {
+        const taskId = insertMathTask({
+          sessionId,
+          student,
+          position: 0,
+          phase: "retention",
+          knowledgePoint: dueReview.knowledgePoint,
+          contentId,
+          createdAt: nowIsoValue
+        });
+        return {
+          taskIds: [taskId],
+          focus: {
+            targetKnowledgePoint: dueReview.knowledgePoint,
+            selectedGap: dueReview.knowledgePoint,
+            reason: `“${dueReview.knowledgePoint}”已到延迟复习时间，先独立保持一次。`,
+            initialPhase: "retention",
+            repairCycles: 0,
+            variantRequested: false
+          }
+        };
+      }
+    }
+    const gap = selectMinimalMathGap(student, nowDate);
+    if (!gap) return { taskIds: [], focus: {} };
+    const contentId = selectMathContent(student, gap.knowledgePoint);
+    if (!contentId) return { taskIds: [], focus: {} };
+    const taskId = insertMathTask({
+      sessionId,
+      student,
+      position: 0,
+      phase: "diagnostic",
+      knowledgePoint: gap.knowledgePoint,
+      contentId,
+      createdAt: nowIsoValue
+    });
+    return {
+      taskIds: [taskId],
+      focus: {
+        targetKnowledgePoint: gap.knowledgePoint,
+        selectedGap: gap.knowledgePoint,
+        reason: gap.reason,
+        prerequisites: gap.prerequisites,
+        initialPhase: "diagnostic",
+        repairCycles: 0,
+        variantRequested: false
+      }
+    };
   }
 
   function getActiveAudioGrant(taskId) {
     const current = now().toISOString();
     const row = db
       .prepare(
-        `SELECT audio_id, subject, term, expires_at
+        `SELECT audio_id, subject, term, display_term, phonetic, expires_at
          FROM learning_audio_grants
          WHERE task_id = ? AND expires_at > ?
          ORDER BY created_at DESC LIMIT 1`
@@ -609,6 +941,9 @@ export function createLearningService({
     return {
       audioId: row.audio_id,
       subject: row.subject,
+      term: row.term,
+      displayTerm: row.display_term || row.term,
+      phonetic: row.phonetic || "",
       expiresAt: row.expires_at
     };
   }
@@ -642,6 +977,8 @@ export function createLearningService({
         id: task.id,
         position: task.position + 1,
         taskKind: task.taskKind,
+        phase: task.learningPhase,
+        knowledgePoint: task.knowledgePoint || content.knowledgePoint,
         contentType: "mistake",
         status: task.status,
         hintLevel: task.hintLevel,
@@ -668,13 +1005,16 @@ export function createLearningService({
       task.contentId
     );
     const audio = getActiveAudioGrant(task.id);
+    const dictationPhonetic = audio?.phonetic || content.phonetic;
+    const dictationWord = audio?.term || content.term;
+    const displayAnswer = audio?.displayTerm || content.term;
     const hint =
       task.hintLevel <= 0
         ? ""
         : task.hintLevel === 1
           ? session.subject === "english"
             ? `释义提示：${content.meaning}`
-            : `拼音提示：${content.phonetic}`
+            : `拼音提示：${dictationPhonetic}`
           : session.subject === "english"
             ? `词性与首字母：${content.meaning}`
             : `语境提示：${content.meaning}`;
@@ -682,6 +1022,8 @@ export function createLearningService({
       id: task.id,
       position: task.position + 1,
       taskKind: task.taskKind,
+      phase: task.learningPhase,
+      knowledgePoint: task.knowledgePoint || "",
       contentType: "vocabulary",
       status: task.status,
       hintLevel: task.hintLevel,
@@ -697,8 +1039,10 @@ export function createLearningService({
         hint,
         ...(showAnswer
           ? {
-              answer: content.term,
-              phonetic: content.phonetic,
+              answer: displayAnswer,
+              targetTerm: content.term,
+              dictationWord,
+              phonetic: dictationPhonetic,
               meaning: content.meaning,
               example: content.example,
               exampleTranslation: content.exampleTranslation
@@ -736,6 +1080,84 @@ export function createLearningService({
     );
   }
 
+  function mathFlowForSession(session) {
+    if (session.kind !== "math") return null;
+    const rows = db
+      .prepare(
+        `SELECT id, position, task_kind, learning_phase, knowledge_point,
+                status, completed_at
+         FROM learning_tasks
+         WHERE session_id = ?
+         ORDER BY position, id`
+      )
+      .all(session.id);
+    const focus = session.focus && typeof session.focus === "object"
+      ? session.focus
+      : {};
+    const active = rows.find(
+      (row) => row.status === "pending" || row.status === "presented"
+    );
+    const last = rows[rows.length - 1];
+    const knowledgePoint =
+      active?.knowledge_point ||
+      last?.knowledge_point ||
+      focus.selectedGap ||
+      focus.targetKnowledgePoint ||
+      "";
+    let reviewPlan = null;
+    if (knowledgePoint) {
+      const review = db
+        .prepare(
+          `SELECT lm.stage, lm.next_review_at, lm.consecutive_trusted_correct,
+                  lr.due_at, lr.interval_days, lr.status
+           FROM learning_mastery lm
+           LEFT JOIN learning_review_items lr
+             ON lr.family_id = lm.family_id
+            AND lr.student_id = lm.student_id
+            AND lr.subject = lm.subject
+            AND lr.track_key = lm.track_key
+           WHERE lm.family_id = ? AND lm.student_id = ?
+             AND lm.subject = 'math' AND lm.track_key = ?`
+        )
+        .get(
+          session.familyId,
+          session.studentId,
+          mathTrackKey(knowledgePoint)
+        );
+      if (review) {
+        reviewPlan = {
+          knowledgePoint,
+          stage: review.stage,
+          nextReviewAt: review.next_review_at || review.due_at || null,
+          dueAt: review.due_at || review.next_review_at || null,
+          intervalDays: review.interval_days
+            ? Number(review.interval_days)
+            : null,
+          status: review.status || "scheduled"
+        };
+      }
+    }
+    return {
+      phase: active?.learning_phase || last?.learning_phase || "diagnostic",
+      focus: {
+        targetKnowledgePoint: focus.targetKnowledgePoint || knowledgePoint,
+        selectedGap: focus.selectedGap || knowledgePoint,
+        reason: focus.reason || "",
+        variantRequested: focus.variantRequested === true,
+        repairCycles: Number(focus.repairCycles || 0)
+      },
+      steps: rows.map((row) => ({
+        id: row.id,
+        position: Number(row.position) + 1,
+        phase: row.learning_phase,
+        taskKind: row.task_kind,
+        knowledgePoint: row.knowledge_point,
+        status: row.status
+      })),
+      reviewPlan
+    };
+  }
+
   function previousTask(sessionId, currentTaskId) {
     const currentTask = getTaskRow(currentTaskId);
     if (!currentTask) return null;
@@ -753,6 +1175,7 @@ export function createLearningService({
   function buildSessionView(session) {
     const progress = countSessionTasks(session.id);
     const task = getTaskRow(session.currentTaskId);
+    const mathFlow = mathFlowForSession(session);
     if (!task) {
       return {
         session: {
@@ -767,6 +1190,7 @@ export function createLearningService({
         },
         progress,
         task: null,
+        ...(mathFlow ? { mathFlow } : {}),
         allowedActions: [],
         completed: session.status === "completed"
       };
@@ -805,6 +1229,7 @@ export function createLearningService({
       },
       progress,
       task: buildTaskPresentation(session, task),
+      ...(mathFlow ? { mathFlow } : {}),
       allowedActions,
       completed: session.status === "completed"
     };
@@ -873,6 +1298,7 @@ export function createLearningService({
       const createdAt = current.toISOString();
       const expiresAt = addDaysIso(current, 1);
       let taskIds = [];
+      let mathFocus = null;
 
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -904,19 +1330,22 @@ export function createLearningService({
           expiresAt
         );
 
-        taskIds =
-          kind === "dictation"
-            ? createDictationTasks({
-                sessionId,
-                student: actor,
-                subject,
-                nowDate: current
-              })
-            : createMathTask({
-                sessionId,
-                student: actor,
-                nowDate: current
-              });
+        if (kind === "dictation") {
+          taskIds = createDictationTasks({
+            sessionId,
+            student: actor,
+            subject,
+            nowDate: current
+          });
+        } else {
+          const createdMath = createMathTask({
+            sessionId,
+            student: actor,
+            nowDate: current
+          });
+          taskIds = createdMath.taskIds;
+          mathFocus = createdMath.focus;
+        }
         if (!taskIds.length) {
           fail(
             409,
@@ -927,9 +1356,15 @@ export function createLearningService({
           );
         }
         db.prepare(
-          `UPDATE learning_sessions SET current_task_id = ?, updated_at = ?
+          `UPDATE learning_sessions
+           SET current_task_id = ?, focus_json = ?, updated_at = ?
            WHERE id = ?`
-        ).run(taskIds[0], createdAt, sessionId);
+        ).run(
+          taskIds[0],
+          JSON.stringify(mathFocus || {}),
+          createdAt,
+          sessionId
+        );
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");
@@ -1178,6 +1613,166 @@ export function createLearningService({
     );
   }
 
+  function updateSessionFocus(session, patch) {
+    const nextFocus = {
+      ...(session.focus && typeof session.focus === "object"
+        ? session.focus
+        : {}),
+      ...patch
+    };
+    db.prepare(
+      "UPDATE learning_sessions SET focus_json = ?, updated_at = ? WHERE id = ?"
+    ).run(JSON.stringify(nextFocus), now().toISOString(), session.id);
+    session.focus = nextFocus;
+    return nextFocus;
+  }
+
+  function appendMathTask({
+    session,
+    phase,
+    knowledgePoint,
+    contentId,
+    receivedAt,
+    focusPatch = {}
+  }) {
+    if (!contentId) return null;
+    const lastPosition = db
+      .prepare(
+        "SELECT COALESCE(MAX(position), -1) AS position FROM learning_tasks WHERE session_id = ?"
+      )
+      .get(session.id);
+    const position = Number(lastPosition.position) + 1;
+    const student = repository.getStudent(session.studentId, {
+      familyId: session.familyId
+    });
+    if (!student) return null;
+    const taskId = insertMathTask({
+      sessionId: session.id,
+      student,
+      position,
+      phase,
+      knowledgePoint,
+      contentId,
+      createdAt: receivedAt
+    });
+    updateSessionFocus(session, focusPatch);
+    return taskId;
+  }
+
+  function appendNextMathTask({
+    session,
+    task,
+    correct,
+    independent,
+    confidence,
+    receivedAt
+  }) {
+    const verifiedIndependent =
+      correct === true &&
+      independent === true &&
+      confidence === "verified";
+    const phase = task.learningPhase || "diagnostic";
+    const student = repository.getStudent(session.studentId, {
+      familyId: session.familyId
+    });
+    if (!student) return null;
+    const knowledgePoint =
+      task.knowledgePoint ||
+      session.focus?.selectedGap ||
+      session.focus?.targetKnowledgePoint ||
+      "未分类";
+    const usedIds = usedMathContentIds(session.id);
+    const latestTask = getTaskRow(task.id) || task;
+
+    if (phase === "retention" || phase === "transfer") {
+      return null;
+    }
+
+    if (phase === "diagnostic") {
+      if (verifiedIndependent) {
+        return appendMathTask({
+          session,
+          phase: "independent",
+          knowledgePoint,
+          contentId: latestTask.contentId,
+          receivedAt
+        });
+      }
+      const gap = selectMinimalMathGap(student, new Date(receivedAt));
+      const selectedGap = gap?.knowledgePoint || knowledgePoint;
+      const contentId =
+        selectedGap === knowledgePoint
+          ? latestTask.contentId
+          : selectMathContent(student, selectedGap, {
+              excludeIds: usedIds,
+              allowReuse: true
+            });
+      return appendMathTask({
+        session,
+        phase: "repair",
+        knowledgePoint: selectedGap,
+        contentId,
+        receivedAt,
+        focusPatch: {
+          selectedGap,
+          reason:
+            gap?.reason ||
+            session.focus?.reason ||
+            `先修补“${selectedGap}”这一步。`
+        }
+      });
+    }
+
+    if (phase === "repair") {
+      return appendMathTask({
+        session,
+        phase: "independent",
+        knowledgePoint,
+        contentId: latestTask.contentId,
+        receivedAt
+      });
+    }
+
+    if (phase !== "independent") return null;
+
+    if (!verifiedIndependent) {
+      const repairCycles = Number(session.focus?.repairCycles || 0);
+      if (repairCycles >= 1) return null;
+      return appendMathTask({
+        session,
+        phase: "repair",
+        knowledgePoint,
+        contentId: selectMathContent(student, knowledgePoint, {
+          excludeIds: [],
+          allowReuse: true
+        }),
+        receivedAt,
+        focusPatch: { repairCycles: repairCycles + 1 }
+      });
+    }
+
+    const variantContentId = selectMathContent(student, knowledgePoint, {
+      excludeIds: usedIds,
+      allowReuse: false
+    });
+    if (!variantContentId) {
+      updateSessionFocus(session, {
+        variantRequested: true,
+        variantUnavailable: true,
+        variantUnavailableReason: `“${knowledgePoint}”当前只有一道题，再录入一道同知识点题后即可安排真实变式。`
+      });
+      return null;
+    }
+    return appendMathTask({
+      session,
+      phase: "transfer",
+      knowledgePoint,
+      contentId: variantContentId,
+      receivedAt,
+      focusPatch: { variantRequested: true, variantUnavailable: false }
+    });
+  }
+
   function appendRepairIfNeeded({
     session,
     task,
@@ -1186,6 +1781,16 @@ export function createLearningService({
     confidence,
     receivedAt
   }) {
+    if (session.kind === "math") {
+      return appendNextMathTask({
+        session,
+        task,
+        correct,
+        independent,
+        confidence,
+        receivedAt
+      });
+    }
     if (correct && confidence === "verified" && independent) return;
     const category = taskCategory(task.taskKind);
     const existing = db
@@ -1218,6 +1823,7 @@ export function createLearningService({
       createdAt: receivedAt
     });
     if (task.contentType === "vocabulary") {
+      const sourceAudio = getActiveAudioGrant(task.id);
       const content = loadVocabularyContent(
         session.studentId,
         session.subject,
@@ -1229,7 +1835,9 @@ export function createLearningService({
         familyId: session.familyId,
         studentId: session.studentId,
         subject: session.subject,
-        term: content.term,
+        term: sourceAudio?.term || content.term,
+        displayTerm: sourceAudio?.displayTerm || content.term,
+        phonetic: sourceAudio?.phonetic || content.phonetic,
         nowDate: new Date(receivedAt)
       });
     }
@@ -1551,6 +2159,10 @@ export function createLearningService({
                 session.subject,
                 task.contentId
               );
+        const expectedDictationAnswer =
+          task.contentType === "vocabulary"
+            ? getActiveAudioGrant(task.id)?.term || content.term
+            : content.correctAnswer;
         const evidence =
           session.kind === "math"
             ? deriveMathAttemptEvidence({
@@ -1565,7 +2177,7 @@ export function createLearningService({
                 answerMode,
                 submittedAnswer,
                 selfReportedResult,
-                expectedAnswer: content.term,
+                expectedAnswer: expectedDictationAnswer,
                 hintLevel: task.hintLevel,
                 answerRevealed: task.answerRevealed,
                 matches: dictationAnswersMatch
@@ -1829,6 +2441,274 @@ export function createLearningService({
     });
   }
 
+  function getProgress(context, requestedStudentId = null) {
+    return withContext(context, () => {
+      const actor = requireActor(context, requestedStudentId);
+      const currentIso = now().toISOString();
+      const rows = db
+        .prepare(
+          `SELECT lm.subject, lm.track_key, lm.content_type, lm.content_id,
+                  lm.stage, lm.consecutive_trusted_correct, lm.review_count,
+                  lm.last_correct_at, lm.next_review_at, lm.updated_at,
+                  lr.due_at, lr.interval_days, lr.status AS review_status,
+                  m.question, m.knowledge_point AS mistake_knowledge_point
+           FROM learning_mastery lm
+           LEFT JOIN learning_review_items lr
+             ON lr.family_id = lm.family_id
+            AND lr.student_id = lm.student_id
+            AND lr.subject = lm.subject
+            AND lr.track_key = lm.track_key
+           LEFT JOIN mistakes m
+             ON lm.content_type = 'mistake'
+            AND m.id = lm.content_id
+            AND m.student_id = lm.student_id
+           WHERE lm.family_id = ? AND lm.student_id = ?
+           ORDER BY
+             CASE lm.stage
+               WHEN 'NOT_STARTED' THEN 0
+               WHEN 'GUIDED' THEN 1
+               WHEN 'INDEPENDENT' THEN 2
+               WHEN 'TRANSFER' THEN 3
+               WHEN 'RETAINED' THEN 4
+             END,
+             COALESCE(lr.due_at, lm.next_review_at, '9999-12-31'),
+             lm.id`
+        )
+        .all(actor.familyId, actor.id);
+      const knowledgePoints = rows.map((row) => ({
+        subject: row.subject,
+        trackKey: row.track_key,
+        knowledgePoint: row.mistake_knowledge_point ||
+          (row.track_key.startsWith("knowledge:")
+            ? row.track_key.slice("knowledge:".length)
+            : row.track_key),
+        contentType: row.content_type,
+        contentId: Number(row.content_id),
+        question: row.question || "",
+        stage: row.stage,
+        consecutiveTrustedCorrect: Number(
+          row.consecutive_trusted_correct
+        ),
+        reviewCount: Number(row.review_count),
+        lastCorrectAt: row.last_correct_at || null,
+        nextReviewAt: row.due_at || row.next_review_at || null,
+        intervalDays: row.interval_days
+          ? Number(row.interval_days)
+          : null,
+        due: Boolean(
+          row.due_at && row.due_at <= currentIso && row.review_status !== "completed"
+        ),
+        reviewStatus: row.review_status || "not_scheduled",
+        updatedAt: row.updated_at
+      }));
+      const stages = Object.fromEntries(
+        ["NOT_STARTED", "GUIDED", "INDEPENDENT", "TRANSFER", "RETAINED"].map(
+          (stage) => [
+            stage,
+            knowledgePoints.filter((point) => point.stage === stage).length
+          ]
+        )
+      );
+      const math = knowledgePoints.filter((point) => point.subject === "math");
+      const dueReviews = knowledgePoints
+        .filter((point) => point.nextReviewAt && point.reviewStatus !== "completed")
+        .sort((left, right) =>
+          left.nextReviewAt.localeCompare(right.nextReviewAt)
+        );
+      const current = now();
+      const dayStart = new Date(
+        `${toDateKey(current)}T00:00:00+08:00`
+      ).toISOString();
+      const dayEnd = addDaysIso(new Date(dayStart), 1);
+      const todayAttempts = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM learning_evidence
+             WHERE family_id = ? AND student_id = ?
+               AND received_at >= ? AND received_at < ?`
+          )
+          .get(actor.familyId, actor.id, dayStart, dayEnd).count
+      );
+      const todayCompletedSessions = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM learning_sessions
+             WHERE family_id = ? AND student_id = ? AND kind = 'math'
+               AND status = 'completed'
+               AND completed_at >= ? AND completed_at < ?`
+          )
+          .get(actor.familyId, actor.id, dayStart, dayEnd).count
+      );
+      return {
+        student: {
+          id: actor.id,
+          name: actor.name,
+          grade: Number(actor.grade)
+        },
+        generatedAt: currentIso,
+        summary: {
+          tracked: knowledgePoints.length,
+          mastered: knowledgePoints.filter((point) =>
+            ["TRANSFER", "RETAINED"].includes(point.stage)
+          ).length,
+          learning: knowledgePoints.filter(
+            (point) => point.stage === "GUIDED"
+          ).length,
+          independent: knowledgePoints.filter(
+            (point) => point.stage === "INDEPENDENT"
+          ).length,
+          due: knowledgePoints.filter((point) => point.due).length,
+          mathTracked: math.length,
+          mathMastered: math.filter((point) =>
+            ["TRANSFER", "RETAINED"].includes(point.stage)
+          ).length,
+          todayAttempts,
+          todayCompletedSessions
+        },
+        stages,
+        knowledgePoints,
+        reviewPlan: dueReviews,
+        recommendedFocus: selectMinimalMathGap(actor, now())
+      };
+    });
+  }
+
+  function buildWeeklyReport(
+    context,
+    { from, to, requestedStudentId = null } = {}
+  ) {
+    return withContext(context, () => {
+      const actor = requireActor(context, requestedStudentId);
+      const fromIso = parseIsoTime(from, "from");
+      const toIso = parseIsoTime(to, "to");
+      if (!fromIso || !toIso || fromIso > toIso) {
+        fail(400, "WEEKLY_RANGE_INVALID", "周报时间范围无效");
+      }
+      const evidenceRows = db
+        .prepare(
+          `SELECT le.track_key, le.subject, le.correct, le.independent,
+                  le.confidence, le.hint_level, le.answer_revealed,
+                  le.error_category, le.previous_stage, le.next_stage,
+                  le.received_at, lt.knowledge_point,
+                  lt.learning_phase
+           FROM learning_evidence le
+           LEFT JOIN learning_tasks lt ON lt.id = le.task_id
+           WHERE le.family_id = ? AND le.student_id = ?
+             AND le.received_at >= ? AND le.received_at <= ?
+           ORDER BY le.received_at, le.id`
+        )
+        .all(actor.familyId, actor.id, fromIso, toIso);
+      const pointMap = new Map();
+      for (const row of evidenceRows) {
+        const key = row.track_key;
+        const knowledgePoint =
+          row.knowledge_point ||
+          (key.startsWith("knowledge:")
+            ? key.slice("knowledge:".length)
+            : key);
+        const point = pointMap.get(key) || {
+          trackKey: key,
+          knowledgePoint,
+          subject: row.subject,
+          attempts: 0,
+          correct: 0,
+          independentCorrect: 0,
+          incorrect: 0,
+          hints: 0,
+          lastStage: "NOT_STARTED",
+          stable: false
+        };
+        point.attempts += 1;
+        if (Number(row.correct) === 1) point.correct += 1;
+        else point.incorrect += 1;
+        if (
+          Number(row.correct) === 1 &&
+          Number(row.independent) === 1 &&
+          row.confidence === "verified"
+        ) {
+          point.independentCorrect += 1;
+        }
+        point.hints += Number(row.hint_level || 0) > 0 ? 1 : 0;
+        point.lastStage = row.next_stage;
+        point.stable =
+          ["TRANSFER", "RETAINED"].includes(row.next_stage) &&
+          Number(row.correct) === 1 &&
+          Number(row.independent) === 1;
+        pointMap.set(key, point);
+      }
+      const knowledgePoints = [...pointMap.values()];
+      const weakest = knowledgePoints
+        .filter((point) => point.incorrect > 0 || point.hints > 0)
+        .sort(
+          (left, right) =>
+            right.incorrect - left.incorrect ||
+            right.hints - left.hints ||
+            left.independentCorrect - right.independentCorrect
+        )[0];
+      const attempts = evidenceRows.length;
+      const correct = evidenceRows.filter(
+        (row) => Number(row.correct) === 1
+      ).length;
+      const independentCorrect = evidenceRows.filter(
+        (row) =>
+          Number(row.correct) === 1 &&
+          Number(row.independent) === 1 &&
+          row.confidence === "verified"
+      ).length;
+      const hints = evidenceRows.filter(
+        (row) => Number(row.hint_level || 0) > 0
+      ).length;
+      const stable = knowledgePoints.filter((point) => point.stable);
+      const toTransferOrRetained = evidenceRows.filter(
+        (row) =>
+          ["TRANSFER", "RETAINED"].includes(row.next_stage) &&
+          !["TRANSFER", "RETAINED"].includes(row.previous_stage)
+      ).length;
+      return {
+        student: {
+          id: actor.id,
+          name: actor.name,
+          grade: Number(actor.grade)
+        },
+        period: { from: fromIso, to: toIso },
+        hasData: attempts > 0,
+        totals: {
+          attempts,
+          correct,
+          independentCorrect,
+          hints,
+          toTransferOrRetained
+        },
+        knowledgePoints,
+        stableKnowledgePoints: stable,
+        focusKnowledgePoint: weakest
+          ? {
+              trackKey: weakest.trackKey,
+              knowledgePoint: weakest.knowledgePoint,
+              reason:
+                weakest.incorrect > 0
+                  ? `本周在这一知识点有 ${weakest.incorrect} 次未独立答对。`
+                  : `本周在这一知识点使用了 ${weakest.hints} 次提示。`
+            }
+          : null,
+        parentAction: weakest
+          ? `本周只陪孩子补“${weakest.knowledgePoint}”：请孩子先讲清第一步，再独立做一道题；不要直接告诉他答案。`
+          : stable.length
+            ? `请孩子挑一个本周已经稳定的知识点，讲给你听；讲清楚比多刷题更重要。`
+            : "本周先完成一次数学诊断，系统会找到最小知识缺口。",
+        encouragement:
+          attempts >= 8
+            ? `孩子本周完成了 ${attempts} 次真实作答，坚持本身就是进步。`
+            : attempts > 0
+              ? `孩子本周完成了 ${attempts} 次真实作答，每一次独立尝试都算数。`
+              : "本周还没有学习证据，下一次开始就是新的进步。",
+        limitations: attempts === 0
+          ? ["本周没有 learning v2 学习证据，不能判断知识掌握变化。"]
+          : []
+      };
+    });
+  }
+
   return {
     resolveInternalContext,
     createSession,
@@ -1836,7 +2716,9 @@ export function createLearningService({
     appendEvent,
     getEventReceipt,
     authorizeAudio,
-    listMastery
+    listMastery,
+    getProgress,
+    buildWeeklyReport
   };
 }
 

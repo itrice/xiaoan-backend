@@ -3653,6 +3653,68 @@ const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   ON companion_memories(family_id, student_id, status, updated_at);
 `;
 
+const ZH_DICTATION_GROUPS_SCHEMA_SQL = `
+  ALTER TABLE zh_occurrences
+    ADD COLUMN dictation_word TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE zh_occurrences
+    ADD COLUMN dictation_pinyin TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE learning_audio_grants
+    ADD COLUMN display_term TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE learning_audio_grants
+    ADD COLUMN phonetic TEXT NOT NULL DEFAULT '';
+`;
+
+const ZH_DICTATION_GROUPS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: ZH_DICTATION_GROUPS_SCHEMA_SQL,
+  fixedGroupPerOccurrence: true,
+  coverageScope: "textbook_unit",
+  audioGrantSnapshot: "term_display_phonetic"
+});
+
+const M1_MATH_FLOW_AND_DEVICE_CLAIMS_SCHEMA_SQL = `
+  ALTER TABLE learning_sessions
+    ADD COLUMN focus_json TEXT NOT NULL DEFAULT '{}';
+
+  ALTER TABLE learning_tasks
+    ADD COLUMN learning_phase TEXT NOT NULL DEFAULT 'practice';
+
+  ALTER TABLE learning_tasks
+    ADD COLUMN knowledge_point TEXT NOT NULL DEFAULT '';
+
+  CREATE TABLE IF NOT EXISTS device_pairing_claims (
+    id TEXT PRIMARY KEY,
+    poll_secret_hash TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'eink'
+      CHECK (kind IN ('eink', 'tablet', 'phone', 'other')),
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'claimed', 'expired', 'cancelled')),
+    family_id INTEGER,
+    student_id INTEGER,
+    approved_by_user_id INTEGER,
+    approved_at TEXT,
+    claimed_at TEXT,
+    claimed_device_id INTEGER,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(claimed_device_id) REFERENCES devices(id) ON DELETE SET NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_device_pairing_claims_status
+  ON device_pairing_claims(status, expires_at, created_at);
+`;
+
+const M1_MATH_FLOW_AND_DEVICE_CLAIMS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_MATH_FLOW_AND_DEVICE_CLAIMS_SCHEMA_SQL,
+  mathPhases: "diagnostic,repair,independent,transfer,retention",
+  deviceClaim: "device_initiated_parent_approved_one_time"
+});
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -4328,6 +4390,43 @@ export const SCHEMA_MIGRATIONS = [
         "confirmed_by_type",
         "created_at",
         "updated_at"
+      ]);
+    }
+  },
+  {
+    version: 36,
+    name: "zh_dictation_groups",
+    checksumSource: ZH_DICTATION_GROUPS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(ZH_DICTATION_GROUPS_SCHEMA_SQL);
+      assertRequiredColumns(db, "zh_occurrences", [
+        "dictation_word",
+        "dictation_pinyin"
+      ]);
+      assertRequiredColumns(db, "learning_audio_grants", [
+        "display_term",
+        "phonetic"
+      ]);
+    }
+  },
+  {
+    version: 37,
+    name: "m1_math_flow_and_device_claims",
+    checksumSource: M1_MATH_FLOW_AND_DEVICE_CLAIMS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_MATH_FLOW_AND_DEVICE_CLAIMS_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_sessions", ["focus_json"]);
+      assertRequiredColumns(db, "learning_tasks", [
+        "learning_phase",
+        "knowledge_point"
+      ]);
+      assertRequiredColumns(db, "device_pairing_claims", [
+        "id",
+        "poll_secret_hash",
+        "status",
+        "family_id",
+        "student_id",
+        "expires_at"
       ]);
     }
   }

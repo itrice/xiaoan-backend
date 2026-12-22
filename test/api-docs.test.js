@@ -24,6 +24,11 @@ const DOCUMENTED_PATHS = [
   "/api/devices/pair",
   "/api/devices/me",
   "/api/devices/heartbeat",
+  "/api/devices/pairing-claims",
+  "/api/devices/pairing-claims/{claimId}",
+  "/api/devices/pairing-claims/{claimId}/approve",
+  "/api/devices/pairing-claims/{claimId}/claim",
+  "/api/devices/pairing-claims/{claimId}/page",
   "/api/admin/login",
   "/api/admin/logout",
   "/api/admin/invite-codes",
@@ -36,6 +41,8 @@ const DOCUMENTED_PATHS = [
   "/api/learning/v2/sessions/{sessionId}",
   "/api/learning/v2/sessions/{sessionId}/events",
   "/api/learning/v2/audio/{audioId}",
+  "/api/learning/v2/progress",
+  "/api/learning/v2/reports/weekly",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -217,7 +224,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 139);
+      assert.equal(operations.length, 146);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -505,7 +512,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    139
+    146
   );
 });
 
@@ -520,7 +527,9 @@ test("OpenAPI paths 与服务端已注册 API 路由双向覆盖", async () => {
     "/api/learning/v2/sessions",
     "/api/learning/v2/sessions/{param}",
     "/api/learning/v2/sessions/{param}/events",
-    "/api/learning/v2/audio/{param}"
+    "/api/learning/v2/audio/{param}",
+    "/api/learning/v2/progress",
+    "/api/learning/v2/reports/weekly"
   ]) {
     registered.add(route);
   }

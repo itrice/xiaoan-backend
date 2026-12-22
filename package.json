@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "lru-cache": "11.5.3",
+    "qrcode-generator": "1.4.4",
     "sharp": "0.34.5"
   }
 }
