@@ -736,6 +736,20 @@ export function createLearningService({
     );
   }
 
+  function previousTask(sessionId, currentTaskId) {
+    const currentTask = getTaskRow(currentTaskId);
+    if (!currentTask) return null;
+    return (
+      db
+        .prepare(
+          `SELECT id, position FROM learning_tasks
+           WHERE session_id = ? AND position < ?
+           ORDER BY position DESC LIMIT 1`
+        )
+        .get(sessionId, currentTask.position) || null
+    );
+  }
+
   function buildSessionView(session) {
     const progress = countSessionTasks(session.id);
     const task = getTaskRow(session.currentTaskId);
@@ -760,6 +774,9 @@ export function createLearningService({
     const hasNextDictationTask =
       session.kind === "dictation" &&
       Boolean(nextPendingTask(session.id, session.currentTaskId));
+    const hasPreviousDictationTask =
+      session.kind === "dictation" &&
+      Boolean(previousTask(session.id, session.currentTaskId));
     const allowedActions =
       session.status === "paused"
         ? ["resume", "end_session"]
@@ -770,6 +787,7 @@ export function createLearningService({
               "submit_answer",
               "pause",
               "end_session",
+              ...(hasPreviousDictationTask ? ["previous_item"] : []),
               ...(hasNextDictationTask ? ["next_item"] : [])
             ]
           : [];
@@ -1345,6 +1363,49 @@ export function createLearningService({
           const result = buildSessionView({
             ...session,
             currentTaskId: nextTask.id,
+            updatedAt: receivedAt
+          });
+          writeReceipt({
+            eventId,
+            session,
+            taskId: task.id,
+            eventKind,
+            result,
+            createdAt: receivedAt
+          });
+          db.exec("COMMIT");
+          return result;
+        }
+
+        if (eventKind === "previous_item") {
+          if (session.kind !== "dictation") {
+            fail(422, "LEARNING_PREVIOUS_ITEM_UNSUPPORTED", "只有听写会话支持“上一个”");
+          }
+          const previous = previousTask(session.id, task.id);
+          if (!previous) {
+            fail(409, "LEARNING_NO_PREVIOUS_ITEM", "当前已经是第一项");
+          }
+          // Re-open the current item so “下一个” can move forward again, and
+          // present the preceding task for replay/review. Mastery evidence is
+          // stored separately and is not changed by navigation.
+          db.prepare(
+            `UPDATE learning_tasks
+             SET status = 'pending', presented_at = NULL, completed_at = NULL
+             WHERE id = ? AND session_id = ?`
+          ).run(task.id, session.id);
+          db.prepare(
+            `UPDATE learning_tasks
+             SET status = 'presented',
+                 presented_at = COALESCE(presented_at, ?),
+                 completed_at = NULL
+             WHERE id = ? AND session_id = ?`
+          ).run(receivedAt, previous.id, session.id);
+          db.prepare(
+            "UPDATE learning_sessions SET current_task_id = ?, updated_at = ? WHERE id = ?"
+          ).run(previous.id, receivedAt, session.id);
+          const result = buildSessionView({
+            ...session,
+            currentTaskId: previous.id,
             updatedAt: receivedAt
           });
           writeReceipt({

@@ -495,6 +495,10 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
       true
     );
     assert.equal(dictation.payload.allowed_actions.includes("next_item"), true);
+    assert.equal(
+      dictation.payload.allowed_actions.includes("previous_item"),
+      false
+    );
     const audio = await rawFetch(
       `${baseUrl}/internal/v1/learning/audio/${audioId}?rate=normal`,
       { headers }
@@ -540,6 +544,54 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(nextItem.response.status, 200);
     assert.notEqual(nextItem.payload.session.presentation.audio_id, audioId);
     assert.ok(nextItem.payload.session.presentation.audio_id);
+    assert.equal(
+      nextItem.payload.session.allowed_actions.includes("previous_item"),
+      true
+    );
+
+    const previousItem = await requestJson(
+      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "idempotency-key": "evt_previous_item_01"
+        },
+        body: {
+          event_id: "evt_previous_item_01",
+          name: "previous_item",
+          payload: { source: "voice" }
+        }
+      }
+    );
+    assert.equal(previousItem.response.status, 200);
+    assert.equal(previousItem.payload.session.presentation.audio_id, audioId);
+    assert.equal(
+      previousItem.payload.session.allowed_actions.includes("next_item"),
+      true
+    );
+    assert.equal(
+      previousItem.payload.session.allowed_actions.includes("previous_item"),
+      false
+    );
+
+    const forwardAgain = await requestJson(
+      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "idempotency-key": "evt_next_item_02"
+        },
+        body: {
+          event_id: "evt_next_item_02",
+          name: "next_item",
+          payload: { source: "voice" }
+        }
+      }
+    );
+    assert.equal(forwardAgain.response.status, 200);
+    assert.notEqual(forwardAgain.payload.session.presentation.audio_id, audioId);
 
     const submitted = await requestJson(
       `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
