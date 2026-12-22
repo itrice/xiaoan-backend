@@ -13,9 +13,17 @@
   },
   "image": {
     "name": "ghcr.io/itrice/xiaoan-backend",
+    "mirror": {
+      "name": "aliyun-acr",
+      "repositoryVariable": "ALIYUN_ACR_IMAGE",
+      "usernameSecret": "ALIYUN_ACR_USERNAME",
+      "passwordSecret": "ALIYUN_ACR_PASSWORD",
+      "pullUsernameSecret": "ALIYUN_ACR_PULL_USERNAME",
+      "pullPasswordSecret": "ALIYUN_ACR_PULL_PASSWORD"
+    },
     "context": ".",
     "dockerfile": "Dockerfile",
-    "pullSecret": "ghcr-pull"
+    "pullSecret": "aliyun-acr-pull"
   },
   "deploy": {
     "smokeTestCommand": "bash scripts/smoke-test.sh",

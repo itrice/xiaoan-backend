@@ -29,6 +29,12 @@ jq -e '
   (.ci.installCommand | type == "string" and length > 0) and
   (.ci.testCommand | type == "string" and length > 0) and
   (.image.name | type == "string" and test("^[a-z0-9./_-]+$")) and
+  (.image.mirror.name == "aliyun-acr") and
+  (.image.mirror.repositoryVariable == "ALIYUN_ACR_IMAGE") and
+  (.image.mirror.usernameSecret == "ALIYUN_ACR_USERNAME") and
+  (.image.mirror.passwordSecret == "ALIYUN_ACR_PASSWORD") and
+  (.image.mirror.pullUsernameSecret == "ALIYUN_ACR_PULL_USERNAME") and
+  (.image.mirror.pullPasswordSecret == "ALIYUN_ACR_PULL_PASSWORD") and
   (.image.context | type == "string" and length > 0) and
   (.image.dockerfile | type == "string" and length > 0) and
   (.image.pullSecret | type == "string" and length > 0) and
