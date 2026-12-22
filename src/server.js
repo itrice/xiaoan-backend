@@ -694,6 +694,16 @@ function parseVocabEntry(subject, raw) {
     exampleEn: optionalText(raw.exampleEn, 500),
     exampleZh: optionalText(raw.exampleZh, 500),
     pinyinInBook: optionalText(raw.pinyinInBook, 100),
+    dictationWord:
+      subject === "chinese" &&
+      (raw.dictationWord !== undefined || raw.dictation_word !== undefined)
+        ? optionalText(raw.dictationWord ?? raw.dictation_word, 20)
+        : undefined,
+    dictationPinyin:
+      subject === "chinese" &&
+      (raw.dictationPinyin !== undefined || raw.dictation_pinyin !== undefined)
+        ? optionalText(raw.dictationPinyin ?? raw.dictation_pinyin, 100)
+        : undefined,
     unitId: parseVocabOptionalId(raw.unitId),
     lessonId: parseVocabOptionalId(raw.lessonId),
     listType:
@@ -2881,9 +2891,10 @@ async function handleTenantApi(request, response, url) {
   ) {
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const itemId = parseVocabItemId(url.searchParams.get("id"), "词条编号");
+    const studentId = currentVocabStudentId();
     let item;
     try {
-      item = vocabStore.getItem(currentVocabStudentId(), itemId);
+      item = vocabStore.getItem(studentId, itemId);
     } catch {
       throw new HttpError(404, "没有找到这个听写词条", {
         code: "AUDIO_ITEM_NOT_FOUND"
@@ -2894,7 +2905,12 @@ async function handleTenantApi(request, response, url) {
         code: "AUDIO_ITEM_SUBJECT_MISMATCH"
       });
     }
-    const asset = await vocabAudioCatalog.resolve(subject, item.term, "ogg");
+    const audioTerm = vocabStore.dictationAudioTerm(
+      studentId,
+      subject,
+      itemId
+    );
+    const asset = await vocabAudioCatalog.resolve(subject, audioTerm, "ogg");
     if (!asset) {
       throw new HttpError(404, "该词条没有可用的 OGG 音频", {
         code: "AUDIO_NOT_FOUND"
@@ -3425,7 +3441,9 @@ async function handleTenantApi(request, response, url) {
             lessonId,
             listType,
             pinyinInBook: entry.pinyinInBook || entry.pinyin,
-            position
+            position,
+            dictationWord: entry.dictationWord,
+            dictationPinyin: entry.dictationPinyin
           });
         }
       } else {
@@ -3826,6 +3844,19 @@ async function handleTenantApi(request, response, url) {
     }
     if (Object.hasOwn(body, "listType")) {
       patch.listType = parseVocabListType(subject, body.listType);
+      hasField = true;
+    }
+    if (
+      subject === "chinese" &&
+      (Object.hasOwn(body, "dictationWord") ||
+        Object.hasOwn(body, "dictationPinyin"))
+    ) {
+      if (Object.hasOwn(body, "dictationWord")) {
+        patch.dictationWord = optionalText(body.dictationWord, 20) || "";
+      }
+      if (Object.hasOwn(body, "dictationPinyin")) {
+        patch.dictationPinyin = optionalText(body.dictationPinyin, 100) || "";
+      }
       hasField = true;
     }
     if (!hasField) {

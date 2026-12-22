@@ -2866,6 +2866,17 @@ const vocabEntryInputSchema = {
     term: { type: "string", minLength: 1, maxLength: 50 },
     pinyin: { type: "string", maxLength: 100 },
     pinyinInBook: { type: "string", maxLength: 100 },
+    dictationWord: {
+      type: "string",
+      maxLength: 20,
+      description:
+        "语文单字未在本单元词语中覆盖时使用的固定组词，必须包含该生字。"
+    },
+    dictationPinyin: {
+      type: "string",
+      maxLength: 100,
+      description: "固定组词的拼音，用于听写提示。"
+    },
     meaning: { type: "string", maxLength: 200 },
     phonetic: { type: "string", maxLength: 100 },
     pos: { type: "string", maxLength: 20 },
@@ -2898,6 +2909,8 @@ const vocabItemsInputSchema = {
     },
     term: { type: "string", maxLength: 50 },
     pinyin: { type: "string", maxLength: 100 },
+    dictationWord: { type: "string", maxLength: 20 },
+    dictationPinyin: { type: "string", maxLength: 100 },
     meaning: { type: "string", maxLength: 200 },
     phonetic: { type: "string", maxLength: 100 },
     pos: { type: "string", maxLength: 20 },
@@ -2954,6 +2967,16 @@ const vocabOccurrencePatchSchema = {
     pinyin: {
       type: "string",
       description: "语文为拼音；英语可传音标（与 phonetic 等价）。"
+    },
+    dictationWord: {
+      type: "string",
+      maxLength: 20,
+      description: "语文单字的固定组词，必须包含该生字。"
+    },
+    dictationPinyin: {
+      type: "string",
+      maxLength: 100,
+      description: "固定组词拼音。"
     },
     phonetic: { type: "string", description: "英语本册音标。" },
     meaning: {
@@ -3208,6 +3231,18 @@ const vocabDictationItemSchema = {
       description: "听写提示；今日听写不下发答案，scope=review 或 new 时由 answer 字段返回。"
     },
     answer: { type: "string", description: "训练或复习模式用于前端核对的标准答案。" },
+    targetTerm: {
+      type: "string",
+      description: "被听写的原始生字或词条；固定组词听写时仍指向原字。"
+    },
+    display: {
+      type: "string",
+      description: "展示标签；固定组词形式为“力（力量）”。"
+    },
+    grouped: {
+      type: "boolean",
+      description: "是否使用固定组词代替原生字听写。"
+    },
     detail: { type: "string", description: "拼音或音标等细节。" },
     meaning: { type: "string", description: "释义。" }
   },
@@ -3367,6 +3402,14 @@ const vocabOccurrenceSchema = {
       description: "英语当前展示是否使用了本册 occurrence 释义。"
     },
     listType: { type: "string", enum: ["会认", "会写", "词语", "单词", "短语"] },
+    dictationWord: anyOfNullable({
+      type: "string",
+      description: "语文单字固定组词；其他词条为 null。"
+    }),
+    dictationPinyin: anyOfNullable({
+      type: "string",
+      description: "固定组词拼音；其他词条为 null。"
+    }),
     position: { type: "integer", minimum: 0 },
     unitId: { type: "integer", minimum: 1 },
     unitName: anyOfNullable({ type: "string" }),
@@ -6795,7 +6838,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {

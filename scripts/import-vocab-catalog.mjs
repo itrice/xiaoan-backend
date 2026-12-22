@@ -237,6 +237,33 @@ export function importVocabCatalog(db, catalog) {
             if (kind && kind !== "char" && kind !== "word") {
               throw new Error(`kind 只能是 char 或 word：${kind}`);
             }
+            const dictationWord = text(
+              entry.dictationWord ?? entry.dictation_word,
+              "dictationWord",
+              { required: false }
+            );
+            const dictationPinyin = text(
+              entry.dictationPinyin ?? entry.dictation_pinyin,
+              "dictationPinyin",
+              { required: false }
+            );
+            const resolvedKind =
+              kind || ([...termText].length === 1 ? "char" : "word");
+            if (
+              dictationWord &&
+              (resolvedKind !== "char" ||
+                [...dictationWord].length < 2 ||
+                ![...dictationWord].includes(termText))
+            ) {
+              throw new Error(
+                `词条 ${termText} 的固定组词必须包含该生字且至少两个字：${dictationWord}`
+              );
+            }
+            if (dictationWord && !dictationPinyin) {
+              throw new Error(
+                `词条 ${termText} 的固定组词缺少 dictationPinyin`
+              );
+            }
             db.prepare(
               `INSERT INTO zh_terms
                (word, kind, pinyin_primary, meaning, created_at, updated_at)
@@ -252,7 +279,7 @@ export function importVocabCatalog(db, catalog) {
                  updated_at = excluded.updated_at`
             ).run(
               termText,
-              kind || ([...termText].length === 1 ? "char" : "word"),
+              resolvedKind,
               text(entry.pinyin, "pinyin", { required: false }),
               text(entry.meaning, "meaning", { required: false }),
               timestamp,
@@ -278,13 +305,16 @@ export function importVocabCatalog(db, catalog) {
               db.prepare(
                 `UPDATE zh_occurrences
                  SET pinyin_in_book = ?, position = ?, review_status = ?,
-                     source_key = ?, updated_at = ?
+                     source_key = ?, dictation_word = ?, dictation_pinyin = ?,
+                     updated_at = ?
                  WHERE id = ?`
               ).run(
                 pinyinInBook,
                 position,
                 entryStatus,
                 sourceKey,
+                dictationWord,
+                dictationPinyin,
                 timestamp,
                 existingOccurrence.id
               );
@@ -293,8 +323,8 @@ export function importVocabCatalog(db, catalog) {
                 `INSERT INTO zh_occurrences
                  (term_id, textbook_id, unit_id, lesson_id, list_type,
                   pinyin_in_book, position, review_status, source_key,
-                  created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                  dictation_word, dictation_pinyin, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
               ).run(
                 termId,
                 textbookId,
@@ -305,6 +335,8 @@ export function importVocabCatalog(db, catalog) {
                 position,
                 entryStatus,
                 sourceKey,
+                dictationWord,
+                dictationPinyin,
                 timestamp,
                 timestamp
               );

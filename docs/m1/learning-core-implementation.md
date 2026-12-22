@@ -29,7 +29,7 @@
 | `src/learning/http.js` | 浏览器 API、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33/v34 | 加法建立 `learning_*`、音频授权和页面授权表 |
+| `src/migrations.js` v33/v34/v35 | 加法建立 `learning_*`、音频授权和页面授权表，并为固定组词听写补充 occurrence 与音频授权字段 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
 | `test/learning-core-http.test.js` | 家庭会话、内部 Agent 契约、设备绑定、幂等和音频授权 |
@@ -55,6 +55,12 @@ v34 新增：
 - 同一会话/任务/页面类型/状态只复用一张活动授权，提示等级或查看答案状态变化时签发新页面 ID，旧页面按当前状态校验后失效；
 - 页面快照只含安全头部、正文和页脚，不含答案、解析、题目 ID、内容 ID、儿童姓名或 URL；服务端重新渲染时校验原始 48,000 字节帧；
 - 页面只对 `internal_service` 且具备有效绑定设备的调用签发，浏览器家长会话不会获得设备页面；生产用页面 ID 为 `page_<随机 UUID>`。
+
+v35 新增：
+
+- `zh_occurrences.dictation_word` / `dictation_pinyin` 保存每个生字 occurrence 的固定组词及拼音；
+- `learning_audio_grants.display_term` / `phonetic` 保存本次听写的展示标签和固定组词拼音快照，错词修复沿用同一快照；
+- 中文听写选词先在“同一教材 × 同一单元”内按词语覆盖过滤生字，再应用会话数量上限；未覆盖生字朗读固定组词，展示“力（力量）”，标准答案使用“力量”，掌握轨道仍归原生字词条。
 
 关键约束：
 
@@ -82,6 +88,7 @@ v34 新增：
 - `trusted_review` 仅允许家长会话提交，视为对纸笔听写的可信复核；Agent/设备服务不能自行提交可信复核；
 - 错词会生成 `dictation_repair` 任务和新的不透明音频授权；
 - 听写队列复用现有 `vocab_items`、教材词书和标准音频目录，不新增第二套词书数据；
+- 相同教材相同单元的词语包含某生字时，该生字不单独出题；未覆盖生字使用 occurrence 上固定组词，不由模型临时组词；
 - 当前听写会话单次上限为 12 条并优先到期学习轨道、旧到期词、未复习词；完整训练计划配额与自定义播放模式将在后续与现有 `vocab/schedule.js` 统一迁移，不能在 UI 中声称已经完全替代旧计划算法。
 
 ## 4. 浏览器学习接口

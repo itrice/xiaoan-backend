@@ -3620,6 +3620,27 @@ const M1_LEARNING_PAGES_CHECKSUM_SOURCE = JSON.stringify({
   payload: "safe_server_snapshot"
 });
 
+const ZH_DICTATION_GROUPS_SCHEMA_SQL = `
+  ALTER TABLE zh_occurrences
+    ADD COLUMN dictation_word TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE zh_occurrences
+    ADD COLUMN dictation_pinyin TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE learning_audio_grants
+    ADD COLUMN display_term TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE learning_audio_grants
+    ADD COLUMN phonetic TEXT NOT NULL DEFAULT '';
+`;
+
+const ZH_DICTATION_GROUPS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: ZH_DICTATION_GROUPS_SCHEMA_SQL,
+  fixedGroupPerOccurrence: true,
+  coverageScope: "textbook_unit",
+  audioGrantSnapshot: "term_display_phonetic"
+});
+
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -4275,6 +4296,22 @@ export const SCHEMA_MIGRATIONS = [
         "render_layout_version",
         "render_payload_json",
         "expires_at"
+      ]);
+    }
+  },
+  {
+    version: 35,
+    name: "zh_dictation_groups",
+    checksumSource: ZH_DICTATION_GROUPS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(ZH_DICTATION_GROUPS_SCHEMA_SQL);
+      assertRequiredColumns(db, "zh_occurrences", [
+        "dictation_word",
+        "dictation_pinyin"
+      ]);
+      assertRequiredColumns(db, "learning_audio_grants", [
+        "display_term",
+        "phonetic"
       ]);
     }
   }

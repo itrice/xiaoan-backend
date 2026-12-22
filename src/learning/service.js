@@ -7,6 +7,10 @@ import { createTenantContext } from "../security/tenant-context.js";
 import { answersMatch } from "../agent.js";
 import { toDateKey } from "../vocab/schedule.js";
 import {
+  loadChineseOccurrenceRows,
+  planChineseDictationRows
+} from "../vocab/chinese-dictation.js";
+import {
   LEARNING_POLICY_VERSION,
   addDaysIso,
   deriveDictationEvidence,
@@ -368,10 +372,10 @@ export function createLearningService({
     const commonSelect =
       subject === "chinese"
         ? `t.id AS term_id, t.word AS term, t.pinyin_primary AS phonetic,
-                  t.meaning AS meaning, '' AS example,
+                  t.kind AS kind, t.meaning AS meaning, '' AS example,
                   '' AS example_translation`
         : `t.id AS term_id, t.term AS term, t.phonetic AS phonetic,
-                  t.meaning_zh AS meaning, t.example_en AS example,
+                  NULL AS kind, t.meaning_zh AS meaning, t.example_en AS example,
                   t.example_zh AS example_translation`;
     const termTable = subject === "chinese" ? "zh_terms" : "en_terms";
     const row = db
@@ -394,6 +398,7 @@ export function createLearningService({
       subject: row.subject,
       termId: Number(row.term_id),
       term: row.term,
+      kind: row.kind || null,
       phonetic: row.phonetic || "",
       meaning: row.meaning || "",
       example: row.example || "",
@@ -440,14 +445,16 @@ export function createLearningService({
     studentId,
     subject,
     term,
+    displayTerm = term,
+    phonetic = "",
     nowDate
   }) {
     const audioId = idFactory("aud");
     db.prepare(
       `INSERT INTO learning_audio_grants (
         audio_id, family_id, student_id, session_id, task_id, subject,
-        term, created_at, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        term, display_term, phonetic, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       audioId,
       familyId,
@@ -456,10 +463,91 @@ export function createLearningService({
       taskId,
       subject,
       term,
+      displayTerm,
+      phonetic,
       nowDate.toISOString(),
       addDaysIso(nowDate, 1)
     );
     return audioId;
+  }
+
+  function chineseDictationPlanForStudent(student) {
+    const settings = db
+      .prepare(
+        "SELECT chinese_textbook_id FROM vocab_settings WHERE student_id = ?"
+      )
+      .get(student.id);
+    let textbookId = null;
+    if (settings?.chinese_textbook_id) {
+      textbookId =
+        db
+          .prepare(
+            "SELECT id FROM textbooks WHERE id = ? AND subject = 'chinese'"
+          )
+          .get(settings.chinese_textbook_id)?.id || null;
+    }
+    if (!textbookId) {
+      textbookId =
+        db
+          .prepare(
+            `SELECT t.id
+             FROM textbooks t
+             WHERE t.subject = 'chinese'
+               AND EXISTS (
+                 SELECT 1 FROM zh_occurrences o WHERE o.textbook_id = t.id
+               )
+             ORDER BY t.grade, t.semester, t.id
+             LIMIT 1`
+          )
+          .get()?.id || null;
+    }
+    if (!textbookId) {
+      return {
+        textbookId: null,
+        rows: [],
+        planned: [],
+        classifications: [],
+        byOccurrenceId: new Map(),
+        firstByTermId: new Map()
+      };
+    }
+    const rows = loadChineseOccurrenceRows(db, textbookId);
+    return {
+      textbookId,
+      rows,
+      ...planChineseDictationRows(rows)
+    };
+  }
+
+  function resolveDictationCandidates(student, subject, rows) {
+    const defaultCandidate = (row) => ({
+      ...row,
+      audioTerm: row.content_term,
+      displayTerm: row.content_term,
+      dictationPhonetic:
+        subject === "chinese" ? row.zh_pinyin || "" : row.en_phonetic || ""
+    });
+    if (subject !== "chinese") {
+      return rows.map(defaultCandidate);
+    }
+    const plan = chineseDictationPlanForStudent(student);
+    return rows.flatMap((row) => {
+      const sourceOccurrenceId = Number(row.source_occurrence_id || 0);
+      const classification =
+        (sourceOccurrenceId &&
+          plan.byOccurrenceId.get(sourceOccurrenceId)) ||
+        plan.firstByTermId.get(Number(row.term_id));
+      if (!classification) return [defaultCandidate(row)];
+      if (classification.dictationSkipped) return [];
+      return [
+        {
+          ...row,
+          audioTerm: classification.dictationWord,
+          displayTerm: classification.dictationDisplay,
+          dictationPhonetic: classification.dictationPinyin
+        }
+      ];
+    });
   }
 
   function createDictationTasks({ sessionId, student, subject, nowDate }) {
@@ -474,7 +562,11 @@ export function createLearningService({
     );
     const rows = db
       .prepare(
-        `SELECT i.id, i.term_id, i.due_at, i.last_reviewed_at,
+        `SELECT i.id, i.term_id, i.source_occurrence_id, i.due_at,
+                i.last_reviewed_at,
+                COALESCE(z.word, e.term) AS content_term,
+                z.kind AS zh_kind, z.pinyin_primary AS zh_pinyin,
+                e.phonetic AS en_phonetic,
                 r.due_at AS learning_due_at,
                 EXISTS (
                   SELECT 1 FROM learning_evidence e
@@ -485,6 +577,10 @@ export function createLearningService({
                 ) AS has_learning_evidence
          FROM vocab_items i
          JOIN students s ON s.id = i.student_id
+         LEFT JOIN zh_terms z
+           ON i.subject = 'chinese' AND z.id = i.term_id
+         LEFT JOIN en_terms e
+           ON i.subject = 'english' AND e.id = i.term_id
          LEFT JOIN learning_review_items r
            ON r.family_id = s.family_id
           AND r.student_id = i.student_id
@@ -500,19 +596,21 @@ export function createLearningService({
              ELSE 3
            END,
            COALESCE(r.due_at, i.due_at, '9999-12-31'),
-           i.id
-         LIMIT ?`
+           i.id`
       )
       .all(
         student.id,
         student.familyId,
         subject,
         currentIso,
-        todayKey,
-        limit
+        todayKey
       );
+    const candidates = resolveDictationCandidates(student, subject, rows).slice(
+      0,
+      limit
+    );
     const tasks = [];
-    rows.forEach((row, position) => {
+    candidates.forEach((row, position) => {
       const taskKind =
         !row.has_learning_evidence
           ? "dictation_new"
@@ -536,7 +634,9 @@ export function createLearningService({
         familyId: student.familyId,
         studentId: student.id,
         subject,
-        term: content.term,
+        term: row.audioTerm || content.term,
+        displayTerm: row.displayTerm || content.term,
+        phonetic: row.dictationPhonetic || content.phonetic,
         nowDate
       });
       tasks.push(taskId);
@@ -609,6 +709,9 @@ export function createLearningService({
     return {
       audioId: row.audio_id,
       subject: row.subject,
+      term: row.term,
+      displayTerm: row.display_term || row.term,
+      phonetic: row.phonetic || "",
       expiresAt: row.expires_at
     };
   }
@@ -668,13 +771,16 @@ export function createLearningService({
       task.contentId
     );
     const audio = getActiveAudioGrant(task.id);
+    const dictationPhonetic = audio?.phonetic || content.phonetic;
+    const dictationWord = audio?.term || content.term;
+    const displayAnswer = audio?.displayTerm || content.term;
     const hint =
       task.hintLevel <= 0
         ? ""
         : task.hintLevel === 1
           ? session.subject === "english"
             ? `释义提示：${content.meaning}`
-            : `拼音提示：${content.phonetic}`
+            : `拼音提示：${dictationPhonetic}`
           : session.subject === "english"
             ? `词性与首字母：${content.meaning}`
             : `语境提示：${content.meaning}`;
@@ -697,8 +803,10 @@ export function createLearningService({
         hint,
         ...(showAnswer
           ? {
-              answer: content.term,
-              phonetic: content.phonetic,
+              answer: displayAnswer,
+              targetTerm: content.term,
+              dictationWord,
+              phonetic: dictationPhonetic,
               meaning: content.meaning,
               example: content.example,
               exampleTranslation: content.exampleTranslation
@@ -1199,6 +1307,7 @@ export function createLearningService({
       createdAt: receivedAt
     });
     if (task.contentType === "vocabulary") {
+      const sourceAudio = getActiveAudioGrant(task.id);
       const content = loadVocabularyContent(
         session.studentId,
         session.subject,
@@ -1210,7 +1319,9 @@ export function createLearningService({
         familyId: session.familyId,
         studentId: session.studentId,
         subject: session.subject,
-        term: content.term,
+        term: sourceAudio?.term || content.term,
+        displayTerm: sourceAudio?.displayTerm || content.term,
+        phonetic: sourceAudio?.phonetic || content.phonetic,
         nowDate: new Date(receivedAt)
       });
     }
@@ -1462,6 +1573,10 @@ export function createLearningService({
                 session.subject,
                 task.contentId
               );
+        const expectedDictationAnswer =
+          task.contentType === "vocabulary"
+            ? getActiveAudioGrant(task.id)?.term || content.term
+            : content.correctAnswer;
         const evidence =
           session.kind === "math"
             ? deriveMathAttemptEvidence({
@@ -1476,7 +1591,7 @@ export function createLearningService({
                 answerMode,
                 submittedAnswer,
                 selfReportedResult,
-                expectedAnswer: content.term,
+                expectedAnswer: expectedDictationAnswer,
                 hintLevel: task.hintLevel,
                 answerRevealed: task.answerRevealed,
                 matches: dictationAnswersMatch
