@@ -135,6 +135,18 @@ test("听写完成页一屏显示最多 24 项长单词和四字成语答案", a
   assert.match(english, /共 24 项/);
   assert.match(english, /communication/);
   assert.match(english, /24\./);
+  assert.match(
+    english,
+    /<text x="60" y="131" font-size="27" font-weight="700" text-anchor="start">communication<\/text>/
+  );
+  assert.match(
+    english,
+    /<text x="458" y="461" font-size="27" font-weight="700" text-anchor="start">photograph<\/text>/
+  );
+  assert.match(
+    english,
+    /<rect x="404" y="82" width="1" height="382"\/>/
+  );
   assert.doesNotMatch(english, /中文提示|正确单词/);
   const rendered = await renderEinkLearningPage({
     variant: "dictation_answers",
