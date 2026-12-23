@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate the pre-built neural TTS pack for 字词园地.
+"""Generate the pre-built independent word audio pack for 字词园地.
 
-Dev-time only; the app never invokes Python or edge-tts at runtime.
+Offline operation only; the app never invokes Python or TTS at runtime.
 """
 
 from __future__ import annotations
@@ -11,9 +11,12 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import sys
 import subprocess
+import tempfile
 from pathlib import Path
+from typing import Any
 
 import edge_tts
 
@@ -32,6 +35,13 @@ VOICES = {
 }
 RATE = "-12%"
 SIZE_LIMIT_BYTES = 20 * 1024 * 1024
+SLASH_HASH_NAMESPACE = "slash-v1:"
+SLASH_PAUSE_SECONDS = 0.16
+SEGMENT_EDGE_PADDING_SECONDS = 0.04
+SILENCE_THRESHOLD = "-45dB"
+MP3_SAMPLE_RATE = 24000
+MP3_CHANNELS = 1
+MP3_BITRATE = "48k"
 
 # Polyphone fixes can be added as {"original-key": "spoken text"}.
 OVERRIDES: dict[str, str] = {}
@@ -63,21 +73,118 @@ def collect_entries(bucket: str, path: Path) -> set[str]:
 
 
 def audio_hash(bucket: str, key: str) -> str:
-    return hashlib.sha1(f"{bucket}:{key}".encode("utf-8")).hexdigest()[:12]
+    namespace = (
+        SLASH_HASH_NAMESPACE if bucket == "en" and "/" in key else ""
+    )
+    return hashlib.sha1(
+        f"{bucket}:{namespace}{key}".encode("utf-8")
+    ).hexdigest()[:12]
 
 
 def audio_path(bucket: str, key: str) -> Path:
     return OUTPUT_ROOT / bucket / f"{audio_hash(bucket, key)}.mp3"
 
 
-async def synth_one(
+def resolve_ffmpeg() -> str:
+    candidate = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
+    if not candidate:
+        raise RuntimeError("ffmpeg with libmp3lame support is required")
+    return candidate
+
+
+def spoken_segments(text: str) -> list[str]:
+    segments = [
+        segment.strip()
+        for segment in text.split("/")
+        if segment.strip()
+    ]
+    if not segments:
+        raise ValueError(f"词条 {text!r} 没有可朗读片段")
+    return segments
+
+
+def merge_mp3_segments(
+    ffmpeg: str,
+    segment_paths: list[Path],
+    target: Path,
+    pause_seconds: float = SLASH_PAUSE_SECONDS,
+) -> None:
+    if len(segment_paths) < 2:
+        raise ValueError("斜杠词条至少需要两个有效片段")
+    inputs: list[str] = []
+    filters: list[str] = []
+    sequence: list[str] = []
+    for index, path in enumerate(segment_paths):
+        inputs.extend(["-i", str(path)])
+        filters.append(
+            f"[{index}:a]"
+            f"silenceremove=start_periods=1:"
+            f"start_threshold={SILENCE_THRESHOLD}:"
+            f"start_silence={SEGMENT_EDGE_PADDING_SECONDS},"
+            f"areverse,"
+            f"silenceremove=start_periods=1:"
+            f"start_threshold={SILENCE_THRESHOLD}:"
+            f"start_silence={SEGMENT_EDGE_PADDING_SECONDS},"
+            f"areverse,asetpts=PTS-STARTPTS[voice{index}]"
+        )
+        sequence.append(f"[voice{index}]")
+        if index < len(segment_paths) - 1:
+            filters.append(
+                f"anullsrc=r={MP3_SAMPLE_RATE}:cl=mono,"
+                f"atrim=duration={pause_seconds},"
+                f"asetpts=PTS-STARTPTS[silence{index}]"
+            )
+            sequence.append(f"[silence{index}]")
+    filters.append(
+        f"{''.join(sequence)}concat=n={len(sequence)}:v=0:a=1[out]"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        *inputs,
+        "-filter_complex",
+        ";".join(filters),
+        "-map",
+        "[out]",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        MP3_BITRATE,
+        "-ar",
+        str(MP3_SAMPLE_RATE),
+        "-ac",
+        str(MP3_CHANNELS),
+        "-f",
+        "mp3",
+        str(target),
+    ]
+    completed = subprocess.run(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if (
+        completed.returncode != 0
+        or not target.is_file()
+        or target.stat().st_size == 0
+    ):
+        detail = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(detail or "ffmpeg merge failed")
+
+
+async def synthesize_text(
     bucket: str,
+    text: str,
     key: str,
     path: Path,
     semaphore: asyncio.Semaphore,
 ) -> tuple[str, str | None]:
     async with semaphore:
-        text = OVERRIDES.get(key, key)
         tmp = path.with_suffix(".mp3.part")
         for attempt in range(1, 5):
             try:
@@ -95,8 +202,86 @@ async def synth_one(
         return ("failed", f"{bucket}:{key}: unknown error")
 
 
-async def run(force: bool, concurrency: int, skip_ogg: bool) -> int:
-    buckets = {bucket: collect_entries(bucket, path) for bucket, path in CATALOGS.items()}
+async def synth_one(
+    bucket: str,
+    key: str,
+    path: Path,
+    semaphore: asyncio.Semaphore,
+    ffmpeg: str | None,
+) -> tuple[str, str | None]:
+    text = OVERRIDES.get(key, key)
+    if bucket != "en" or "/" not in text:
+        return await synthesize_text(bucket, text, key, path, semaphore)
+    try:
+        if not ffmpeg:
+            raise RuntimeError("ffmpeg is required for slash terms")
+        segments = spoken_segments(text)
+        with tempfile.TemporaryDirectory(prefix="vocab-audio-slash-") as directory:
+            part_paths: list[Path] = []
+            for index, segment in enumerate(segments):
+                part_path = Path(directory) / f"{index}.mp3"
+                status, error = await synthesize_text(
+                    bucket,
+                    segment,
+                    f"{key}/{segment}",
+                    part_path,
+                    semaphore,
+                )
+                if status != "added":
+                    return "failed", error
+                part_paths.append(part_path)
+            merged_tmp = path.with_suffix(".mp3.part")
+            try:
+                merge_mp3_segments(ffmpeg, part_paths, merged_tmp)
+                merged_tmp.replace(path)
+            finally:
+                merged_tmp.unlink(missing_ok=True)
+        return ("added", None)
+    except Exception as exc:
+        return ("failed", f"{bucket}:{key}: {exc}")
+
+
+def load_keys_file(path: Path) -> dict[str, set[str]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("keys file must be a JSON object")
+    result: dict[str, set[str]] = {}
+    for bucket in ("zh", "en"):
+        values = data.get(bucket, [])
+        if not isinstance(values, list):
+            raise ValueError(f"keys file '{bucket}' must be an array")
+        result[bucket] = {
+            normalize_key(bucket, str(value))
+            for value in values
+            if str(value).strip()
+        }
+    return result
+
+
+def load_manifest_base(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("manifest base must be a JSON object")
+    return data
+
+
+async def run(
+    force: bool,
+    concurrency: int,
+    skip_ogg: bool,
+    keys_file: Path | None = None,
+    manifest_base: Path | None = None,
+) -> int:
+    buckets = (
+        load_keys_file(keys_file)
+        if keys_file
+        else {
+            bucket: collect_entries(bucket, path)
+            for bucket, path in CATALOGS.items()
+        }
+    )
     for bucket in buckets:
         (OUTPUT_ROOT / bucket).mkdir(parents=True, exist_ok=True)
     jobs: list[tuple[str, str, Path]] = []
@@ -114,11 +299,24 @@ async def run(force: bool, concurrency: int, skip_ogg: bool) -> int:
         f"| existing={skipped} to_generate={len(jobs)}",
         flush=True,
     )
+    ffmpeg = None
+    if any(
+        bucket == "en" and "/" in OVERRIDES.get(key, key)
+        for bucket, key, _ in jobs
+    ):
+        try:
+            ffmpeg = resolve_ffmpeg()
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     added = 0
     failures: list[str] = []
     if jobs:
         semaphore = asyncio.Semaphore(max(1, concurrency))
-        tasks = [synth_one(bucket, key, path, semaphore) for bucket, key, path in jobs]
+        tasks = [
+            synth_one(bucket, key, path, semaphore, ffmpeg)
+            for bucket, key, path in jobs
+        ]
         for index, task in enumerate(asyncio.as_completed(tasks), start=1):
             status, error = await task
             if status == "added":
@@ -132,17 +330,21 @@ async def run(force: bool, concurrency: int, skip_ogg: bool) -> int:
                     flush=True,
                 )
 
-    manifest: dict[str, object] = {
+    base_path = manifest_base
+    if base_path is None and MANIFEST_PATH.is_file():
+        base_path = MANIFEST_PATH
+    base_manifest = load_manifest_base(base_path) if base_path else {}
+    manifest: dict[str, Any] = {
         "version": 1,
         "formats": ["mp3"] if skip_ogg else ["mp3", "ogg"],
+        "zh": dict(base_manifest.get("zh") or {}),
+        "en": dict(base_manifest.get("en") or {}),
     }
     for bucket, keys in buckets.items():
-        rows: dict[str, str] = {}
         for key in sorted(keys):
             path = audio_path(bucket, key)
             if path.exists() and path.stat().st_size > 0:
-                rows[key] = audio_hash(bucket, key)
-        manifest[bucket] = rows
+                manifest[bucket][key] = audio_hash(bucket, key)
 
     OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     MANIFEST_PATH.write_text(
@@ -153,10 +355,15 @@ async def run(force: bool, concurrency: int, skip_ogg: bool) -> int:
     total_bytes = sum(
         path.stat().st_size for path in OUTPUT_ROOT.rglob("*.mp3") if path.is_file()
     )
+    manifest_display = (
+        MANIFEST_PATH.relative_to(ROOT)
+        if MANIFEST_PATH.is_relative_to(ROOT)
+        else MANIFEST_PATH
+    )
     print(
         f"done: added={added} skipped={skipped} failed={len(failures)} "
         f"| mp3_total={total_bytes / 1024 / 1024:.2f} MiB "
-        f"| manifest={MANIFEST_PATH.relative_to(ROOT)}",
+        f"| manifest={manifest_display}",
         flush=True,
     )
     for failure in failures[:20]:
@@ -175,6 +382,7 @@ async def run(force: bool, concurrency: int, skip_ogg: bool) -> int:
                 str(ogg_script),
                 "--concurrency",
                 str(max(1, concurrency)),
+                *(["--keys-file", str(keys_file)] if keys_file else []),
             ],
             check=False,
         )
@@ -201,11 +409,39 @@ def main() -> int:
         action="store_true",
         help="only generate MP3 files; do not create the Ogg Opus pack",
     )
+    parser.add_argument(
+        "--keys-file",
+        type=Path,
+        help=(
+            "JSON file with zh/en arrays; when provided only these keys are "
+            "generated instead of scanning built-in catalogs"
+        ),
+    )
+    parser.add_argument(
+        "--manifest-base",
+        type=Path,
+        help=(
+            "existing manifest JSON to merge into output without dropping "
+            "entries generated elsewhere"
+        ),
+    )
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    return asyncio.run(run(args.force, args.concurrency, args.skip_ogg))
+    return asyncio.run(
+        run(
+            args.force,
+            args.concurrency,
+            args.skip_ogg,
+            args.keys_file.expanduser().resolve()
+            if args.keys_file
+            else None,
+            args.manifest_base.expanduser().resolve()
+            if args.manifest_base
+            else None,
+        )
+    )
 
 
 if __name__ == "__main__":
