@@ -3677,6 +3677,79 @@ const learningSessionSchema = {
     task: {
       anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }]
     },
+    dictationPlan: {
+      anyOf: [
+        {
+          type: "object",
+          required: [
+            "date",
+            "limits",
+            "available",
+            "planned",
+            "deferred"
+          ],
+          properties: {
+            date: { type: "string", format: "date" },
+            textbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+            textbookName: anyOfNullable({ type: "string" }),
+            limits: {
+              type: "object",
+              required: [
+                "count",
+                "dailyLimit",
+                "dailyUsedBefore",
+                "dailyRemainingBefore",
+                "dailyRemainingAfter",
+                "timeBudgetSeconds"
+              ],
+              properties: {
+                count: { type: "integer", minimum: 5, maximum: 100 },
+                dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
+                dailyUsedBefore: { type: "integer", minimum: 0 },
+                dailyRemainingBefore: { type: "integer", minimum: 0 },
+                dailyRemainingAfter: { type: "integer", minimum: 0 },
+                timeBudgetSeconds: {
+                  type: "integer",
+                  minimum: 300,
+                  maximum: 1800
+                }
+              },
+              additionalProperties: true
+            },
+            available: {
+              type: "object",
+              required: ["dueReview", "recentErrors", "newWords"],
+              additionalProperties: true
+            },
+            planned: {
+              type: "object",
+              required: [
+                "dueReview",
+                "recentErrors",
+                "newWords",
+                "total"
+              ],
+              additionalProperties: true
+            },
+            deferred: {
+              type: "object",
+              required: ["dueReview", "recentErrors", "newWords"],
+              additionalProperties: true
+            },
+            timing: {
+              type: "object",
+              required: [
+                "elapsedActiveSeconds",
+                "remainingSeconds"
+              ],
+              additionalProperties: true
+            }
+          },
+          additionalProperties: true
+        },
+        { type: "null" }
+      ]
+    },
     allowedActions: { type: "array", items: { type: "string" } },
     completed: { type: "boolean" },
     result: { type: "object", additionalProperties: true }
@@ -3827,7 +3900,8 @@ const paths = {
     post: {
       tags: ["学习"],
       summary: "创建学习会话",
-      description: "由后端根据登录家庭与当前孩子的到期内容和教材选择会话；请求体不能指定租户或孩子。",
+      description:
+        "由后端根据登录家庭、当前孩子、到期内容、近期错词、家长训练计划和教材选择会话；听写按每日数量与活跃时间双限额生成计划快照，请求体不能指定租户或孩子。",
       operationId: "createLearningSession",
       parameters: [familySessionHeader],
       requestBody: requestBody({
@@ -3836,6 +3910,12 @@ const paths = {
         properties: {
           kind: { type: "string", enum: ["math", "dictation"] },
           subject: { type: "string", enum: ["math", "chinese", "english"] },
+          timeBudgetSeconds: {
+            type: "integer",
+            minimum: 300,
+            maximum: 1800,
+            default: 900
+          },
           requestId: { type: "string", minLength: 1, maxLength: 200 }
         },
         additionalProperties: false
@@ -3880,7 +3960,18 @@ const paths = {
           eventId: { type: "string", minLength: 1, maxLength: 200 },
           kind: {
             type: "string",
-            enum: ["request_hint", "reveal_answer", "submit_answer", "pause", "resume", "end_session"]
+            enum: [
+              "request_hint",
+              "reveal_answer",
+              "submit_answer",
+              "request_audio_replay",
+              "pause",
+              "resume",
+              "next_item",
+              "previous_item",
+              "complete_session",
+              "end_session"
+            ]
           },
           payload: { type: "object", additionalProperties: true }
         },
@@ -7392,7 +7483,7 @@ Object.assign(paths, {
     post: {
       tags: ["家庭"],
       summary: "吊销设备令牌",
-      description: "吊销后设备请求立即失效。",
+      description: "吊销后设备请求立即失效，并使设备 cacheEpoch 递增。",
       operationId: "revokeFamilyDevice",
       parameters: [
         idParameter("设备编号"),
@@ -7439,6 +7530,8 @@ Object.assign(paths, {
     get: {
       tags: ["家庭"],
       summary: "读取当前设备与绑定孩子",
+      description:
+        "返回当前设备公开信息与绑定孩子；cacheEpoch 随改绑、吊销和家庭学习数据清除单调递增，供终端失效离线页面缓存。",
       operationId: "getDeviceProfile",
       parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
       responses: {
@@ -7689,6 +7782,144 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/admin/families": {
+    get: {
+      tags: ["后台"],
+      summary: "列出家庭接入摘要",
+      description: "只返回家庭运营摘要、配额和在用数量，不返回聊天、作答正文或凭据。",
+      operationId: "listAdminFamilies",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 100 } }
+      ],
+      responses: {
+        200: jsonResponse("家庭摘要列表", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        401: errorResponse("管理员会话无效"),
+        403: errorResponse("需要平台管理员权限")
+      }
+    }
+  },
+  "/api/admin/families/{id}": {
+    get: {
+      tags: ["后台"],
+      summary: "读取家庭运营详情",
+      description: "返回家庭账号、孩子、设备和配额的操作状态，不返回聊天和作答正文。",
+      operationId: "getAdminFamily",
+      parameters: [
+        idParameter("家庭编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("家庭运营详情", { type: "object", additionalProperties: true }),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("家庭不存在")
+      }
+    }
+  },
+  "/api/admin/families/{id}/status": {
+    patch: {
+      tags: ["后台"],
+      summary: "停用或恢复家庭接入",
+      description: "可逆操作。停用后家长会话和设备令牌失效；不删除家庭数据。",
+      operationId: "updateAdminFamilyStatus",
+      parameters: [
+        idParameter("家庭编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["status"],
+        properties: { status: { type: "string", enum: ["active", "disabled"] } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的家庭", { type: "object", additionalProperties: true }),
+        400: errorResponse("状态无效"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("家庭不存在")
+      }
+    }
+  },
+  "/api/admin/devices/{id}/revoke": {
+    post: {
+      tags: ["后台"],
+      summary: "平台吊销设备",
+      description: "立即撤销设备令牌；家庭数据保留。",
+      operationId: "revokeAdminDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("已吊销设备", { type: "object", additionalProperties: true }),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("设备不存在")
+      }
+    }
+  },
+  "/api/admin/feature-flags": {
+    get: {
+      tags: ["后台"],
+      summary: "列出可选功能开关",
+      description: "只包含可选或兼容能力，不提供关闭核心学习与安全策略的开关。",
+      operationId: "listAdminFeatureFlags",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("功能开关列表", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        403: errorResponse("需要平台管理员权限")
+      }
+    }
+  },
+  "/api/admin/feature-flags/{key}": {
+    patch: {
+      tags: ["后台"],
+      summary: "更新可选功能开关",
+      operationId: "updateAdminFeatureFlag",
+      parameters: [
+        { name: "key", in: "path", required: true, schema: { type: "string" } },
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["enabled"],
+        properties: { enabled: { type: "boolean" } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的功能开关", { type: "object", additionalProperties: true }),
+        400: errorResponse("开关值无效"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("功能开关不存在")
+      }
+    }
+  },
+  "/api/admin/audit": {
+    get: {
+      tags: ["后台"],
+      summary: "读取平台操作审计",
+      operationId: "listAdminAudit",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } },
+        { name: "action", in: "query", required: false, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("平台审计事件", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        403: errorResponse("需要平台管理员权限")
+      }
+    }
+  },
   "/api/admin/families/{id}/quota": {
     patch: {
       tags: ["后台"],
@@ -7700,8 +7931,10 @@ Object.assign(paths, {
       ],
       requestBody: requestBody({
         type: "object",
-        required: ["maxChildren"],
-        properties: { maxChildren: { type: "integer", minimum: 1, maximum: 20 } },
+        properties: {
+          maxChildren: { type: "integer", minimum: 1, maximum: 20 },
+          maxDevices: { type: "integer", minimum: 1, maximum: 100 }
+        },
         additionalProperties: false
       }),
       responses: {
@@ -7713,6 +7946,26 @@ Object.assign(paths, {
     }
   },
   "/api/admin/question-bank": {
+    get: {
+      tags: ["后台"],
+      summary: "列出公共题草稿与版本状态",
+      description: "仅返回公共题；家庭私有题不会出现在平台管理结果中。",
+      operationId: "listAdminPublicQuestions",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } },
+        { name: "subject", in: "query", required: false, schema: questionSubjectSchema },
+        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } },
+        { name: "includeRetired", in: "query", required: false, schema: { type: "boolean", default: false } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 100 } }
+      ],
+      responses: {
+        200: jsonResponse("公共题列表", {
+          type: "array",
+          items: ref("QuestionBankQuestionSummary")
+        }),
+        403: errorResponse("需要平台管理员权限")
+      }
+    },
     post: {
       tags: ["后台"],
       summary: "创建公共题",
@@ -7791,6 +8044,23 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/admin/question-bank/{id}/retire": {
+    post: {
+      tags: ["后台"],
+      summary: "下架公共题",
+      description: "将公共题标记为 retired，保留版本和审计记录。",
+      operationId: "retireAdminPublicQuestion",
+      parameters: [
+        idParameter("题目编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("已下架公共题", ref("QuestionBankQuestion")),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("公共题不存在")
+      }
+    }
+  },
   "/api/question-bank": {
     get: {
       tags: ["题库"],
@@ -7852,7 +8122,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.27.0"
+  version = "0.30.0"
 } = {}) {
   return {
     openapi: "3.1.0",

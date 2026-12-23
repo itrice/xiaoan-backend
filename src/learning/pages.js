@@ -462,7 +462,7 @@ export function createLearningPageService({
                 s.current_task_id, s.expires_at AS session_expires_at,
                 t.status AS task_status, t.hint_level AS current_hint_level,
                 t.answer_revealed AS current_answer_revealed,
-                d.status AS device_status, d.bound_student_id
+                d.status AS device_status, d.bound_student_id, d.cache_epoch
          FROM learning_page_grants g
          JOIN learning_sessions s
            ON s.id = g.session_id AND s.family_id = g.family_id
@@ -490,7 +490,7 @@ export function createLearningPageService({
                   g.render_payload_json, g.created_at, g.expires_at,
                   s.kind, s.subject, s.status AS session_status,
                   s.expires_at AS session_expires_at,
-                  d.status AS device_status, d.bound_student_id
+                  d.status AS device_status, d.bound_student_id, d.cache_epoch
            FROM learning_result_page_grants g
            JOIN learning_sessions s
              ON s.id = g.session_id AND s.family_id = g.family_id
@@ -569,6 +569,7 @@ export function createLearningPageService({
       sessionId: row.session_id,
       taskId: resultGrant ? null : row.task_id,
       pageType: row.page_type,
+      cacheEpoch: Number(row.cache_epoch || 1),
       layoutVersion: row.render_layout_version,
       renderModel,
       payloadDigest: digest(
@@ -613,6 +614,9 @@ export function createLearningPageService({
       frame: rendered.frame,
       etag,
       layoutVersion: grant.layoutVersion,
+      pageType: grant.pageType,
+      expiresAt: grant.expiresAt,
+      cacheEpoch: grant.cacheEpoch,
       notModified: etagMatches(ifNoneMatch, etag),
       cacheHit
     };

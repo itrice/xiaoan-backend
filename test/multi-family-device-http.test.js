@@ -247,6 +247,7 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     });
     assert.equal(pair.status, 201);
     assert.equal(pair.body.device.boundStudentId, childA1.id);
+    assert.equal(pair.body.device.cacheEpoch, 1);
     assert.equal(pair.body.student.id, childA1.id);
     const deviceToken = pair.body.token;
     const deviceId = pair.body.device.id;
@@ -257,6 +258,7 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     assert.equal(me.status, 200);
     assert.equal(me.body.boundStudentId, childA1.id);
     assert.equal(me.body.studentName, "设备孩子 A1");
+    assert.equal(me.body.cacheEpoch, 1);
 
     const pairAgain = await request(server.baseUrl, "/api/devices/pair", {
       method: "POST",
@@ -422,12 +424,14 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     assert.equal(rebind.status, 200);
     assert.equal(rebind.body.boundStudentId, childA2.id);
     assert.equal(rebind.body.studentName, "设备孩子 A2");
+    assert.equal(rebind.body.cacheEpoch, 2);
 
     const meAfterRebind = await request(server.baseUrl, "/api/devices/me", {
       headers: deviceHeaders(deviceToken)
     });
     assert.equal(meAfterRebind.status, 200);
     assert.equal(meAfterRebind.body.boundStudentId, childA2.id);
+    assert.equal(meAfterRebind.body.cacheEpoch, 2);
 
     const deviceReboundMistake = await request(
       server.baseUrl,
@@ -483,6 +487,7 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     );
     assert.equal(revoke.status, 200);
     assert.equal(revoke.body.status, "revoked");
+    assert.equal(revoke.body.cacheEpoch, 3);
 
     const meAfterRevoke = await request(server.baseUrl, "/api/devices/me", {
       headers: deviceHeaders(deviceToken)
@@ -506,6 +511,29 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     ]) {
       assert.ok(audit.body.some((item) => item.action === action));
     }
+
+    const deletedLearning = await request(
+      server.baseUrl,
+      "/api/learning-data",
+      {
+        method: "DELETE",
+        headers: {
+          ...parentHeaders,
+          "x-confirm-delete": "DELETE_ALL_LEARNING_DATA"
+        }
+      }
+    );
+    assert.equal(deletedLearning.status, 200);
+    const devicesAfterDelete = await request(
+      server.baseUrl,
+      "/api/family/devices",
+      { headers: parentHeaders }
+    );
+    assert.equal(
+      devicesAfterDelete.body.find((device) => device.id === deviceId)
+        .cacheEpoch,
+      4
+    );
   } finally {
     await stopServer(server.child);
     removeTemporaryDirectory(directory);

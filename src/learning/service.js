@@ -6,10 +6,12 @@ import {
 import { createTenantContext } from "../security/tenant-context.js";
 import { answersMatch } from "../agent.js";
 import { toDateKey } from "../vocab/schedule.js";
+import { shanghaiDayBounds } from "../feedback-calendar.js";
 import {
   loadChineseOccurrenceRows,
   planChineseDictationRows
 } from "../vocab/chinese-dictation.js";
+import { createVocabStore } from "../vocab/store.js";
 import {
   LEARNING_POLICY_VERSION,
   addDaysIso,
@@ -184,6 +186,7 @@ function feedbackForEvidence({ kind, nextStage, correct, confidence, intervalDay
 
 export function createLearningService({
   repository,
+  vocabStore: providedVocabStore = null,
   clock = () => new Date(),
   idFactory = publicId
 } = {}) {
@@ -191,6 +194,7 @@ export function createLearningService({
     throw new TypeError("createLearningService 需要 LearningRepository");
   }
   const db = repository.db;
+  const vocabStore = providedVocabStore || createVocabStore(db);
 
   function now() {
     const value = clock();
@@ -574,98 +578,413 @@ export function createLearningService({
     });
   }
 
-  function createDictationTasks({ sessionId, student, subject, nowDate }) {
+  function dictationCandidateForItem(item, taskKind) {
+    return {
+      itemId: Number(item.id),
+      termId: Number(item.termId),
+      taskKind,
+      audioTerm:
+        item.dictationWord ||
+        item.occurrenceDictationWord ||
+        item.term ||
+        "",
+      displayTerm:
+        item.dictationDisplay ||
+        item.occurrenceDictationWord ||
+        item.term ||
+        "",
+      phonetic:
+        item.dictationPinyin ||
+        item.occurrenceDictationPinyin ||
+        item.phonetic ||
+        item.pinyin ||
+        ""
+    };
+  }
+
+  function createDictationTasks({
+    sessionId,
+    student,
+    subject,
+    timeBudgetSeconds,
+    nowDate
+  }) {
     const todayKey = toDateKey(nowDate);
     const currentIso = nowDate.toISOString();
-    const settings = db
-      .prepare("SELECT daily_limit FROM vocab_settings WHERE student_id = ?")
-      .get(student.id);
-    const limit = Math.max(
+    const settings = vocabStore.getSettings(student.id);
+    const dailyLimit = Math.max(
       1,
-      Math.min(12, Number(settings?.daily_limit || 12))
+      Math.min(100, Number(settings.dailyLimit) || 25)
     );
-    const rows = db
+    const dayBounds = shanghaiDayBounds(todayKey);
+    const dailyCountedIds = new Set(
+      db
+        .prepare(
+          `SELECT DISTINCT content_id
+           FROM learning_evidence
+           WHERE family_id = ? AND student_id = ? AND subject = ?
+             AND content_type = 'vocabulary'
+             AND received_at >= ? AND received_at < ?`
+        )
+        .all(
+          student.familyId,
+          student.id,
+          subject,
+          dayBounds.from,
+          dayBounds.to
+        )
+        .map((row) => Number(row.content_id))
+    );
+    const dailyUsedBefore = dailyCountedIds.size;
+    const dailyRemainingBefore = Math.max(0, dailyLimit - dailyUsedBefore);
+    const textbookSelection = vocabStore.listTextbooks({
+      studentId: student.id,
+      subject
+    });
+    const textbookId = textbookSelection.currentTextbookId || null;
+    const textbook =
+      textbookSelection.textbooks.find((item) => item.id === textbookId) ||
+      null;
+    const scopedItems = vocabStore.listDictationItems({
+      studentId: student.id,
+      subject,
+      textbookId
+    });
+
+    const reviewRows = db
       .prepare(
-        `SELECT i.id, i.term_id, i.source_occurrence_id, i.due_at,
-                i.last_reviewed_at,
-                COALESCE(z.word, e.term) AS content_term,
-                z.kind AS zh_kind, z.pinyin_primary AS zh_pinyin,
-                e.phonetic AS en_phonetic,
-                r.due_at AS learning_due_at,
-                EXISTS (
-                  SELECT 1 FROM learning_evidence e
-                  WHERE e.family_id = s.family_id
-                    AND e.student_id = i.student_id
-                    AND e.subject = i.subject
-                    AND e.track_key = 'vocab:' || i.subject || ':' || i.term_id
-                ) AS has_learning_evidence
-         FROM vocab_items i
-         JOIN students s ON s.id = i.student_id
-         LEFT JOIN zh_terms z
-           ON i.subject = 'chinese' AND z.id = i.term_id
-         LEFT JOIN en_terms e
-           ON i.subject = 'english' AND e.id = i.term_id
-         LEFT JOIN learning_review_items r
-           ON r.family_id = s.family_id
-          AND r.student_id = i.student_id
-          AND r.subject = i.subject
-          AND r.track_key = 'vocab:' || i.subject || ':' || i.term_id
-         WHERE i.student_id = ? AND s.family_id = ? AND i.subject = ?
-           AND i.status = 'active'
-         ORDER BY
-           CASE
-             WHEN r.due_at IS NOT NULL AND r.due_at <= ? THEN 0
-             WHEN i.due_at IS NOT NULL AND i.due_at <= ? THEN 1
-             WHEN i.last_reviewed_at IS NULL THEN 2
-             ELSE 3
-           END,
-           COALESCE(r.due_at, i.due_at, '9999-12-31'),
-           i.id`
+        `SELECT content_id, due_at, status
+         FROM learning_review_items
+         WHERE family_id = ? AND student_id = ? AND subject = ?
+           AND content_type = 'vocabulary'`
       )
-      .all(
-        student.id,
-        student.familyId,
-        subject,
-        currentIso,
-        todayKey
-      );
-    const candidates = resolveDictationCandidates(student, subject, rows).slice(
-      0,
-      limit
+      .all(student.familyId, student.id, subject);
+    const reviewByContentId = new Map(
+      reviewRows.map((row) => [
+        Number(row.content_id),
+        {
+          dueAt: row.due_at,
+          status: row.status
+        }
+      ])
     );
-    const tasks = [];
-    candidates.forEach((row, position) => {
-      const taskKind =
-        !row.has_learning_evidence
-          ? "dictation_new"
-          : row.learning_due_at && row.learning_due_at <= currentIso
-            ? "dictation_retest"
-            : "dictation_review";
+    const latestEvidenceRows = db
+      .prepare(
+        `SELECT content_id, correct, received_at
+         FROM learning_evidence
+         WHERE id IN (
+           SELECT MAX(id)
+           FROM learning_evidence
+           WHERE family_id = ? AND student_id = ? AND subject = ?
+             AND content_type = 'vocabulary'
+           GROUP BY content_id
+         )`
+      )
+      .all(student.familyId, student.id, subject);
+    const latestEvidenceByContentId = new Map(
+      latestEvidenceRows.map((row) => [
+        Number(row.content_id),
+        {
+          correct: Boolean(row.correct),
+          receivedAt: row.received_at
+        }
+      ])
+    );
+    const wrongCountByContentId = new Map(
+      db
+        .prepare(
+          `SELECT content_id,
+                  SUM(CASE WHEN correct = 0 THEN 1 ELSE 0 END) AS wrong_count
+           FROM learning_evidence
+           WHERE family_id = ? AND student_id = ? AND subject = ?
+             AND content_type = 'vocabulary'
+           GROUP BY content_id`
+        )
+        .all(student.familyId, student.id, subject)
+        .map((row) => [Number(row.content_id), Number(row.wrong_count || 0)])
+    );
+    const oldLearnedIds = new Set(
+      db
+        .prepare(
+          `SELECT DISTINCT i.id
+           FROM vocab_review_events e
+           JOIN vocab_items i ON i.id = e.item_id
+           WHERE i.student_id = ? AND i.subject = ?`
+        )
+        .all(student.id, subject)
+        .map((row) => Number(row.id))
+    );
+    for (const item of scopedItems) {
+      if (item.lastReviewedAt) oldLearnedIds.add(Number(item.id));
+    }
+
+    const dueCandidates = scopedItems.flatMap((item) => {
+      if (!item.id) return [];
+      const review = reviewByContentId.get(Number(item.id));
+      let dueAt = null;
+      if (review) {
+        if (
+          ["active", "scheduled"].includes(review.status) &&
+          review.dueAt &&
+          review.dueAt <= currentIso
+        ) {
+          dueAt = review.dueAt;
+        }
+      } else if (
+        item.status === "active" &&
+        oldLearnedIds.has(Number(item.id)) &&
+        item.dueAt &&
+        item.dueAt <= todayKey
+      ) {
+        dueAt = item.dueAt;
+      }
+      if (!dueAt) return [];
+      return [
+        {
+          ...dictationCandidateForItem(
+            item,
+            review ? "dictation_retest" : "dictation_review"
+          ),
+          dueAt,
+          wrongCount: wrongCountByContentId.get(Number(item.id)) || 0
+        }
+      ];
+    }).sort((left, right) => {
+      const leftWrong = left.wrongCount > 0 ? 0 : 1;
+      const rightWrong = right.wrongCount > 0 ? 0 : 1;
+      if (leftWrong !== rightWrong) return leftWrong - rightWrong;
+      if (left.wrongCount !== right.wrongCount) {
+        return right.wrongCount - left.wrongCount;
+      }
+      const leftTime = Date.parse(left.dueAt);
+      const rightTime = Date.parse(right.dueAt);
+      const safeLeft = Number.isNaN(leftTime) ? Number.MAX_SAFE_INTEGER : leftTime;
+      const safeRight = Number.isNaN(rightTime)
+        ? Number.MAX_SAFE_INTEGER
+        : rightTime;
+      return safeLeft - safeRight || left.itemId - right.itemId;
+    });
+
+    const recentErrorCandidates = scopedItems
+      .flatMap((item) => {
+        if (!item.id) return [];
+        const latest = latestEvidenceByContentId.get(Number(item.id));
+        if (!latest || latest.correct) return [];
+        return [
+          {
+            ...dictationCandidateForItem(item, "dictation_repair"),
+            receivedAt: latest.receivedAt
+          }
+        ];
+      })
+      .sort((left, right) => {
+        const leftTime = Date.parse(left.receivedAt) || 0;
+        const rightTime = Date.parse(right.receivedAt) || 0;
+        return rightTime - leftTime || left.itemId - right.itemId;
+      });
+
+    const trainingPlan = textbookId
+      ? vocabStore.getTrainingPlan({
+          studentId: student.id,
+          subject,
+          textbookId,
+          todayKey
+        })
+      : null;
+    const hasTrainingPlan = Boolean(trainingPlan?.durationDays);
+    const newWordCandidates = [];
+    let newWordQuota = 0;
+
+    if (hasTrainingPlan) {
+      newWordQuota = Math.max(
+        0,
+        Math.min(dailyLimit, Number(trainingPlan.todayNewCount) || 0)
+      );
+      for (const item of trainingPlan.todayNewWords || []) {
+        const audioTerm = item.dictationWord || item.targetTerm || item.term;
+        const displayTerm = item.dictationDisplay || item.word || audioTerm;
+        newWordCandidates.push({
+          itemId: item.itemId ? Number(item.itemId) : null,
+          termId: Number(item.termId),
+          sourceOccurrenceId: item.sourceOccurrenceId
+            ? Number(item.sourceOccurrenceId)
+            : null,
+          taskKind: "dictation_new",
+          audioTerm: audioTerm || "",
+          displayTerm: displayTerm || audioTerm || "",
+          phonetic:
+            item.dictationPinyin || item.pinyin || item.phonetic || ""
+        });
+      }
+    } else {
+      newWordQuota = dailyLimit;
+      for (const item of scopedItems) {
+        if (
+          item.status !== "active" ||
+          oldLearnedIds.has(Number(item.id)) ||
+          latestEvidenceByContentId.has(Number(item.id)) ||
+          dailyCountedIds.has(Number(item.id))
+        ) {
+          continue;
+        }
+        newWordCandidates.push({
+          ...dictationCandidateForItem(item, "dictation_new"),
+          itemId: null,
+          sourceOccurrenceId: item.sourceOccurrenceId
+            ? Number(item.sourceOccurrenceId)
+            : null
+        });
+      }
+    }
+
+    const newWordOffer = Math.min(newWordQuota, newWordCandidates.length);
+    const selected = [];
+    const selectedItemIds = new Set();
+    const selectedTermIds = new Set();
+    let dailyRemaining = dailyRemainingBefore;
+    const planned = {
+      dueReview: 0,
+      recentErrors: 0,
+      newWords: 0
+    };
+
+    function addCandidate(candidate, group) {
+      if (selected.length >= dailyLimit) return false;
+      if (
+        candidate.itemId !== null &&
+        selectedItemIds.has(Number(candidate.itemId))
+      ) {
+        return false;
+      }
+      if (selectedTermIds.has(Number(candidate.termId))) return false;
+      const alreadyCountedToday =
+        candidate.itemId !== null &&
+        dailyCountedIds.has(Number(candidate.itemId));
+      if (!alreadyCountedToday && dailyRemaining <= 0) return false;
+      selected.push({ ...candidate, group });
+      if (candidate.itemId !== null) {
+        selectedItemIds.add(Number(candidate.itemId));
+      }
+      selectedTermIds.add(Number(candidate.termId));
+      if (!alreadyCountedToday) {
+        dailyRemaining = Math.max(0, dailyRemaining - 1);
+        dailyCountedIds.add(Number(candidate.itemId));
+      }
+      planned[group] += 1;
+      return true;
+    }
+
+    for (const candidate of dueCandidates) {
+      addCandidate(candidate, "dueReview");
+    }
+    for (const candidate of recentErrorCandidates) {
+      addCandidate(candidate, "recentErrors");
+    }
+    let plannedNewWords = 0;
+    for (const candidate of newWordCandidates) {
+      if (plannedNewWords >= newWordOffer) break;
+      if (
+        selected.length >= dailyLimit ||
+        selectedTermIds.has(Number(candidate.termId))
+      ) {
+        continue;
+      }
+      if (
+        (candidate.itemId === null || !dailyCountedIds.has(Number(candidate.itemId))) &&
+        dailyRemaining <= 0
+      ) {
+        continue;
+      }
+      let resolved = candidate;
+      if (resolved.itemId === null) {
+        resolved = {
+          ...resolved,
+          itemId: Number(
+            vocabStore.createItem({
+              studentId: student.id,
+              subject,
+              termId: Number(resolved.termId),
+              sourceOccurrenceId: resolved.sourceOccurrenceId,
+              now: nowDate
+            }).item.id
+          )
+        };
+      }
+      if (addCandidate(resolved, "newWords")) {
+        plannedNewWords += 1;
+      }
+    }
+
+    const taskIds = selected.map((candidate, position) => {
       const taskId = insertTask({
         sessionId,
         familyId: student.familyId,
         studentId: student.id,
         position,
-        taskKind,
+        taskKind: candidate.taskKind,
         contentType: "vocabulary",
-        contentId: Number(row.id),
-        createdAt: nowDate.toISOString()
+        contentId: candidate.itemId,
+        createdAt: currentIso
       });
-      const content = loadVocabularyContent(student.id, subject, Number(row.id));
       insertAudioGrant({
         sessionId,
         taskId,
         familyId: student.familyId,
         studentId: student.id,
         subject,
-        term: row.audioTerm || content.term,
-        displayTerm: row.displayTerm || content.term,
-        phonetic: row.dictationPhonetic || content.phonetic,
+        term: candidate.audioTerm,
+        displayTerm: candidate.displayTerm,
+        phonetic: candidate.phonetic,
         nowDate
       });
-      tasks.push(taskId);
+      return taskId;
     });
-    return tasks;
+
+    const available = {
+      dueReview: 0,
+      recentErrors: 0,
+      newWords: 0
+    };
+    const availableTermIds = new Set();
+    for (const [group, candidates] of [
+      ["dueReview", dueCandidates],
+      ["recentErrors", recentErrorCandidates],
+      ["newWords", newWordCandidates]
+    ]) {
+      for (const candidate of candidates) {
+        const termId = Number(candidate.termId);
+        if (availableTermIds.has(termId)) continue;
+        availableTermIds.add(termId);
+        available[group] += 1;
+      }
+    }
+    const dictationPlan = {
+      date: todayKey,
+      textbookId,
+      textbookName: textbook?.name || null,
+      limits: {
+        count: dailyLimit,
+        dailyLimit,
+        dailyUsedBefore,
+        dailyRemainingBefore,
+        dailyRemainingAfter: dailyRemaining,
+        timeBudgetSeconds
+      },
+      available,
+      planned: {
+        ...planned,
+        total: selected.length
+      },
+      deferred: {
+        dueReview: Math.max(0, available.dueReview - planned.dueReview),
+        recentErrors: Math.max(
+          0,
+          available.recentErrors - planned.recentErrors
+        ),
+        newWords: Math.max(0, available.newWords - planned.newWords)
+      }
+    };
+    return { taskIds, dictationPlan };
   }
 
   function mathTrackKey(knowledgePoint) {
@@ -1223,11 +1542,149 @@ export function createLearningService({
     return answers.length ? { answers } : null;
   }
 
+  function roundSeconds(value) {
+    return Math.max(0, Math.round(Number(value || 0) * 1000) / 1000);
+  }
+
+  function dictationElapsedSeconds(session, current) {
+    if (session.kind !== "dictation") return 0;
+    const timing =
+      session.focus?.dictationTiming &&
+      typeof session.focus.dictationTiming === "object"
+        ? session.focus.dictationTiming
+        : {};
+    let elapsed = Math.max(0, Number(timing.elapsedActiveSeconds) || 0);
+    if (session.status === "active") {
+      const activeSince = Date.parse(
+        timing.activeSince || session.createdAt || ""
+      );
+      if (Number.isFinite(activeSince) && current.getTime() > activeSince) {
+        elapsed += (current.getTime() - activeSince) / 1000;
+      }
+    }
+    return roundSeconds(elapsed);
+  }
+
+  function dictationTimeBudget(session) {
+    const planned = Number(
+      session.focus?.dictationPlan?.limits?.timeBudgetSeconds
+    );
+    return Number.isFinite(planned) && planned > 0
+      ? planned
+      : Number(session.timeBudgetSeconds || 0);
+  }
+
+  function dictationTimingView(session, current = null) {
+    if (session.kind !== "dictation") return null;
+    const evaluatedAt = current ? new Date(current) : now();
+    const elapsedActiveSeconds = dictationElapsedSeconds(session, evaluatedAt);
+    const budgetSeconds = dictationTimeBudget(session);
+    return {
+      elapsedActiveSeconds,
+      remainingSeconds: Math.max(
+        0,
+        roundSeconds(budgetSeconds - elapsedActiveSeconds)
+      ),
+      completedReason:
+        session.focus?.dictationCompletionReason || null
+    };
+  }
+
+  function dictationPlanView(session, current = null) {
+    const plan = session.focus?.dictationPlan;
+    if (!plan || typeof plan !== "object") return null;
+    return {
+      ...plan,
+      timing: dictationTimingView(session, current)
+    };
+  }
+
+  function persistDictationTiming(session, timing, updatedAt) {
+    if (session.kind !== "dictation") return session;
+    const nextFocus = {
+      ...(session.focus && typeof session.focus === "object"
+        ? session.focus
+        : {}),
+      dictationTiming: timing
+    };
+    db.prepare(
+      `UPDATE learning_sessions
+       SET focus_json = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(JSON.stringify(nextFocus), updatedAt, session.id);
+    return {
+      ...session,
+      focus: nextFocus,
+      updatedAt
+    };
+  }
+
+  function finishDictationAtLimit(session, timing, completedAt) {
+    db.prepare(
+      `UPDATE learning_tasks
+       SET status = 'skipped', completed_at = ?
+       WHERE session_id = ? AND status IN ('pending', 'presented')`
+    ).run(completedAt, session.id);
+    const nextFocus = {
+      ...(session.focus && typeof session.focus === "object"
+        ? session.focus
+        : {}),
+      dictationTiming: {
+        ...timing,
+        activeSince: null
+      },
+      dictationCompletionReason: "time_limit",
+      dictationCompletedAt: completedAt
+    };
+    db.prepare(
+      `UPDATE learning_sessions
+       SET current_task_id = NULL, status = 'completed', focus_json = ?,
+           completed_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      JSON.stringify(nextFocus),
+      completedAt,
+      completedAt,
+      session.id
+    );
+    return {
+      ...session,
+      currentTaskId: null,
+      status: "completed",
+      focus: nextFocus,
+      completedAt,
+      updatedAt: completedAt
+    };
+  }
+
+  function settleDictationTimeLimit(session, current) {
+    if (session.kind !== "dictation" || session.status !== "active") {
+      return session;
+    }
+    const elapsedActiveSeconds = dictationElapsedSeconds(session, current);
+    if (elapsedActiveSeconds < dictationTimeBudget(session)) {
+      return session;
+    }
+    return finishDictationAtLimit(
+      session,
+      {
+        elapsedActiveSeconds,
+        activeSince: null
+      },
+      current.toISOString()
+    );
+  }
+
   function buildSessionView(session) {
     const progress = countSessionTasks(session.id);
     const task = getTaskRow(session.currentTaskId);
     const mathFlow = mathFlowForSession(session);
     const dictationResult = dictationCompletionForSession(session);
+    const dictationPlan = dictationPlanView(session);
+    const dictationCompletionReason =
+      session.kind === "dictation"
+        ? session.focus?.dictationCompletionReason || null
+        : null;
     if (!task) {
       return {
         session: {
@@ -1238,11 +1695,15 @@ export function createLearningService({
           policyVersion: session.policyVersion,
           timeBudgetSeconds: session.timeBudgetSeconds,
           expiresAt: session.expiresAt,
-          createdAt: session.createdAt
+          createdAt: session.createdAt,
+          ...(dictationCompletionReason
+            ? { completionReason: dictationCompletionReason }
+            : {})
         },
         progress,
         task: null,
         ...(mathFlow ? { mathFlow } : {}),
+        ...(dictationPlan ? { dictationPlan } : {}),
         ...(dictationResult ? { dictationResult } : {}),
         isLastTask: false,
         allowedActions: [],
@@ -1284,11 +1745,15 @@ export function createLearningService({
         policyVersion: session.policyVersion,
         timeBudgetSeconds: session.timeBudgetSeconds,
         expiresAt: session.expiresAt,
-        createdAt: session.createdAt
+        createdAt: session.createdAt,
+        ...(dictationCompletionReason
+          ? { completionReason: dictationCompletionReason }
+          : {})
       },
       progress,
       task: buildTaskPresentation(session, task),
       ...(mathFlow ? { mathFlow } : {}),
+      ...(dictationPlan ? { dictationPlan } : {}),
       isLastTask,
       allowedActions,
       completed: session.status === "completed"
@@ -1344,7 +1809,10 @@ export function createLearningService({
           );
         }
         const existing = expireIfNeeded(
-          getSessionRow(row.id, sessionContext),
+          settleDictationTimeLimit(
+            getSessionRow(row.id, sessionContext),
+            current
+          ),
           current
         );
         presentCurrentTask(existing, current);
@@ -1359,6 +1827,7 @@ export function createLearningService({
       const expiresAt = addDaysIso(current, 1);
       let taskIds = [];
       let mathFocus = null;
+      let dictationPlan = null;
 
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -1391,12 +1860,15 @@ export function createLearningService({
         );
 
         if (kind === "dictation") {
-          taskIds = createDictationTasks({
+          const createdDictation = createDictationTasks({
             sessionId,
             student: actor,
             subject,
+            timeBudgetSeconds,
             nowDate: current
           });
+          taskIds = createdDictation.taskIds;
+          dictationPlan = createdDictation.dictationPlan;
         } else {
           const createdMath = createMathTask({
             sessionId,
@@ -1407,6 +1879,16 @@ export function createLearningService({
           mathFocus = createdMath.focus;
         }
         if (!taskIds.length) {
+          if (
+            kind === "dictation" &&
+            dictationPlan?.limits?.dailyRemainingBefore === 0
+          ) {
+            fail(
+              409,
+              "LEARNING_DICTATION_DAILY_LIMIT_REACHED",
+              "今天的听写数量已经达到上限，明天再继续"
+            );
+          }
           fail(
             409,
             "LEARNING_NO_CONTENT",
@@ -1421,7 +1903,17 @@ export function createLearningService({
            WHERE id = ?`
         ).run(
           taskIds[0],
-          JSON.stringify(mathFocus || {}),
+          JSON.stringify(
+            kind === "dictation"
+              ? {
+                  dictationPlan,
+                  dictationTiming: {
+                    elapsedActiveSeconds: 0,
+                    activeSince: createdAt
+                  }
+                }
+              : mathFocus || {}
+          ),
           createdAt,
           sessionId
         );
@@ -1441,11 +1933,14 @@ export function createLearningService({
     return withContext(context, () => {
       const actor = requireActor(context, requestedStudentId);
       const sessionContext = { ...context, studentId: actor.id };
-      let session = expireIfNeeded(
-        getSessionRow(sessionId, sessionContext),
-        now()
-      );
       const current = now();
+      let session = expireIfNeeded(
+        settleDictationTimeLimit(
+          getSessionRow(sessionId, sessionContext),
+          current
+        ),
+        current
+      );
       presentCurrentTask(session, current);
       return buildSessionView(session);
     });
@@ -1867,16 +2362,24 @@ export function createLearningService({
         category.repairKind
       );
     if (existing) return;
-    const lastPosition = db
+    const followingTasks = db
       .prepare(
-        "SELECT COALESCE(MAX(position), -1) AS position FROM learning_tasks WHERE session_id = ?"
+        `SELECT id
+         FROM learning_tasks
+         WHERE session_id = ? AND position > ?
+         ORDER BY position DESC`
       )
-      .get(session.id);
+      .all(session.id, task.position);
+    for (const following of followingTasks) {
+      db.prepare(
+        "UPDATE learning_tasks SET position = position + 1 WHERE id = ?"
+      ).run(following.id);
+    }
     const repairTaskId = insertTask({
       sessionId: session.id,
       familyId: session.familyId,
       studentId: session.studentId,
-      position: Number(lastPosition.position) + 1,
+      position: task.position + 1,
       taskKind: category.repairKind,
       contentType: task.contentType,
       contentId: task.contentId,
@@ -1909,7 +2412,7 @@ export function createLearningService({
       const sessionContext = { ...context, studentId: actor.id };
       const eventId = requireEventId(input.eventId);
       const eventKind = String(input.kind || "").trim();
-      const session = getSessionRow(sessionId, sessionContext);
+      let session = getSessionRow(sessionId, sessionContext);
       const existingReceipt = getReceipt(session, eventId);
       if (existingReceipt) {
         assertReceiptOwnership(existingReceipt, session);
@@ -1917,6 +2420,22 @@ export function createLearningService({
       }
       const current = now();
       const receivedAt = current.toISOString();
+      const elapsedAtEvent =
+        session.kind === "dictation"
+          ? dictationElapsedSeconds(session, current)
+          : 0;
+      const activeTiming = {
+        elapsedActiveSeconds: elapsedAtEvent,
+        activeSince: receivedAt
+      };
+      const stoppedTiming = {
+        elapsedActiveSeconds: elapsedAtEvent,
+        activeSince: null
+      };
+      const timeLimitReached =
+        session.kind === "dictation" &&
+        session.status === "active" &&
+        elapsedAtEvent >= dictationTimeBudget(session);
       if (session.status === "completed") {
         fail(409, "LEARNING_SESSION_COMPLETED", "这个学习会话已经完成");
       }
@@ -1934,6 +2453,37 @@ export function createLearningService({
         }
 
         if (eventKind === "pause" || eventKind === "resume") {
+          if (timeLimitReached) {
+            const limited = finishDictationAtLimit(
+              session,
+              stoppedTiming,
+              receivedAt
+            );
+            const result = buildSessionView(limited);
+            writeReceipt({
+              eventId,
+              session,
+              eventKind,
+              result,
+              createdAt: receivedAt
+            });
+            db.exec("COMMIT");
+            return result;
+          }
+          const timing =
+            eventKind === "pause"
+              ? stoppedTiming
+              : {
+                  elapsedActiveSeconds: elapsedAtEvent,
+                  activeSince: receivedAt
+                };
+          if (session.kind === "dictation") {
+            session = persistDictationTiming(
+              session,
+              timing,
+              receivedAt
+            );
+          }
           const nextStatus = eventKind === "pause" ? "paused" : "active";
           db.prepare(
             "UPDATE learning_sessions SET status = ?, updated_at = ? WHERE id = ?"
@@ -1952,6 +2502,13 @@ export function createLearningService({
         }
 
         if (eventKind === "end_session") {
+          if (session.kind === "dictation") {
+            session = persistDictationTiming(
+              session,
+              stoppedTiming,
+              receivedAt
+            );
+          }
           db.prepare(
             `UPDATE learning_sessions
              SET status = 'abandoned', updated_at = ?
@@ -1970,6 +2527,13 @@ export function createLearningService({
         }
 
         if (eventKind === "complete_session") {
+          if (session.kind === "dictation") {
+            session = persistDictationTiming(
+              session,
+              stoppedTiming,
+              receivedAt
+            );
+          }
           db.prepare(
             `UPDATE learning_tasks
              SET status = 'skipped', completed_at = ?
@@ -1999,8 +2563,57 @@ export function createLearningService({
           return result;
         }
 
+        const supportedEventKinds = new Set([
+          "submit_answer",
+          "next_item",
+          "previous_item",
+          "request_slow_audio",
+          "request_audio_replay",
+          "request_hint",
+          "reveal_answer"
+        ]);
+        if (!supportedEventKinds.has(eventKind)) {
+          fail(400, "LEARNING_EVENT_KIND_INVALID", "不支持的学习事件类型");
+        }
+        if (eventKind === "request_slow_audio") {
+          fail(
+            422,
+            "LEARNING_AUDIO_RATE_UNSUPPORTED",
+            "本轮不提供慢速听写音频，请使用正常播放"
+          );
+        }
+
+        if (
+          timeLimitReached &&
+          eventKind !== "submit_answer"
+        ) {
+          const limited = finishDictationAtLimit(
+            session,
+            stoppedTiming,
+            receivedAt
+          );
+          const result = buildSessionView(limited);
+          writeReceipt({
+            eventId,
+            session,
+            taskId: session.currentTaskId,
+            eventKind,
+            result,
+            createdAt: receivedAt
+          });
+          db.exec("COMMIT");
+          return result;
+        }
+
         if (session.status === "paused") {
           fail(409, "LEARNING_SESSION_PAUSED", "请先恢复学习会话");
+        }
+        if (session.kind === "dictation" && session.status === "active") {
+          session = persistDictationTiming(
+            session,
+            activeTiming,
+            receivedAt
+          );
         }
         const task = getTaskRow(session.currentTaskId);
         if (!task || task.sessionId !== session.id) {
@@ -2116,14 +2729,10 @@ export function createLearningService({
           return result;
         }
 
-        if (
-          eventKind === "request_audio_replay" ||
-          eventKind === "request_slow_audio"
-        ) {
+        if (eventKind === "request_audio_replay") {
           const result = buildSessionView(session);
           if (result.task?.presentation) {
-            result.task.presentation.rate =
-              eventKind === "request_slow_audio" ? "slow" : "normal";
+            result.task.presentation.rate = "normal";
           }
           writeReceipt({
             eventId,
@@ -2337,52 +2946,61 @@ export function createLearningService({
                completed_at = ?
            WHERE id = ?`
         ).run(receivedAt, task.id);
-        appendRepairIfNeeded({
-          session,
-          task,
-          correct: evidence.correct,
-          independent: evidence.independent,
-          confidence: evidence.confidence,
-          receivedAt
-        });
-        const nextTask = db
-          .prepare(
-            `SELECT id FROM learning_tasks
-             WHERE session_id = ? AND status IN ('pending', 'presented')
-             ORDER BY position LIMIT 1`
-          )
-          .get(session.id);
-        if (nextTask) {
-          db.prepare(
-            `UPDATE learning_sessions
-             SET current_task_id = ?, updated_at = ?
-             WHERE id = ?`
-          ).run(nextTask.id, receivedAt, session.id);
+        let updatedSession;
+        if (timeLimitReached) {
+          updatedSession = finishDictationAtLimit(
+            session,
+            stoppedTiming,
+            receivedAt
+          );
         } else {
-          db.prepare(
-            `UPDATE learning_sessions
-             SET current_task_id = NULL, status = 'completed',
-                 updated_at = ?, completed_at = ?
-             WHERE id = ?`
-          ).run(receivedAt, receivedAt, session.id);
-        }
+          appendRepairIfNeeded({
+            session,
+            task,
+            correct: evidence.correct,
+            independent: evidence.independent,
+            confidence: evidence.confidence,
+            receivedAt
+          });
+          const nextTask = db
+            .prepare(
+              `SELECT id FROM learning_tasks
+               WHERE session_id = ? AND status IN ('pending', 'presented')
+               ORDER BY position LIMIT 1`
+            )
+            .get(session.id);
+          if (nextTask) {
+            db.prepare(
+              `UPDATE learning_sessions
+               SET current_task_id = ?, updated_at = ?
+               WHERE id = ?`
+            ).run(nextTask.id, receivedAt, session.id);
+          } else {
+            db.prepare(
+              `UPDATE learning_sessions
+               SET current_task_id = NULL, status = 'completed',
+                   updated_at = ?, completed_at = ?
+               WHERE id = ?`
+            ).run(receivedAt, receivedAt, session.id);
+          }
 
-        const updatedSession = nextTask
-          ? {
-              ...session,
-              currentTaskId: nextTask.id,
-              status: "active",
-              updatedAt: receivedAt
-            }
-          : {
-              ...session,
-              currentTaskId: null,
-              status: "completed",
-              updatedAt: receivedAt,
-              completedAt: receivedAt
-            };
-        if (nextTask) {
-          presentCurrentTask(updatedSession, current);
+          updatedSession = nextTask
+            ? {
+                ...session,
+                currentTaskId: nextTask.id,
+                status: "active",
+                updatedAt: receivedAt
+              }
+            : {
+                ...session,
+                currentTaskId: null,
+                status: "completed",
+                updatedAt: receivedAt,
+                completedAt: receivedAt
+              };
+          if (nextTask) {
+            presentCurrentTask(updatedSession, current);
+          }
         }
         const result = {
           ...buildSessionView(updatedSession),

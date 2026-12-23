@@ -211,6 +211,11 @@ test("浏览器学习接口使用家庭会话、幂等事件和不透明音频�
     const audioId = created.payload.task.presentation.audioId;
     assert.match(audioId, /^aud_/);
     assert.equal(Object.hasOwn(created.payload.task.presentation, "answer"), false);
+    assert.equal(
+      created.payload.dictationPlan.limits.timeBudgetSeconds,
+      600
+    );
+    assert.equal(created.payload.dictationPlan.planned.total, 1);
 
     const audio = await rawFetch(
       `${baseUrl}/api/learning/v2/audio/${audioId}?format=mp3`,
@@ -491,6 +496,12 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(dictation.response.status, 201);
     const audioId = dictation.payload.presentation.audio_id;
     assert.match(audioId, /^aud_/);
+    assert.equal(dictation.payload.dictation_plan.limits.count, 25);
+    assert.equal(dictation.payload.dictation_plan.planned.total, 2);
+    assert.equal(
+      dictation.payload.allowed_actions.includes("request_slow_audio"),
+      false
+    );
     assert.equal(
       dictation.payload.allowed_actions.includes("request_audio_replay"),
       true
@@ -759,6 +770,12 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     assert.ok(mathEtag);
     assert.equal(mathPageResponse.headers.get("x-etag"), mathEtag);
     assert.equal(mathPageResponse.headers.get("x-layout-version"), "eink-learning-v3");
+    assert.equal(mathPageResponse.headers.get("x-page-type"), "math_question");
+    assert.equal(mathPageResponse.headers.get("x-cache-epoch"), "1");
+    assert.equal(
+      Number.isNaN(Date.parse(mathPageResponse.headers.get("x-page-expires-at"))),
+      false
+    );
     assert.match(
       mathPageResponse.headers.get("cache-control"),
       /private.*no-transform/
@@ -771,6 +788,12 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
       "if-none-match": mathEtag
     });
     assert.equal(notModified.status, 304);
+    assert.equal(notModified.headers.get("x-page-type"), "math_question");
+    assert.equal(notModified.headers.get("x-cache-epoch"), "1");
+    assert.equal(
+      notModified.headers.get("x-page-expires-at"),
+      mathPageResponse.headers.get("x-page-expires-at")
+    );
     assert.equal((await notModified.arrayBuffer()).byteLength, 0);
 
     const checkDb = new DatabaseSync(server.databasePath, { readOnly: true });
@@ -897,6 +920,10 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     assert.equal(
       completionPage.headers.get("content-type"),
       "application/octet-stream"
+    );
+    assert.equal(
+      completionPage.headers.get("x-page-type"),
+      "dictation_complete"
     );
     assert.equal(
       Buffer.from(await completionPage.arrayBuffer()).length,
