@@ -36,6 +36,8 @@ const DICTATION_ANSWERS = Object.freeze({
   maxItems: 24,
   rowsPerColumn: 12,
   size: 27,
+  firstBaseline: 98,
+  rowHeight: 33,
   maxWidth: 318
 });
 
@@ -129,7 +131,7 @@ function dictationAnswerElements(model) {
     });
   }
   return [
-    '<rect x="404" y="82" width="1" height="350"/>',
+    '<rect x="404" y="82" width="1" height="382"/>',
     ...answers.map((answer, index) => {
       if (
         measure(answer, DICTATION_ANSWERS.size, 700) >
@@ -142,7 +144,9 @@ function dictationAnswerElements(model) {
       const column = Math.floor(index / DICTATION_ANSWERS.rowsPerColumn);
       const row = index % DICTATION_ANSWERS.rowsPerColumn;
       const start = column === 0 ? 28 : 426;
-      const y = 98 + row * 30;
+      const y =
+        DICTATION_ANSWERS.firstBaseline +
+        row * DICTATION_ANSWERS.rowHeight;
       return [
         textElement({
           x: start,
