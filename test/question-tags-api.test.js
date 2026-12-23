@@ -496,7 +496,7 @@ test("题库索引迁移兼容已有数据库并保留现有标签", async () =>
 
     const migrated = new LearningRepository(databasePath);
     try {
-      assert.equal(migrated.getSchemaVersion(), 38);
+      assert.equal(migrated.getSchemaVersion(), 39);
       assert.deepEqual(migrated.getQuestion(questionId).tags, ["历史标签"]);
       assert.equal(migrated.getQuestion(questionId).subject, "math");
       assert.ok(

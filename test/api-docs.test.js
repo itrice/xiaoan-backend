@@ -33,10 +33,18 @@ const DOCUMENTED_PATHS = [
   "/api/admin/logout",
   "/api/admin/invite-codes",
   "/api/admin/invite-codes/{id}/revoke",
+  "/api/admin/families",
+  "/api/admin/families/{id}",
+  "/api/admin/families/{id}/status",
   "/api/admin/families/{id}/quota",
+  "/api/admin/devices/{id}/revoke",
+  "/api/admin/feature-flags",
+  "/api/admin/feature-flags/{key}",
+  "/api/admin/audit",
   "/api/admin/question-bank",
   "/api/admin/question-bank/{id}/versions",
   "/api/admin/question-bank/{id}/publish",
+  "/api/admin/question-bank/{id}/retire",
   "/api/learning/v2/sessions",
   "/api/learning/v2/sessions/{sessionId}",
   "/api/learning/v2/sessions/{sessionId}/events",
@@ -224,7 +232,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 146);
+      assert.equal(operations.length, 155);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -455,7 +463,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.27.0");
+  assert.equal(document.info.version, "0.28.0");
   assert.deepEqual(
     document.components.schemas.QuestionScanCandidate.properties.parts.items.$ref,
     "#/components/schemas/QuestionScanPart"
@@ -512,7 +520,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    146
+    155
   );
 });
 

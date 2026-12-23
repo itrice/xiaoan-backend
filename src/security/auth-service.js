@@ -1,4 +1,5 @@
 import { hashPassword, verifyPassword } from "./password.js";
+import { createFeatureFlagService } from "../platform/feature-flags.js";
 
 export class AuthError extends Error {
   constructor(message, { status = 400, code = "AUTH_ERROR" } = {}) {
@@ -45,7 +46,13 @@ function registrationError(error) {
     : new AuthError(message || "注册失败");
 }
 
-export function createAuthService({ repository } = {}) {
+export function createAuthService({
+  repository,
+  featureFlagService = null
+} = {}) {
+  const flags =
+    featureFlagService || createFeatureFlagService({ repository });
+
   function ensureParentContext(context) {
     if (!context || context.source !== "parent_session" || !context.userId) {
       throw new AuthError("请先登录家长账号", {
@@ -473,7 +480,7 @@ export function createAuthService({ repository } = {}) {
 
     createPublicQuestion(adminContext, input = {}) {
       ensureAdminContext(adminContext);
-      return repository.createQuestionBankQuestion({
+      const question = repository.createQuestionBankQuestion({
         ...input,
         scope: "public",
         ownerFamilyId: null,
@@ -481,16 +488,47 @@ export function createAuthService({ repository } = {}) {
         createdById: adminContext.adminId,
         status: "draft"
       });
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "question.created",
+        targetType: "question",
+        targetId: question.id,
+        before: {},
+        after: {
+          subject: question.subject,
+          grade: question.grade,
+          versionNo: question.currentVersion?.versionNo || null
+        }
+      });
+      return question;
     },
 
     addPublicQuestionVersion(adminContext, questionId, input = {}) {
       ensureAdminContext(adminContext);
-      return repository.addQuestionBankVersion(questionId, {
+      const before = repository.getQuestionBankQuestion(questionId, {
+        includeContent: false
+      });
+      const question = repository.addQuestionBankVersion(questionId, {
         ...input,
         status: input.status || "draft",
         publishedByType: "admin",
         publishedById: adminContext.adminId
       });
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "question.version_added",
+        targetType: "question",
+        targetId: question.id,
+        before: {
+          status: before?.status || null,
+          versionNo: before?.currentVersion?.versionNo || null
+        },
+        after: {
+          status: question.status,
+          versionNo: question.currentVersion?.versionNo || null
+        }
+      });
+      return question;
     },
 
     publishPublicQuestion(adminContext, questionId) {
@@ -525,11 +563,16 @@ export function createAuthService({ repository } = {}) {
       });
     },
 
-    updateFamilyQuota(adminContext, familyId, { maxChildren } = {}) {
+    updateFamilyQuota(
+      adminContext,
+      familyId,
+      { maxChildren, maxDevices } = {}
+    ) {
       ensureAdminContext(adminContext);
       const result = repository.setFamilyQuota({
         familyId,
         maxChildren,
+        maxDevices,
         updatedByType: "admin",
         updatedById: adminContext.adminId
       });
@@ -540,6 +583,185 @@ export function createAuthService({ repository } = {}) {
         targetId: Number(familyId),
         before: result.before,
         after: result.after
+      });
+      return result.after;
+    },
+
+    listPlatformFamilies(adminContext, { limit = 100 } = {}) {
+      ensureAdminContext(adminContext);
+      return repository.listFamilies({ limit }).map((family) => {
+        const students = repository.listFamilyStudentsWithOptions(family.id, {
+          includeArchived: true
+        });
+        const devices = repository.listFamilyDevices(family.id);
+        return {
+          ...family,
+          quota: repository.getFamilyQuota(family.id),
+          counts: {
+            students: students.length,
+            activeStudents: students.filter((item) => item.status === "active")
+              .length,
+            devices: devices.length,
+            activeDevices: devices.filter((item) => item.status === "active")
+              .length
+          }
+        };
+      });
+    },
+
+    getPlatformFamily(adminContext, familyId) {
+      ensureAdminContext(adminContext);
+      const family = repository.getFamily(familyId);
+      if (!family) {
+        throw new AuthError("家庭不存在", {
+          status: 404,
+          code: "FAMILY_NOT_FOUND"
+        });
+      }
+      return {
+        family,
+        quota: repository.getFamilyQuota(family.id),
+        users: repository.listFamilyUsers(family.id),
+        students: repository.listFamilyStudentsWithOptions(family.id, {
+          includeArchived: true
+        }),
+        devices: repository.listFamilyDevices(family.id)
+      };
+    },
+
+    setPlatformFamilyStatus(adminContext, familyId, { status } = {}) {
+      ensureAdminContext(adminContext);
+      let result;
+      try {
+        result = repository.setFamilyStatus({ familyId, status });
+      } catch (error) {
+        throw new AuthError(error.message || "家庭更新失败", {
+          status: /不存在/.test(String(error.message)) ? 404 : 400,
+          code: "FAMILY_STATUS_INVALID"
+        });
+      }
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "family.status_updated",
+        targetType: "family",
+        targetId: result.after.id,
+        before: { status: result.before.status },
+        after: { status: result.after.status }
+      });
+      return result.after;
+    },
+
+    revokePlatformDevice(adminContext, deviceId) {
+      ensureAdminContext(adminContext);
+      const device = repository.getDevice(deviceId);
+      if (!device) {
+        throw new AuthError("设备不存在", {
+          status: 404,
+          code: "DEVICE_NOT_FOUND"
+        });
+      }
+      if (device.status === "revoked") return device;
+      const result = repository.revokeDevice({
+        deviceId: device.id,
+        familyId: device.familyId
+      });
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "device.revoked",
+        targetType: "device",
+        targetId: device.id,
+        before: {
+          status: result.before.status,
+          familyId: device.familyId,
+          studentId: device.boundStudentId
+        },
+        after: { status: result.after.status }
+      });
+      return result.after;
+    },
+
+    listPlatformAudit(adminContext, { limit = 50, action = null } = {}) {
+      ensureAdminContext(adminContext);
+      return repository.listPlatformAuditEvents({ limit, action });
+    },
+
+    listPlatformFeatureFlags(adminContext) {
+      ensureAdminContext(adminContext);
+      return flags.list();
+    },
+
+    setPlatformFeatureFlag(adminContext, key, { enabled } = {}) {
+      ensureAdminContext(adminContext);
+      if (!flags.get(key)) {
+        throw new AuthError("未知的平台功能开关", {
+          status: 404,
+          code: "FEATURE_FLAG_NOT_FOUND"
+        });
+      }
+      let before;
+      let after;
+      try {
+        before = flags.get(key);
+        after = flags.set(key, enabled, {
+          adminId: adminContext.adminId
+        });
+      } catch (error) {
+        throw new AuthError(error.message || "功能开关更新失败", {
+          status: 400,
+          code: "FEATURE_FLAG_INVALID"
+        });
+      }
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "feature_flag.updated",
+        targetType: "feature_flag",
+        targetId: null,
+        before: { key, enabled: before.enabled },
+        after: { key, enabled: after.enabled }
+      });
+      return after;
+    },
+
+    listPublicQuestions(
+      adminContext,
+      { subject = null, grade = null, includeRetired = false, limit = 100 } = {}
+    ) {
+      ensureAdminContext(adminContext);
+      const rows = repository.listQuestionBankQuestions({
+        scope: "public",
+        subject,
+        grade,
+        includeRetired: includeRetired === true
+      });
+      return rows
+        .slice(0, Math.max(1, Math.min(Number(limit) || 100, 200)))
+        .map((row) =>
+          repository.getQuestionBankQuestion(row.id, { includeContent: true })
+        )
+        .filter(Boolean);
+    },
+
+    retirePublicQuestion(adminContext, questionId) {
+      ensureAdminContext(adminContext);
+      let result;
+      try {
+        result = repository.retireQuestionBankQuestion(questionId, {
+          retiredByType: "admin",
+          retiredById: adminContext.adminId
+        });
+      } catch (error) {
+        throw new AuthError(error.message || "公共题下架失败", {
+          status: /不存在/.test(String(error.message)) ? 404 : 400,
+          code: "QUESTION_RETIRE_INVALID"
+        });
+      }
+      repository.insertPlatformAuditEvent({
+        adminId: adminContext.adminId,
+        action: "question.retired",
+        targetType: "question",
+        targetId: result.after.id,
+        before: { status: result.before.status },
+        after: { status: result.after.status }
       });
       return result.after;
     }
