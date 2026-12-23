@@ -1184,10 +1184,50 @@ export function createLearningService({
     );
   }
 
+  function dictationCompletionForSession(session) {
+    if (session.kind !== "dictation" || session.status !== "completed") {
+      return null;
+    }
+    const tasks = db
+      .prepare(
+        `SELECT t.id, t.content_type, t.content_id,
+                (SELECT ag.term
+                 FROM learning_audio_grants ag
+                 WHERE ag.task_id = t.id
+                 ORDER BY ag.created_at DESC, ag.rowid DESC
+                 LIMIT 1) AS audio_term
+         FROM learning_tasks t
+         WHERE t.session_id = ? AND t.family_id = ? AND t.student_id = ?
+         ORDER BY t.position, t.id`
+      )
+      .all(session.id, session.familyId, session.studentId);
+    const seen = new Set();
+    const answers = [];
+    for (const task of tasks) {
+      if (task.content_type !== "vocabulary") continue;
+      let answer = String(task.audio_term || "").trim();
+      if (!answer) {
+        answer = String(
+          loadVocabularyContent(
+            session.studentId,
+            session.subject,
+            Number(task.content_id)
+          ).term || ""
+        ).trim();
+      }
+      if (!answer || seen.has(answer)) continue;
+      seen.add(answer);
+      answers.push(answer);
+      if (answers.length >= 24) break;
+    }
+    return answers.length ? { answers } : null;
+  }
+
   function buildSessionView(session) {
     const progress = countSessionTasks(session.id);
     const task = getTaskRow(session.currentTaskId);
     const mathFlow = mathFlowForSession(session);
+    const dictationResult = dictationCompletionForSession(session);
     if (!task) {
       return {
         session: {
@@ -1203,6 +1243,7 @@ export function createLearningService({
         progress,
         task: null,
         ...(mathFlow ? { mathFlow } : {}),
+        ...(dictationResult ? { dictationResult } : {}),
         isLastTask: false,
         allowedActions: [],
         completed: session.status === "completed"

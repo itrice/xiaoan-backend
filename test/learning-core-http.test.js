@@ -758,7 +758,7 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     const mathEtag = mathPageResponse.headers.get("etag");
     assert.ok(mathEtag);
     assert.equal(mathPageResponse.headers.get("x-etag"), mathEtag);
-    assert.equal(mathPageResponse.headers.get("x-layout-version"), "eink-learning-v2");
+    assert.equal(mathPageResponse.headers.get("x-layout-version"), "eink-learning-v3");
     assert.match(
       mathPageResponse.headers.get("cache-control"),
       /private.*no-transform/
@@ -882,6 +882,35 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     assert.equal(chinesePage.status, 200);
     assert.equal(Buffer.from(await chinesePage.arrayBuffer()).length, 48000);
 
+    const englishCompleted = await sendEvent(
+      english.payload.session_id,
+      "evt_page_english_complete_01",
+      "complete_session"
+    );
+    assert.equal(englishCompleted.response.status, 200);
+    assert.equal(englishCompleted.payload.session.state, "completed");
+    const completionPageId =
+      englishCompleted.payload.session.presentation.page_id;
+    assert.match(completionPageId, /^page_[a-f0-9]{32}$/);
+    const completionPage = await fetchPage(completionPageId, headers);
+    assert.equal(completionPage.status, 200);
+    assert.equal(
+      completionPage.headers.get("content-type"),
+      "application/octet-stream"
+    );
+    assert.equal(
+      Buffer.from(await completionPage.arrayBuffer()).length,
+      48000
+    );
+    const stalePrompt = await fetchPage(englishPageId, headers);
+    assert.equal(stalePrompt.status, 409);
+    assert.equal((await stalePrompt.json()).code, "LEARNING_PAGE_STALE");
+    const completionFromOtherDevice = await fetchPage(completionPageId, {
+      ...headers,
+      "x-xiaoan-device-id": secondDeviceId
+    });
+    assert.equal(completionFromOtherDevice.status, 404);
+
     const inspectDb = new DatabaseSync(server.databasePath, { readOnly: true });
     try {
       const rows = inspectDb
@@ -893,6 +922,10 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
         .all(englishPageId, chinesePageId, hintPageId, retryPageId);
       const byId = new Map(rows.map((row) => [row.page_id, row]));
       assert.equal(byId.get(englishPageId).page_type, "dictation_prompt");
+      assert.equal(
+        JSON.parse(byId.get(englishPageId).render_payload_json).variant,
+        "dictation_cue"
+      );
       assert.equal(
         byId.get(englishPageId).render_payload_json.includes("apple"),
         false
@@ -917,6 +950,18 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
         ),
         false
       );
+      const completionGrant = inspectDb
+        .prepare(
+          `SELECT page_type, render_payload_json
+           FROM learning_result_page_grants WHERE page_id = ?`
+        )
+        .get(completionPageId);
+      assert.equal(completionGrant.page_type, "dictation_complete");
+      const completionPayload = JSON.parse(
+        completionGrant.render_payload_json
+      );
+      assert.equal(completionPayload.variant, "dictation_answers");
+      assert.deepEqual(completionPayload.answers, ["apple"]);
     } finally {
       inspectDb.close();
     }

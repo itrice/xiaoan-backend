@@ -190,7 +190,11 @@ function toProtocolSession(domainView, context = null, pageService = null) {
     presentation.answer = taskPresentation.answer;
   }
   if (context && pageService) {
-    const pageId = pageService.issueForSession(context, domainView);
+    const pageId =
+      domainView.session?.kind === "dictation" &&
+      domainView.session?.status === "completed"
+        ? pageService.issueResultForSession(context, domainView)
+        : pageService.issueForSession(context, domainView);
     if (pageId) presentation.page_id = pageId;
   }
   const status = domainView.session?.status || "expired";

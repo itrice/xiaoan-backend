@@ -63,3 +63,123 @@ test("听写页面可显示带声调的语文拼音和英语中文释义", () =>
   assert.match(englishSvg, /中文释义：苹果/);
   assert.doesNotMatch(englishSvg, /apple/i);
 });
+
+test("听写提示固定 56px，仅显示居中提示并支持最多三行", () => {
+  const oneLine = buildLearningPageSvg({
+    variant: "dictation_cue",
+    headerLeft: "英语 · 单词听写",
+    headerRight: "3/12",
+    body: "图书馆"
+  });
+  assert.match(oneLine, /font-size="56"/);
+  assert.match(oneLine, /text-anchor="middle">图书馆/);
+  assert.doesNotMatch(oneLine, /在纸上写出/);
+  assert.doesNotMatch(oneLine, /font-size="18"/);
+
+  const threeLines = buildLearningPageSvg({
+    variant: "dictation_cue",
+    headerLeft: "英语 · 单词听写",
+    headerRight: "8/12",
+    body: "这是一个用于验证三行固定字号显示效果的中文释义内容。"
+  });
+  assert.match(threeLines, /font-size="56"/);
+  assert.equal((threeLines.match(/font-size="56"/g) || []).length, 3);
+
+  assert.throws(
+    () =>
+      buildLearningPageSvg({
+        variant: "dictation_cue",
+        headerLeft: "英语 · 单词听写",
+        headerRight: "8/12",
+        body: "第一行文字。".repeat(30)
+      }),
+    (error) =>
+      error instanceof EinkLearningPageError &&
+      error.code === "LEARNING_PAGE_TEXT_TOO_LONG"
+  );
+});
+
+test("听写完成页一屏显示最多 24 项长单词和四字成语答案", async () => {
+  const englishAnswers = [
+    "environment",
+    "communication",
+    "international",
+    "university",
+    "dictionary",
+    "grandparents",
+    "supermarket",
+    "important",
+    "beautiful",
+    "different",
+    "interesting",
+    "favorite",
+    "restaurant",
+    "bookstore",
+    "library",
+    "museum",
+    "vegetable",
+    "breakfast",
+    "weather",
+    "holiday",
+    "science",
+    "welcome",
+    "computer",
+    "photograph"
+  ];
+  const english = buildLearningPageSvg({
+    variant: "dictation_answers",
+    headerLeft: "英语单词听写 · 已完成",
+    headerRight: "共 24 项",
+    answers: englishAnswers
+  });
+  assert.match(english, /共 24 项/);
+  assert.match(english, /communication/);
+  assert.match(english, /24\./);
+  assert.doesNotMatch(english, /中文提示|正确单词/);
+  const rendered = await renderEinkLearningPage({
+    variant: "dictation_answers",
+    headerLeft: "语文词语听写 · 已完成",
+    headerRight: "共 24 项",
+    answers: [
+      "春暖花开",
+      "鸟语花香",
+      "井井有条",
+      "兴致勃勃",
+      "迫不及待",
+      "一目了然",
+      "小心翼翼",
+      "兴高采烈",
+      "五颜六色",
+      "三心二意",
+      "专心致志",
+      "半途而废",
+      "坚持不懈",
+      "精益求精",
+      "实事求是",
+      "一丝不苟",
+      "全神贯注",
+      "自言自语",
+      "无忧无虑",
+      "大雨倾盆",
+      "风和日丽",
+      "山清水秀",
+      "花红柳绿",
+      "生机勃勃"
+    ]
+  });
+  assert.equal(rendered.frame.length, 48000);
+  assert.ok(rendered.frame.some((byte) => byte !== 0xff));
+
+  assert.throws(
+    () =>
+      buildLearningPageSvg({
+        variant: "dictation_answers",
+        headerLeft: "英语单词听写 · 已完成",
+        headerRight: "共 25 项",
+        answers: [...englishAnswers, "twentyfifth"]
+      }),
+    (error) =>
+      error instanceof EinkLearningPageError &&
+      error.code === "LEARNING_PAGE_TEXT_TOO_LONG"
+  );
+});
