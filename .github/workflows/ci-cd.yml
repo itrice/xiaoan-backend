@@ -203,11 +203,20 @@ jobs:
           NAMESPACE: ${{ needs.validate.outputs.namespace }}
           PULL_SECRET: ${{ needs.validate.outputs.pull_secret }}
           IMAGE_URI: ${{ needs.build.outputs.image }}
-          REGISTRY_USER: ${{ secrets.ALIYUN_ACR_PULL_USERNAME || secrets.ALIYUN_ACR_USERNAME }}
-          REGISTRY_TOKEN: ${{ secrets.ALIYUN_ACR_PULL_PASSWORD || secrets.ALIYUN_ACR_PASSWORD }}
+          ALIYUN_ACR_USERNAME: ${{ secrets.ALIYUN_ACR_USERNAME }}
+          ALIYUN_ACR_PASSWORD: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+          ALIYUN_ACR_PULL_USERNAME: ${{ secrets.ALIYUN_ACR_PULL_USERNAME }}
+          ALIYUN_ACR_PULL_PASSWORD: ${{ secrets.ALIYUN_ACR_PULL_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "${IMAGE_URI}" || -z "${REGISTRY_USER}" || -z "${REGISTRY_TOKEN}" ]]; then
+          if [[ -n "${ALIYUN_ACR_PULL_USERNAME}" && -n "${ALIYUN_ACR_PULL_PASSWORD}" ]]; then
+            registry_user="${ALIYUN_ACR_PULL_USERNAME}"
+            registry_token="${ALIYUN_ACR_PULL_PASSWORD}"
+          else
+            registry_user="${ALIYUN_ACR_USERNAME}"
+            registry_token="${ALIYUN_ACR_PASSWORD}"
+          fi
+          if [[ -z "${IMAGE_URI}" || -z "${registry_user}" || -z "${registry_token}" ]]; then
             echo "Missing Aliyun ACR pull configuration." >&2
             exit 1
           fi
@@ -217,8 +226,8 @@ jobs:
           trap 'rm -f "${docker_config}"' EXIT
           jq -n \
             --arg registry "${registry_host}" \
-            --arg username "${REGISTRY_USER}" \
-            --arg password "${REGISTRY_TOKEN}" \
+            --arg username "${registry_user}" \
+            --arg password "${registry_token}" \
             '{auths: {($registry): {username: $username, password: $password, auth: ([$username, $password] | join(":") | @base64)}}}' \
             > "${docker_config}"
 
