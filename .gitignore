@@ -8,3 +8,5 @@ data/vocab/*.sqlite*
 .DS_Store
 coverage/
 reports/
+__pycache__/
+*.pyc

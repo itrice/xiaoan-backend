@@ -17,16 +17,27 @@ export class VocabAudioCatalog {
     this.rootDir = rootDir;
     this.manifestPath = path.join(rootDir, "manifest.json");
     this.manifestPromise = null;
+    this.manifestSignature = null;
+    this.cachedManifest = null;
   }
 
   async manifest() {
+    const stats = await fs.stat(this.manifestPath);
+    const signature = `${stats.mtimeMs}:${stats.size}`;
+    if (this.cachedManifest && this.manifestSignature === signature) {
+      return this.cachedManifest;
+    }
     if (!this.manifestPromise) {
       this.manifestPromise = fs
         .readFile(this.manifestPath, "utf8")
         .then(JSON.parse)
-        .catch((error) => {
+        .then((manifest) => {
+          this.cachedManifest = manifest;
+          this.manifestSignature = signature;
+          return manifest;
+        })
+        .finally(() => {
           this.manifestPromise = null;
-          throw error;
         });
     }
     return this.manifestPromise;
