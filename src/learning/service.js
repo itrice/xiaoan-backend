@@ -2501,6 +2501,136 @@ export function createLearningService({
     });
   }
 
+  function buildLegacyProgress(actor) {
+    const mistakeRows = db
+      .prepare(
+        `SELECT TRIM(COALESCE(knowledge_point, '')) AS knowledge_point,
+                COUNT(*) AS mistake_count,
+                SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END) AS mastered_mistakes,
+                MIN(created_at) AS first_mistake_at,
+                MAX(created_at) AS last_mistake_at
+         FROM mistakes
+         WHERE student_id = ? AND subject = 'math'
+         GROUP BY TRIM(COALESCE(knowledge_point, ''))
+         ORDER BY mistake_count DESC, knowledge_point`
+      )
+      .all(actor.id);
+    const attemptRows = db
+      .prepare(
+        `SELECT TRIM(COALESCE(m.knowledge_point, '')) AS knowledge_point,
+                COUNT(*) AS attempt_count,
+                MAX(a.created_at) AS last_attempt_at
+         FROM attempts a
+         JOIN mistakes m ON m.id = a.mistake_id
+         WHERE m.student_id = ? AND m.subject = 'math'
+         GROUP BY TRIM(COALESCE(m.knowledge_point, ''))`
+      )
+      .all(actor.id);
+    const attemptsByPoint = new Map(
+      attemptRows.map((row) => [row.knowledge_point, row])
+    );
+    const knowledgePoints = mistakeRows.map((row) => {
+      const attempt = attemptsByPoint.get(row.knowledge_point);
+      const candidateTimes = [row.last_mistake_at, attempt?.last_attempt_at]
+        .filter(Boolean)
+        .sort();
+      return {
+        subject: "math",
+        knowledgePoint: row.knowledge_point || "未分类",
+        mistakeCount: Number(row.mistake_count),
+        masteredMistakes: Number(row.mastered_mistakes),
+        activeMistakes:
+          Number(row.mistake_count) - Number(row.mastered_mistakes),
+        attemptCount: Number(attempt?.attempt_count || 0),
+        firstMistakeAt: row.first_mistake_at || null,
+        lastStudiedAt: candidateTimes[candidateTimes.length - 1] || null
+      };
+    });
+    const totals = {
+      mistakes: knowledgePoints.reduce((sum, item) => sum + item.mistakeCount, 0),
+      activeMistakes: knowledgePoints.reduce(
+        (sum, item) => sum + item.activeMistakes,
+        0
+      ),
+      masteredMistakes: knowledgePoints.reduce(
+        (sum, item) => sum + item.masteredMistakes,
+        0
+      ),
+      attempts: attemptRows.reduce(
+        (sum, item) => sum + Number(item.attempt_count || 0),
+        0
+      ),
+      knowledgePoints: knowledgePoints.length,
+      reports: Number(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM report_snapshots WHERE student_id = ?"
+          )
+          .get(actor.id).count
+      ),
+      masteryEvidence: Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count
+             FROM mastery_evidence e
+             JOIN mistakes m ON m.id = e.mistake_id
+             WHERE m.student_id = ?`
+          )
+          .get(actor.id).count
+      ),
+      reviewSchedules: Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count
+             FROM review_schedule rs
+             JOIN mistakes m ON m.id = rs.mistake_id
+             WHERE m.student_id = ?`
+          )
+          .get(actor.id).count
+      )
+    };
+    const allTimes = knowledgePoints
+      .flatMap((item) => [item.firstMistakeAt, item.lastStudiedAt])
+      .filter(Boolean)
+      .sort();
+    return {
+      source: "legacy",
+      hasData:
+        totals.mistakes > 0 || totals.attempts > 0 || totals.reports > 0,
+      range: {
+        from: allTimes[0] || null,
+        to: allTimes[allTimes.length - 1] || null
+      },
+      totals,
+      knowledgePoints,
+      note:
+        "旧版记录只用于回顾历史错题与作答，不会自动折算为 learning v2 掌握阶段。"
+    };
+  }
+
+  function buildLegacyWeeklyReports(actor) {
+    const items = db
+      .prepare(
+        `SELECT report_type, period_key, created_at
+         FROM report_snapshots
+         WHERE student_id = ?
+         ORDER BY period_key DESC, report_type ASC, id DESC`
+      )
+      .all(actor.id)
+      .map((row) => ({
+        reportType: row.report_type,
+        periodKey: row.period_key,
+        createdAt: row.created_at
+      }));
+    return {
+      source: "legacy",
+      hasData: items.length > 0,
+      count: items.length,
+      latestReportAt: items[0]?.createdAt || null,
+      items
+    };
+  }
+
   function getProgress(context, requestedStudentId = null) {
     return withContext(context, () => {
       const actor = requireActor(context, requestedStudentId);
@@ -2628,7 +2758,8 @@ export function createLearningService({
         stages,
         knowledgePoints,
         reviewPlan: dueReviews,
-        recommendedFocus: selectMinimalMathGap(actor, now())
+        recommendedFocus: selectMinimalMathGap(actor, now()),
+        legacy: buildLegacyProgress(actor)
       };
     });
   }
@@ -2764,7 +2895,8 @@ export function createLearningService({
               : "本周还没有学习证据，下一次开始就是新的进步。",
         limitations: attempts === 0
           ? ["本周没有 learning v2 学习证据，不能判断知识掌握变化。"]
-          : []
+          : [],
+        legacy: buildLegacyWeeklyReports(actor)
       };
     });
   }
