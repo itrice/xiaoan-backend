@@ -408,6 +408,7 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(created.payload.kind, "math");
     assert.equal(created.payload.subject, "math");
     assert.equal(created.payload.state, "awaiting_response");
+    assert.equal(created.payload.is_last_task, false);
     assert.ok(created.payload.allowed_actions.includes("submit_result"));
     assert.equal(typeof created.payload.speech, "string");
     assert.equal(

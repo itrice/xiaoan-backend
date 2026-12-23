@@ -202,6 +202,7 @@ function toProtocolSession(domainView, context = null, pageService = null) {
       status === "active"
         ? "awaiting_response"
         : status,
+    is_last_task: domainView.isLastTask === true,
     allowed_actions: protocolActions(domainView),
     presentation,
     speech: protocolSpeech(domainView)

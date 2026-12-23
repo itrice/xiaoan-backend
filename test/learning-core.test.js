@@ -659,6 +659,7 @@ test("最后一项听写收到“下一个”时自动完成并保留幂等结�
     assert.equal(second.session.id, session.session.id);
     assert.equal(second.allowedActions.includes("next_item"), false);
     assert.equal(second.allowedActions.includes("complete_session"), true);
+    assert.equal(second.isLastTask, true);
 
     const finished = fixture.service.appendEvent(
       fixture.context,
@@ -667,6 +668,7 @@ test("最后一项听写收到“下一个”时自动完成并保留幂等结�
     );
     assert.equal(finished.session.status, "completed");
     assert.equal(finished.completed, true);
+    assert.equal(finished.isLastTask, false);
     assert.equal(finished.task, null);
     assert.equal(
       fixture.repository.db
