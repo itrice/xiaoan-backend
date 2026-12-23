@@ -15,3 +15,11 @@ patches:
       - op: replace
         path: /spec/rules/0/host
         value: xiaoan-backend.home.arpa
+  - target:
+      version: v1
+      kind: ConfigMap
+      name: xiaoan-backend-config
+    patch: |-
+      - op: replace
+        path: /data/PUBLIC_WEB_URL
+        value: http://192.168.1.66:8080
