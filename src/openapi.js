@@ -536,11 +536,112 @@ const studentSchema = {
     id: { type: "integer", minimum: 1 },
     name: { type: "string" },
     grade: { type: "integer" },
+    familyId: { type: "integer", minimum: 1 },
+    status: { type: "string", enum: ["active", "archived"] },
     textbookId: { type: ["integer", "null"] },
     textbookSelectedAt: { type: ["string", "null"], format: "date-time" },
     textbook: { anyOf: [ref("Textbook"), { type: "null" }] }
   },
   additionalProperties: true
+};
+
+const familySchema = {
+  type: "object",
+  required: ["id", "name", "status"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string" },
+    status: { type: "string", enum: ["active", "disabled", "archived"] },
+    timezone: { type: "string" },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const familyUserSchema = {
+  type: "object",
+  required: ["id", "familyId", "loginName", "role", "status"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    familyId: { type: "integer", minimum: 1 },
+    loginName: { type: "string" },
+    role: { type: "string", enum: ["owner", "member"] },
+    status: { type: "string", enum: ["active", "disabled"] },
+    lastLoginAt: { type: ["string", "null"], format: "date-time" },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const familyQuotaSchema = {
+  type: "object",
+  required: ["familyId", "maxChildren", "maxDevices"],
+  properties: {
+    familyId: { type: "integer", minimum: 1 },
+    maxChildren: { type: "integer", minimum: 1 },
+    maxDevices: { type: "integer", minimum: 1 },
+    updatedByType: { type: "string" },
+    updatedById: { type: ["integer", "null"] },
+    updatedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const questionBankQuestionSummarySchema = {
+  type: "object",
+  required: ["id", "scope", "status", "subject"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    scope: { type: "string", enum: ["public", "family"] },
+    ownerFamilyId: { type: ["integer", "null"] },
+    status: { type: "string", enum: ["draft", "reviewing", "published", "retired"] },
+    currentVersionId: { type: ["integer", "null"] },
+    currentVersionNo: { type: ["integer", "null"] },
+    subject: questionSubjectSchema,
+    grade: { type: ["integer", "null"] },
+    textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
+    contentTags: { type: "array", items: { type: "string" } },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const questionBankQuestionSchema = {
+  type: "object",
+  required: ["id", "scope", "status", "subject"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    scope: { type: "string", enum: ["public", "family"] },
+    ownerFamilyId: { type: ["integer", "null"] },
+    status: { type: "string", enum: ["draft", "reviewing", "published", "retired"] },
+    currentVersionId: { type: ["integer", "null"] },
+    originQuestionId: { type: ["integer", "null"] },
+    originVersionId: { type: ["integer", "null"] },
+    subject: questionSubjectSchema,
+    grade: { type: ["integer", "null"] },
+    textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
+    contentTags: { type: "array", items: { type: "string" } },
+    createdAt: { type: "string", format: "date-time" },
+    updatedAt: { type: "string", format: "date-time" },
+    currentVersion: anyOfNullable({
+      type: "object",
+      required: ["id", "versionNo", "content"],
+      properties: {
+        id: { type: "integer", minimum: 1 },
+        versionNo: { type: "integer", minimum: 1 },
+        content: { type: "object", additionalProperties: true },
+        contentHash: { type: "string" },
+        publishedAt: { type: "string", format: "date-time" },
+        publishedByType: { type: "string" },
+        publishedById: { type: ["integer", "null"] }
+      },
+      additionalProperties: false
+    })
+  },
+  additionalProperties: false
 };
 
 const curriculumPointSchema = {
@@ -2765,6 +2866,17 @@ const vocabEntryInputSchema = {
     term: { type: "string", minLength: 1, maxLength: 50 },
     pinyin: { type: "string", maxLength: 100 },
     pinyinInBook: { type: "string", maxLength: 100 },
+    dictationWord: {
+      type: "string",
+      maxLength: 20,
+      description:
+        "语文单字未在本单元词语中覆盖时使用的固定组词，必须包含该生字。"
+    },
+    dictationPinyin: {
+      type: "string",
+      maxLength: 100,
+      description: "固定组词的拼音，用于听写提示。"
+    },
     meaning: { type: "string", maxLength: 200 },
     phonetic: { type: "string", maxLength: 100 },
     pos: { type: "string", maxLength: 20 },
@@ -2797,6 +2909,8 @@ const vocabItemsInputSchema = {
     },
     term: { type: "string", maxLength: 50 },
     pinyin: { type: "string", maxLength: 100 },
+    dictationWord: { type: "string", maxLength: 20 },
+    dictationPinyin: { type: "string", maxLength: 100 },
     meaning: { type: "string", maxLength: 200 },
     phonetic: { type: "string", maxLength: 100 },
     pos: { type: "string", maxLength: 20 },
@@ -2853,6 +2967,16 @@ const vocabOccurrencePatchSchema = {
     pinyin: {
       type: "string",
       description: "语文为拼音；英语可传音标（与 phonetic 等价）。"
+    },
+    dictationWord: {
+      type: "string",
+      maxLength: 20,
+      description: "语文单字的固定组词，必须包含该生字。"
+    },
+    dictationPinyin: {
+      type: "string",
+      maxLength: 100,
+      description: "固定组词拼音。"
     },
     phonetic: { type: "string", description: "英语本册音标。" },
     meaning: {
@@ -3107,6 +3231,18 @@ const vocabDictationItemSchema = {
       description: "听写提示；今日听写不下发答案，scope=review 或 new 时由 answer 字段返回。"
     },
     answer: { type: "string", description: "训练或复习模式用于前端核对的标准答案。" },
+    targetTerm: {
+      type: "string",
+      description: "被听写的原始生字或词条；固定组词听写时仍指向原字。"
+    },
+    display: {
+      type: "string",
+      description: "展示标签；固定组词形式为“力（力量）”。"
+    },
+    grouped: {
+      type: "boolean",
+      description: "是否使用固定组词代替原生字听写。"
+    },
     detail: { type: "string", description: "拼音或音标等细节。" },
     meaning: { type: "string", description: "释义。" }
   },
@@ -3266,6 +3402,14 @@ const vocabOccurrenceSchema = {
       description: "英语当前展示是否使用了本册 occurrence 释义。"
     },
     listType: { type: "string", enum: ["会认", "会写", "词语", "单词", "短语"] },
+    dictationWord: anyOfNullable({
+      type: "string",
+      description: "语文单字固定组词；其他词条为 null。"
+    }),
+    dictationPinyin: anyOfNullable({
+      type: "string",
+      description: "固定组词拼音；其他词条为 null。"
+    }),
     position: { type: "integer", minimum: 0 },
     unitId: { type: "integer", minimum: 1 },
     unitName: anyOfNullable({ type: "string" }),
@@ -3467,8 +3611,51 @@ const TAGS = [
   {
     name: "字词",
     description: "语文生字词与英语单词的录入、到期复习清单、批量勾选和听写出题。"
+  },
+  {
+    name: "学习",
+    description: "M1 服务端驱动的学习会话、幂等事件与不透明音频授权。"
+  },
+  {
+    name: "家庭",
+    description: "家庭注册、家长会话、孩子档案与家庭级审计。"
+  },
+  {
+    name: "后台",
+    description: "平台管理员登录、邀请码和家庭配额管理。"
   }
 ];
+
+const familySessionHeader = {
+  name: "x-family-session",
+  in: "header",
+  required: true,
+  schema: { type: "string" }
+};
+
+const learningSessionSchema = {
+  type: "object",
+  required: ["session", "progress", "task", "allowedActions", "completed"],
+  properties: {
+    session: {
+      type: "object",
+      required: ["id", "kind", "subject", "status", "policyVersion"],
+      additionalProperties: true
+    },
+    progress: {
+      type: "object",
+      required: ["total", "completed"],
+      additionalProperties: true
+    },
+    task: {
+      anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }]
+    },
+    allowedActions: { type: "array", items: { type: "string" } },
+    completed: { type: "boolean" },
+    result: { type: "object", additionalProperties: true }
+  },
+  additionalProperties: true
+};
 
 const components = {
   schemas: {
@@ -3504,6 +3691,11 @@ const components = {
     FollowUpResult: followUpResultSchema,
     Textbook: textbookSchema,
     Student: studentSchema,
+    Family: familySchema,
+    FamilyUser: familyUserSchema,
+    FamilyQuota: familyQuotaSchema,
+    QuestionBankQuestionSummary: questionBankQuestionSummarySchema,
+    QuestionBankQuestion: questionBankQuestionSchema,
     CurriculumPoint: curriculumPointSchema,
     Curriculum: curriculumSchema,
     Bootstrap: bootstrapSchema,
@@ -3601,6 +3793,134 @@ const paths = {
           ref("Health"),
           { ok: true, schemaVersion: 17, toolCount: 9 }
         )
+      }
+    }
+  },
+  "/api/learning/v2/sessions": {
+    post: {
+      tags: ["学习"],
+      summary: "创建学习会话",
+      description: "由后端根据登录家庭与当前孩子的到期内容和教材选择会话；请求体不能指定租户或孩子。",
+      operationId: "createLearningSession",
+      parameters: [familySessionHeader],
+      requestBody: requestBody({
+        type: "object",
+        required: ["kind", "subject"],
+        properties: {
+          kind: { type: "string", enum: ["math", "dictation"] },
+          subject: { type: "string", enum: ["math", "chinese", "english"] },
+          requestId: { type: "string", minLength: 1, maxLength: 200 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("学习会话与当前任务", learningSessionSchema),
+        401: errorResponse("需要有效的家庭会话"),
+        422: errorResponse("会话类型、学科或当前孩子内容不可用")
+      }
+    }
+  },
+  "/api/learning/v2/sessions/{sessionId}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取并恢复学习会话",
+      description: "会话、任务、当前页面和允许动作均由学习后端生成。跨家庭或跨孩子返回不可见错误。",
+      operationId: "getLearningSession",
+      parameters: [
+        familySessionHeader,
+        { name: "sessionId", in: "path", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("当前学习会话", learningSessionSchema),
+        404: errorResponse("学习会话不存在或无权访问")
+      }
+    }
+  },
+  "/api/learning/v2/sessions/{sessionId}/events": {
+    post: {
+      tags: ["学习"],
+      summary: "提交学习动作",
+      description: "只提交原始动作和作答，不能提交独立完成或掌握结论。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
+      operationId: "submitLearningEvent",
+      parameters: [
+        familySessionHeader,
+        { name: "sessionId", in: "path", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["eventId", "kind"],
+        properties: {
+          eventId: { type: "string", minLength: 1, maxLength: 200 },
+          kind: {
+            type: "string",
+            enum: ["request_hint", "reveal_answer", "submit_answer", "pause", "resume", "end_session"]
+          },
+          payload: { type: "object", additionalProperties: true }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的学习会话与可选反馈", learningSessionSchema),
+        404: errorResponse("学习会话不存在或无权访问"),
+        409: errorResponse("事件与当前会话状态冲突")
+      }
+    }
+  },
+  "/api/learning/v2/audio/{audioId}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取听写音频",
+      description: "audioId 必须由当前孩子、会话与任务签发；浏览器家庭会话不能访问其他家庭音频。",
+      operationId: "getLearningAudio",
+      parameters: [
+        familySessionHeader,
+        { name: "audioId", in: "path", required: true, schema: { type: "string" } },
+        { name: "format", in: "query", required: false, schema: { type: "string", enum: ["mp3", "ogg"], default: "mp3" } }
+      ],
+      responses: {
+        200: binaryResponse("授权的听写音频", "audio/*"),
+        401: errorResponse("需要有效的家庭会话"),
+        404: errorResponse("音频不存在、已过期或无权访问")
+      }
+    }
+  },
+  "/api/learning/v2/progress": {
+    get: {
+      tags: ["学习"],
+      summary: "读取当前孩子的掌握进度与复习安排",
+      description:
+        "只返回当前家庭和当前孩子的 learning v2 掌握证据汇总，包含知识阶段、稳定知识点、到期复习和系统建议的最小知识缺口。",
+      operationId: "getLearningProgress",
+      parameters: [familySessionHeader],
+      responses: {
+        200: jsonResponse("学习进度与复习计划", {
+          type: "object",
+          required: ["student", "summary", "knowledgePoints", "reviewPlan"],
+          additionalProperties: true
+        }),
+        401: errorResponse("需要有效的家庭会话")
+      }
+    }
+  },
+  "/api/learning/v2/reports/weekly": {
+    get: {
+      tags: ["学习", "反馈"],
+      summary: "生成基于 learning v2 证据的学习周报",
+      description:
+        "按指定结束时间向前汇总 7 天的真实作答、独立正确、提示使用、稳定知识点和优先缺口，并给出可执行家长行动。",
+      operationId: "getLearningWeeklyReport",
+      parameters: [
+        familySessionHeader,
+        { name: "to", in: "query", required: false, schema: { type: "string", format: "date-time" } }
+      ],
+      responses: {
+        200: jsonResponse("learning v2 周报", {
+          type: "object",
+          required: ["period", "totals", "knowledgePoints", "parentAction"],
+          additionalProperties: true
+        }),
+        400: errorResponse("时间范围无效"),
+        401: errorResponse("需要有效的家庭会话")
       }
     }
   },
@@ -5219,9 +5539,15 @@ Object.assign(paths, {
       tags: ["运维"],
       summary: "读取运营指标",
       description:
-        "返回模型调用、工具调用、Agent 运行、诊断降级率和成本估算。from/to 使用 ISO 8601；默认最近 7 天。",
+        "仅平台管理员可访问。返回全库模型调用、工具调用、Agent 运行、诊断降级率和成本估算。from/to 使用 ISO 8601；默认最近 7 天。",
       operationId: "getOperationsMetrics",
       parameters: [
+        {
+          name: "x-platform-session",
+          in: "header",
+          required: true,
+          schema: { type: "string" }
+        },
         {
           name: "from",
           in: "query",
@@ -5251,7 +5577,9 @@ Object.assign(paths, {
       ],
       responses: {
         200: jsonResponse("运营指标", ref("OperationsMetrics")),
-        400: errorResponse("时间范围格式无效")
+        400: errorResponse("时间范围格式无效"),
+        401: errorResponse("缺少平台管理员会话"),
+        403: errorResponse("需要平台管理员权限")
       }
     }
   },
@@ -5279,9 +5607,9 @@ Object.assign(paths, {
   "/api/learning-data": {
     delete: {
       tags: ["运维"],
-      summary: "删除全部学习数据（危险）",
+      summary: "删除当前家庭全部学习数据（危险）",
       description:
-        "删除全部错题、作答、提示、掌握证据、附件和审计数据。必须显式携带确认头；不可撤销，请先备份。",
+        "删除当前家庭的全部错题、作答、提示、掌握证据和附件；不会删除其他家庭的数据。必须显式携带确认头；不可撤销，请先备份。",
       operationId: "deleteAllLearningData",
       "x-dangerous": true,
       parameters: [
@@ -6550,7 +6878,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -6605,6 +6933,869 @@ Object.assign(paths, {
         }),
         400: errorResponse("参数无效"),
         404: errorResponse("没有找到对应学科的教材单元或课文")
+      }
+    }
+  },
+  "/api/auth/setup": {
+    post: {
+      tags: ["家庭"],
+      summary: "初始化默认家庭所有者",
+      description: "仅首次部署可用；为默认家庭创建第一个家长账号并签发会话。",
+      operationId: "setupDefaultFamilyOwner",
+      requestBody: requestBody({
+        type: "object",
+        required: ["loginName", "password"],
+        properties: {
+          loginName: { type: "string", minLength: 3, maxLength: 40 },
+          password: { type: "string", minLength: 8, maxLength: 128 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("初始化的家庭、家长与家庭会话令牌", {
+          type: "object",
+          required: ["family", "user", "token"],
+          properties: {
+            family: ref("Family"),
+            user: ref("FamilyUser"),
+            token: { type: "string" }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("参数无效"),
+        409: errorResponse("默认家庭所有者已经初始化")
+      }
+    }
+  },
+  "/api/auth/register": {
+    post: {
+      tags: ["家庭"],
+      summary: "使用邀请码注册家庭",
+      description: "邀请制注册；创建家庭、所有者账号与首个孩子，并签发家庭会话。",
+      operationId: "registerFamily",
+      requestBody: requestBody({
+        type: "object",
+        required: ["inviteCode", "familyName", "loginName", "password"],
+        properties: {
+          inviteCode: { type: "string", minLength: 1 },
+          familyName: { type: "string", minLength: 1, maxLength: 60 },
+          loginName: { type: "string", minLength: 3, maxLength: 40 },
+          password: { type: "string", minLength: 8, maxLength: 128 },
+          childName: { type: "string", maxLength: 60 },
+          childGrade: { type: "integer", minimum: 1, maximum: 9 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("注册结果与会话令牌", {
+          type: "object",
+          required: ["family", "user", "token"],
+          properties: {
+            family: ref("Family"),
+            user: ref("FamilyUser"),
+            student: anyOfNullable(ref("Student")),
+            token: { type: "string" }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("邀请码无效、过期或用尽"),
+        409: errorResponse("家庭数量或登录名冲突")
+      }
+    }
+  },
+  "/api/auth/login": {
+    post: {
+      tags: ["家庭"],
+      summary: "家长登录",
+      operationId: "loginFamily",
+      requestBody: requestBody({
+        type: "object",
+        required: ["loginName", "password"],
+        properties: {
+          loginName: { type: "string" },
+          password: { type: "string" }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("登录结果与家庭会话令牌", {
+          type: "object",
+          required: ["family", "user", "token"],
+          properties: {
+            family: ref("Family"),
+            user: ref("FamilyUser"),
+            token: { type: "string" }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("登录名或密码错误"),
+        403: errorResponse("家庭已停用")
+      }
+    }
+  },
+  "/api/auth/logout": {
+    post: {
+      tags: ["家庭"],
+      summary: "家长登出",
+      description: "吊销当前家庭会话；令牌放在 x-family-session 请求头。",
+      operationId: "logoutFamily",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("会话吊销结果", {
+          type: "object",
+          required: ["revoked"],
+          properties: { revoked: { type: "boolean" } }
+        })
+      }
+    }
+  },
+  "/api/family": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前家庭概览",
+      operationId: "getFamilyOverview",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("家庭、配额与孩子列表", {
+          type: "object",
+          required: ["family", "quota", "students"],
+          properties: {
+            family: ref("Family"),
+            quota: ref("FamilyQuota"),
+            students: { type: "array", items: ref("Student") }
+          }
+        }),
+        401: errorResponse("需要家长会话")
+      }
+    },
+    patch: {
+      tags: ["家庭"],
+      summary: "修改当前家庭名称",
+      operationId: "updateFamily",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["name"],
+        properties: { name: { type: "string", minLength: 1, maxLength: 60 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的家庭", ref("Family")),
+        400: errorResponse("家庭名称无效"),
+        401: errorResponse("需要家长会话")
+      }
+    }
+  },
+  "/api/family/students": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取孩子列表",
+      operationId: "listFamilyStudents",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("孩子列表", { type: "array", items: ref("Student") }),
+        401: errorResponse("需要家长会话")
+      }
+    },
+    post: {
+      tags: ["家庭"],
+      summary: "新增孩子档案",
+      description: "受家庭孩子配额限制，默认 2 个。",
+      operationId: "createFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["name", "grade"],
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 60 },
+          grade: { type: "integer", minimum: 1, maximum: 9 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("新增的孩子", ref("Student")),
+        400: errorResponse("孩子信息无效"),
+        401: errorResponse("需要家长会话"),
+        409: errorResponse("孩子数量超过家庭配额")
+      }
+    }
+  },
+  "/api/family/current-student": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前孩子",
+      description: "返回当前家长会话选中的孩子和家庭内可选孩子列表；没有当前孩子时返回可用的第一个孩子。",
+      operationId: "getCurrentFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("当前孩子与孩子列表", {
+          type: "object",
+          required: ["currentStudent", "currentStudentId", "students"],
+          properties: {
+            currentStudent: ref("Student"),
+            currentStudentId: { type: "integer", minimum: 1 },
+            students: { type: "array", items: ref("Student") }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭还没有可用的孩子档案")
+      }
+    },
+    put: {
+      tags: ["家庭"],
+      summary: "切换当前孩子",
+      description: "只切换当前家长会话的学习上下文，不迁移任何学习数据；其他会话和兄弟姐妹不受影响。",
+      operationId: "switchCurrentFamilyStudent",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("切换结果", {
+          type: "object",
+          required: ["previousStudentId", "currentStudentId", "currentStudent"],
+          properties: {
+            previousStudentId: { type: ["integer", "null"] },
+            currentStudentId: { type: "integer", minimum: 1 },
+            currentStudent: ref("Student")
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        403: errorResponse("孩子不属于当前家庭或已归档")
+      }
+    }
+  },
+  "/api/family/students/{id}/subject-books": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取孩子×学科教材设置",
+      description: "按孩子返回数学教材、语文教材/词书和英语教材/词书；不读取家庭级当前教材。",
+      operationId: "getFamilyStudentSubjectBooks",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("孩子与分学科教材设置", {
+          type: "object",
+          required: ["student", "subjects"],
+          properties: {
+            student: ref("Student"),
+            subjects: { type: "object", additionalProperties: true }
+          },
+          additionalProperties: false
+        }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    },
+    put: {
+      tags: ["家庭"],
+      summary: "设置孩子×学科教材/词书",
+      description: "语文和英语直接写入该孩子的字词教材设置；数学仅在孩子还没有数学教材时允许直接首次设置，已有教材必须走教材切换预演与执行。跨年级设置必须二次确认并填写原因。",
+      operationId: "updateFamilyStudentSubjectBooks",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["subject", "textbookId"],
+        properties: {
+          subject: { type: "string", enum: ["math", "chinese", "english"] },
+          textbookId: { type: ["integer", "null"], minimum: 1 },
+          confirmCrossGrade: { type: "boolean" },
+          gradeChangeReason: { type: "string", maxLength: 200 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的分学科教材设置", {
+          type: "object",
+          required: ["student", "subjects"],
+          properties: {
+            student: ref("Student"),
+            subjects: { type: "object", additionalProperties: true },
+            gradeChange: { type: ["object", "null"], additionalProperties: true }
+          },
+          additionalProperties: false
+        }),
+        400: errorResponse("教材无效、已有数学教材需走切换流程或缺少跨年级确认"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    }
+  },
+  "/api/family/students/{id}": {
+    patch: {
+      tags: ["家庭"],
+      summary: "修改孩子档案",
+      operationId: "updateFamilyStudent",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 60 },
+          grade: { type: "integer", minimum: 1, maximum: 9 },
+          status: { type: "string", enum: ["active", "archived"] }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的孩子", ref("Student")),
+        400: errorResponse("孩子信息无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    }
+  },
+  "/api/family/students/{id}/archive": {
+    post: {
+      tags: ["家庭"],
+      summary: "归档孩子档案",
+      operationId: "archiveFamilyStudent",
+      parameters: [
+        idParameter("孩子编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("归档后的孩子", ref("Student")),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("家庭中没有这个孩子")
+      }
+    }
+  },
+  "/api/family/audit": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取家庭审计日志",
+      operationId: "listFamilyAudit",
+      parameters: [
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } }
+      ],
+      responses: {
+        200: jsonResponse("家庭审计事件", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        401: errorResponse("需要家长会话")
+      }
+    }
+  },
+  "/api/family/devices": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取家庭设备列表",
+      operationId: "listFamilyDevices",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备列表", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        401: errorResponse("需要家长会话")
+      }
+    }
+  },
+  "/api/family/devices/pairing-codes": {
+    post: {
+      tags: ["家庭"],
+      summary: "生成一次性设备配对码",
+      operationId: "createDevicePairingCode",
+      parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: {
+          studentId: { type: "integer", minimum: 1 },
+          ttlMinutes: { type: "integer", minimum: 1, maximum: 60 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("配对码与有效期", {
+          type: "object",
+          required: ["code", "expiresAt", "studentId"],
+          properties: {
+            code: { type: "string" },
+            expiresAt: { type: "string", format: "date-time" },
+            studentId: { type: "integer" }
+          }
+        }),
+        400: errorResponse("配对码参数无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("孩子不存在")
+      }
+    }
+  },
+  "/api/family/devices/{id}": {
+    patch: {
+      tags: ["家庭"],
+      summary: "改绑设备到其他孩子",
+      description: "只改变后续取数，不迁移历史学习数据。",
+      operationId: "rebindFamilyDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("改绑后的设备", { type: "object", additionalProperties: true }),
+        400: errorResponse("孩子信息无效"),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("设备或孩子不存在")
+      }
+    }
+  },
+  "/api/family/devices/{id}/revoke": {
+    post: {
+      tags: ["家庭"],
+      summary: "吊销设备令牌",
+      description: "吊销后设备请求立即失效。",
+      operationId: "revokeFamilyDevice",
+      parameters: [
+        idParameter("设备编号"),
+        { name: "x-family-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("吊销后的设备", { type: "object", additionalProperties: true }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("设备不存在")
+      }
+    }
+  },
+  "/api/devices/pair": {
+    post: {
+      tags: ["家庭"],
+      summary: "设备使用一次性配对码注册",
+      operationId: "pairDevice",
+      requestBody: requestBody({
+        type: "object",
+        required: ["code"],
+        properties: {
+          code: { type: "string" },
+          name: { type: "string", maxLength: 100 },
+          kind: { type: "string", enum: ["eink", "tablet", "phone", "other"] }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("设备令牌、设备与绑定孩子", {
+          type: "object",
+          required: ["token", "device", "student"],
+          properties: {
+            token: { type: "string" },
+            device: { type: "object", additionalProperties: true },
+            student: { type: "object", additionalProperties: true }
+          }
+        }),
+        400: errorResponse("配对码或设备类型无效"),
+        409: errorResponse("配对码已使用、已过期或设备配额已满")
+      }
+    }
+  },
+  "/api/devices/me": {
+    get: {
+      tags: ["家庭"],
+      summary: "读取当前设备与绑定孩子",
+      operationId: "getDeviceProfile",
+      parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备信息", { type: "object", additionalProperties: true }),
+        401: errorResponse("设备令牌无效或已吊销")
+      }
+    }
+  },
+  "/api/devices/heartbeat": {
+    post: {
+      tags: ["家庭"],
+      summary: "设备心跳",
+      operationId: "deviceHeartbeat",
+      parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("设备信息与最后在线时间", { type: "object", additionalProperties: true }),
+        401: errorResponse("设备令牌无效或已吊销")
+      }
+    }
+  },
+  "/api/devices/pairing-claims": {
+    post: {
+      tags: ["家庭"],
+      summary: "新终端发起扫码绑定申请",
+      description:
+        "终端无需预置家庭会话即可创建短时申请，返回仅终端保存的轮询密钥和可展示的二维码内容。二维码不包含长期设备令牌。",
+      operationId: "createDevicePairingClaim",
+      requestBody: requestBody({
+        type: "object",
+        properties: {
+          name: { type: "string", maxLength: 100 },
+          kind: { type: "string", enum: ["eink", "tablet", "phone", "other"] },
+          ttlMinutes: { type: "integer", minimum: 1, maximum: 60 }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("绑定申请、轮询密钥与二维码内容", {
+          type: "object",
+          required: ["claimId", "pollSecret", "qrPayload", "pageUrl"],
+          additionalProperties: true
+        }),
+        400: errorResponse("设备类型或有效期无效")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}": {
+    get: {
+      tags: ["家庭"],
+      summary: "预览绑定申请或读取二维码 SVG",
+      description:
+        "format=svg 时公开返回二维码 SVG；其他请求需要家长会话，只返回申请状态和设备名称，用于扫码确认页。",
+      operationId: "inspectDevicePairingClaim",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } },
+        { name: "format", in: "query", required: false, schema: { type: "string", enum: ["svg"] } },
+        familySessionHeader
+      ],
+      responses: {
+        200: jsonResponse("绑定申请或二维码 SVG", {
+          oneOf: [
+            { type: "object", additionalProperties: true },
+            { type: "string" }
+          ]
+        }),
+        404: errorResponse("绑定申请不存在"),
+        410: errorResponse("绑定申请已过期")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}/approve": {
+    post: {
+      tags: ["家庭"],
+      summary: "家长确认扫码绑定并选择孩子",
+      description: "绑定孩子必须属于当前家长家庭。确认后申请仍须由原终端使用轮询密钥单次领取。",
+      operationId: "approveDevicePairingClaim",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } },
+        familySessionHeader
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["studentId"],
+        properties: { studentId: { type: "integer", minimum: 1 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("已确认的申请与孩子", { type: "object", additionalProperties: true }),
+        401: errorResponse("需要家长会话"),
+        404: errorResponse("申请或孩子不存在"),
+        409: errorResponse("申请已被处理"),
+        410: errorResponse("申请已过期")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}/claim": {
+    post: {
+      tags: ["家庭"],
+      summary: "终端轮询并单次领取设备令牌",
+      description:
+        "轮询密钥只保存在发起申请的终端。家长确认前返回 202；确认后返回 201 和一次性设备令牌，重复领取返回 409。",
+      operationId: "claimDevicePairingClaim",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["pollSecret"],
+        properties: { pollSecret: { type: "string" } },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("设备令牌、设备与绑定孩子", { type: "object", additionalProperties: true }),
+        202: jsonResponse("等待家长确认", { type: "object", additionalProperties: true }),
+        403: errorResponse("轮询密钥无效"),
+        409: errorResponse("申请已被领取"),
+        410: errorResponse("申请已过期")
+      }
+    }
+  },
+  "/api/devices/pairing-claims/{claimId}/page": {
+    get: {
+      tags: ["家庭", "墨水屏"],
+      summary: "读取终端绑定二维码页面帧",
+      description: "仅原终端使用轮询密钥读取 800×480、48000 字节的 1bpp 二维码帧。",
+      operationId: "getDevicePairingClaimPage",
+      parameters: [
+        { name: "claimId", in: "path", required: true, schema: { type: "string" } },
+        { name: "x-pairing-claim-secret", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: binaryResponse("绑定二维码页面帧", "application/octet-stream"),
+        403: errorResponse("轮询密钥无效"),
+        410: errorResponse("申请已过期")
+      }
+    }
+  },
+  "/api/admin/login": {
+    post: {
+      tags: ["后台"],
+      summary: "平台管理员登录",
+      operationId: "loginPlatformAdmin",
+      requestBody: requestBody({
+        type: "object",
+        required: ["loginName", "password"],
+        properties: {
+          loginName: { type: "string" },
+          password: { type: "string" }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("管理员与后台会话令牌", {
+          type: "object",
+          required: ["admin", "token"],
+          properties: {
+            admin: { type: "object", additionalProperties: true },
+            token: { type: "string" }
+          }
+        }),
+        401: errorResponse("管理员登录失败")
+      }
+    }
+  },
+  "/api/admin/logout": {
+    post: {
+      tags: ["后台"],
+      summary: "平台管理员登出",
+      operationId: "logoutPlatformAdmin",
+      parameters: [{ name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }],
+      responses: {
+        200: jsonResponse("会话吊销结果", {
+          type: "object",
+          required: ["revoked"],
+          properties: { revoked: { type: "boolean" } }
+        })
+      }
+    }
+  },
+  "/api/admin/invite-codes": {
+    get: {
+      tags: ["后台"],
+      summary: "列出邀请码",
+      operationId: "listAdminInviteCodes",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } }
+      ],
+      responses: {
+        200: jsonResponse("邀请码列表", {
+          type: "array",
+          items: { type: "object", additionalProperties: true }
+        }),
+        403: errorResponse("需要平台管理员权限")
+      }
+    },
+    post: {
+      tags: ["后台"],
+      summary: "创建家庭邀请码",
+      operationId: "createAdminInviteCode",
+      parameters: [{ name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }],
+      requestBody: requestBody(
+        {
+          type: "object",
+          properties: {
+            maxUses: { type: "integer", minimum: 1, maximum: 50, default: 1 },
+            ttlDays: { type: "integer", minimum: 1, maximum: 365, default: 7 },
+            expiresAt: { type: "string", format: "date-time" }
+          },
+          additionalProperties: false
+        },
+        { required: false }
+      ),
+      responses: {
+        201: jsonResponse("创建的邀请码（原文只返回一次）", {
+          type: "object",
+          required: ["id", "code"],
+          properties: {
+            id: { type: "integer" },
+            code: { type: "string" },
+            maxUses: { type: "integer" },
+            expiresAt: { type: "string", format: "date-time" }
+          },
+          additionalProperties: true
+        }),
+        400: errorResponse("邀请码参数无效"),
+        403: errorResponse("需要平台管理员权限")
+      }
+    }
+  },
+  "/api/admin/invite-codes/{id}/revoke": {
+    post: {
+      tags: ["后台"],
+      summary: "吊销邀请码",
+      operationId: "revokeAdminInviteCode",
+      parameters: [
+        idParameter("邀请码编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("吊销结果", {
+          type: "object",
+          required: ["revoked"],
+          properties: { revoked: { type: "boolean" } }
+        }),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("邀请码不存在")
+      }
+    }
+  },
+  "/api/admin/families/{id}/quota": {
+    patch: {
+      tags: ["后台"],
+      summary: "调整家庭孩子配额",
+      operationId: "updateFamilyQuota",
+      parameters: [
+        idParameter("家庭编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["maxChildren"],
+        properties: { maxChildren: { type: "integer", minimum: 1, maximum: 20 } },
+        additionalProperties: false
+      }),
+      responses: {
+        200: jsonResponse("更新后的配额", ref("FamilyQuota")),
+        400: errorResponse("配额无效"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("家庭不存在")
+      }
+    }
+  },
+  "/api/admin/question-bank": {
+    post: {
+      tags: ["后台"],
+      summary: "创建公共题",
+      description: "平台管理员创建公共题草稿；来源和版权/授权说明齐全后才能发布。家庭只能读取已发布题目。",
+      operationId: "createPublicQuestion",
+      parameters: [
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["subject", "content"],
+        properties: {
+          subject: questionSubjectSchema,
+          grade: { type: ["integer", "null"], minimum: 1, maximum: 12 },
+          content: { type: "object", additionalProperties: true },
+          textbookAlignments: { type: "array", items: { type: "object", additionalProperties: true } },
+          contentTags: { type: "array", items: { type: "string" } },
+          source: { description: "题目来源" },
+          copyright: { description: "版权说明" },
+          license: { description: "授权说明" }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("创建的公共题与当前版本", ref("QuestionBankQuestion")),
+        400: errorResponse("题目内容或学科无效"),
+        403: errorResponse("需要平台管理员权限")
+      }
+    }
+  },
+  "/api/admin/question-bank/{id}/versions": {
+    post: {
+      tags: ["后台"],
+      summary: "新增公共题版本",
+      description: "已发布内容不可原地修改；新增版本默认草稿，发布时校验来源和版权/授权说明。",
+      operationId: "addPublicQuestionVersion",
+      parameters: [
+        idParameter("题目编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      requestBody: requestBody({
+        type: "object",
+        required: ["content"],
+        properties: {
+          content: { type: "object", additionalProperties: true },
+          status: { type: "string", enum: ["draft", "reviewing", "published"] },
+          source: { description: "题目来源" },
+          copyright: { description: "版权说明" },
+          license: { description: "授权说明" }
+        },
+        additionalProperties: false
+      }),
+      responses: {
+        201: jsonResponse("更新后的公共题与新版本", ref("QuestionBankQuestion")),
+        400: errorResponse("题目内容无效"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("公共题不存在")
+      }
+    }
+  },
+  "/api/admin/question-bank/{id}/publish": {
+    post: {
+      tags: ["后台"],
+      summary: "发布公共题",
+      description: "发布最新版本；来源或版权/授权说明缺失时拒绝发布。",
+      operationId: "publishPublicQuestion",
+      parameters: [
+        idParameter("题目编号"),
+        { name: "x-platform-session", in: "header", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: jsonResponse("已发布的公共题", ref("QuestionBankQuestion")),
+        400: errorResponse("来源或版权/授权说明缺失"),
+        403: errorResponse("需要平台管理员权限"),
+        404: errorResponse("公共题不存在")
+      }
+    }
+  },
+  "/api/question-bank": {
+    get: {
+      tags: ["题库"],
+      summary: "读取当前家庭可见题库",
+      description: "返回公共题和当前家庭题；家庭题不会出现在其他家庭结果中。传 studentId 时按该孩子年级和当前教材对齐过滤，传 textbookId 时按指定教材对齐过滤。",
+      operationId: "listQuestionBank",
+      parameters: [
+        { name: "subject", in: "query", required: false, schema: questionSubjectSchema },
+        { name: "scope", in: "query", required: false, schema: { type: "string", enum: ["public", "family"] } },
+        { name: "grade", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 12 } },
+        { name: "studentId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按当前孩子年级与教材过滤" },
+        { name: "textbookId", in: "query", required: false, schema: { type: "integer", minimum: 1 }, description: "按指定教材对齐过滤" }
+      ],
+      responses: {
+        200: jsonResponse("可见题库列表", {
+          type: "array",
+          items: ref("QuestionBankQuestionSummary")
+        }),
+        400: errorResponse("筛选参数无效")
+      }
+    }
+  },
+  "/api/question-bank/{id}": {
+    get: {
+      tags: ["题库"],
+      summary: "读取题目详情与当前版本",
+      description: "公共题所有家庭可读；家庭题仅所属家庭可读。",
+      operationId: "getQuestionBankQuestion",
+      parameters: [idParameter("题目编号")],
+      responses: {
+        200: jsonResponse("题目详情", ref("QuestionBankQuestion")),
+        404: errorResponse("题目不存在或无权访问")
       }
     }
   }

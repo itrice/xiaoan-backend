@@ -2804,6 +2804,950 @@ const QUESTION_BASIC_TYPES_CHECKSUM_SOURCE = JSON.stringify({
   schema: QUESTION_BASIC_TYPES_SCHEMA_SQL
 });
 
+const MULTI_FAMILY_TENANT_FOUNDATION_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS families (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_families_status
+  ON families(status, id);
+
+  CREATE TABLE IF NOT EXISTS family_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    login_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL CHECK (length(password_hash) >= 20),
+    role TEXT NOT NULL DEFAULT 'owner'
+      CHECK (role IN ('owner')),
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    last_login_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_family_users_family
+  ON family_users(family_id, status, id);
+
+  CREATE TABLE IF NOT EXISTS family_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES family_users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_family_sessions_family
+  ON family_sessions(family_id, expires_at, revoked_at);
+
+  ALTER TABLE students ADD COLUMN family_id INTEGER
+    REFERENCES families(id);
+
+  CREATE INDEX IF NOT EXISTS idx_students_family
+  ON students(family_id, id);
+`;
+
+const MULTI_FAMILY_TENANT_FOUNDATION_REQUIRED_COLUMNS = {
+  families: [
+    "id",
+    "name",
+    "status",
+    "timezone",
+    "created_at",
+    "updated_at"
+  ],
+  family_users: [
+    "id",
+    "family_id",
+    "login_name",
+    "password_hash",
+    "role",
+    "status",
+    "last_login_at",
+    "created_at",
+    "updated_at"
+  ],
+  family_sessions: [
+    "id",
+    "family_id",
+    "user_id",
+    "token_hash",
+    "created_at",
+    "expires_at",
+    "revoked_at",
+    "last_seen_at"
+  ],
+  students: ["family_id"]
+};
+
+const MULTI_FAMILY_TENANT_FOUNDATION_CHECKSUM_SOURCE = JSON.stringify({
+  schema: MULTI_FAMILY_TENANT_FOUNDATION_SCHEMA_SQL,
+  defaultFamilyName: "我的家庭"
+});
+
+const FAMILY_AUTH_MANAGEMENT_SCHEMA_SQL = `
+  ALTER TABLE students ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
+    CHECK (status IN ('active', 'archived'));
+
+  ALTER TABLE attachments ADD COLUMN family_id INTEGER
+    REFERENCES families(id);
+
+  ALTER TABLE mistakes ADD COLUMN question_id INTEGER;
+
+  ALTER TABLE mistakes ADD COLUMN question_version_id INTEGER;
+
+  CREATE TABLE IF NOT EXISTS family_quotas (
+    family_id INTEGER PRIMARY KEY,
+    max_children INTEGER NOT NULL DEFAULT 2 CHECK (max_children > 0),
+    max_devices INTEGER NOT NULL DEFAULT 10 CHECK (max_devices > 0),
+    updated_by_type TEXT NOT NULL DEFAULT 'system',
+    updated_by_id INTEGER,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS family_invite_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash TEXT NOT NULL UNIQUE,
+    created_by_admin INTEGER NOT NULL,
+    max_uses INTEGER NOT NULL DEFAULT 1 CHECK (max_uses > 0),
+    used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'revoked', 'exhausted')),
+    used_by_family_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(created_by_admin) REFERENCES platform_admins(id),
+    FOREIGN KEY(used_by_family_id) REFERENCES families(id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_family_invite_codes_status
+  ON family_invite_codes(status, expires_at, id);
+
+  CREATE TABLE IF NOT EXISTS platform_admins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    login_name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL CHECK (length(password_hash) >= 20),
+    role TEXT NOT NULL DEFAULT 'admin'
+      CHECK (role IN ('admin', 'reviewer', 'ops')),
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    last_login_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS platform_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT,
+    FOREIGN KEY(admin_id) REFERENCES platform_admins(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_platform_sessions_admin
+  ON platform_sessions(admin_id, expires_at, revoked_at);
+
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    actor_type TEXT NOT NULL
+      CHECK (actor_type IN ('parent', 'system')),
+    actor_id INTEGER,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER,
+    before_json TEXT NOT NULL DEFAULT '{}',
+    after_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_audit_events_family
+  ON audit_events(family_id, created_at, id);
+
+  CREATE TABLE IF NOT EXISTS platform_audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER,
+    before_json TEXT NOT NULL DEFAULT '{}',
+    after_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(admin_id) REFERENCES platform_admins(id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_platform_audit_events_created
+  ON platform_audit_events(created_at, id);
+
+  CREATE TRIGGER IF NOT EXISTS audit_events_immutable_update
+  BEFORE UPDATE ON audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '家庭审计日志不可修改');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS audit_events_immutable_delete
+  BEFORE DELETE ON audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '家庭审计日志不可删除');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS platform_audit_events_immutable_update
+  BEFORE UPDATE ON platform_audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '平台审计日志不可修改');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS platform_audit_events_immutable_delete
+  BEFORE DELETE ON platform_audit_events
+  BEGIN
+    SELECT RAISE(ABORT, '平台审计日志不可删除');
+  END;
+
+  CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL CHECK (scope IN ('public', 'family')),
+    owner_family_id INTEGER REFERENCES families(id),
+    status TEXT NOT NULL DEFAULT 'published'
+      CHECK (status IN ('draft', 'reviewing', 'published', 'retired')),
+    current_version_id INTEGER,
+    origin_question_id INTEGER REFERENCES questions(id),
+    origin_version_id INTEGER,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    grade INTEGER,
+    textbook_alignments_json TEXT NOT NULL DEFAULT '[]',
+    content_tags_json TEXT NOT NULL DEFAULT '[]',
+    created_by_type TEXT NOT NULL DEFAULT 'system',
+    created_by_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      (scope = 'public' AND owner_family_id IS NULL)
+      OR (scope = 'family' AND owner_family_id IS NOT NULL)
+    )
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_questions_scope_family
+  ON questions(scope, owner_family_id, status, id);
+
+  CREATE INDEX IF NOT EXISTS idx_questions_subject_grade
+  ON questions(subject, grade, status, id);
+
+  CREATE TABLE IF NOT EXISTS question_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+    version_no INTEGER NOT NULL CHECK (version_no > 0),
+    content_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    published_by_type TEXT NOT NULL DEFAULT 'system',
+    published_by_id INTEGER,
+    created_at TEXT NOT NULL,
+    UNIQUE(question_id, version_no)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_question_versions_question
+  ON question_versions(question_id, version_no DESC);
+
+  CREATE TABLE IF NOT EXISTS question_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+    version_id INTEGER REFERENCES question_versions(id) ON DELETE RESTRICT,
+    scope TEXT NOT NULL CHECK (scope IN ('public', 'family')),
+    owner_family_id INTEGER REFERENCES families(id),
+    storage_key TEXT NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'private'
+      CHECK (visibility IN ('private', 'public')),
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_question_assets_question
+  ON question_assets(question_id, version_id, id);
+
+  CREATE TABLE IF NOT EXISTS student_question_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+    question_version_id INTEGER NOT NULL
+      REFERENCES question_versions(id) ON DELETE RESTRICT,
+    category_tags_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'new'
+      CHECK (status IN ('new', 'practicing', 'mastered', 'relearning')),
+    mastery INTEGER,
+    added_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(student_id, question_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_student_question_items_student
+  ON student_question_items(family_id, student_id, status, id);
+
+  CREATE INDEX IF NOT EXISTS idx_attachments_family
+  ON attachments(family_id, id);
+
+  CREATE INDEX IF NOT EXISTS idx_mistakes_question
+  ON mistakes(question_id, question_version_id);
+
+  CREATE TRIGGER IF NOT EXISTS question_versions_immutable_update
+  BEFORE UPDATE ON question_versions
+  BEGIN
+    SELECT RAISE(ABORT, '题目版本不可修改');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS question_versions_immutable_delete
+  BEFORE DELETE ON question_versions
+  BEGIN
+    SELECT RAISE(ABORT, '题目版本不可删除');
+  END;
+`;
+
+const FAMILY_AUTH_MANAGEMENT_REQUIRED_COLUMNS = {
+  students: ["status"],
+  attachments: ["family_id"],
+  mistakes: ["question_id", "question_version_id"],
+  family_quotas: [
+    "family_id",
+    "max_children",
+    "max_devices",
+    "updated_by_type",
+    "updated_by_id",
+    "updated_at"
+  ],
+  family_invite_codes: [
+    "id",
+    "code_hash",
+    "created_by_admin",
+    "max_uses",
+    "used_count",
+    "expires_at",
+    "status",
+    "used_by_family_id",
+    "created_at",
+    "updated_at"
+  ],
+  platform_admins: [
+    "id",
+    "login_name",
+    "password_hash",
+    "role",
+    "status",
+    "last_login_at",
+    "created_at",
+    "updated_at"
+  ],
+  platform_sessions: [
+    "id",
+    "admin_id",
+    "token_hash",
+    "created_at",
+    "expires_at",
+    "revoked_at",
+    "last_seen_at"
+  ],
+  audit_events: [
+    "id",
+    "family_id",
+    "actor_type",
+    "actor_id",
+    "action",
+    "target_type",
+    "target_id",
+    "before_json",
+    "after_json",
+    "created_at"
+  ],
+  platform_audit_events: [
+    "id",
+    "admin_id",
+    "action",
+    "target_type",
+    "target_id",
+    "before_json",
+    "after_json",
+    "created_at"
+  ],
+  questions: [
+    "id",
+    "scope",
+    "owner_family_id",
+    "status",
+    "current_version_id",
+    "origin_question_id",
+    "origin_version_id",
+    "subject",
+    "grade",
+    "textbook_alignments_json",
+    "content_tags_json",
+    "created_by_type",
+    "created_by_id",
+    "created_at",
+    "updated_at"
+  ],
+  question_versions: [
+    "id",
+    "question_id",
+    "version_no",
+    "content_json",
+    "content_hash",
+    "published_at",
+    "published_by_type",
+    "published_by_id",
+    "created_at"
+  ],
+  question_assets: [
+    "id",
+    "question_id",
+    "version_id",
+    "scope",
+    "owner_family_id",
+    "storage_key",
+    "visibility",
+    "created_at"
+  ],
+  student_question_items: [
+    "id",
+    "family_id",
+    "student_id",
+    "question_id",
+    "question_version_id",
+    "category_tags_json",
+    "status",
+    "mastery",
+    "added_at",
+    "updated_at"
+  ]
+};
+
+const FAMILY_AUTH_MANAGEMENT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: FAMILY_AUTH_MANAGEMENT_SCHEMA_SQL,
+  defaultChildQuota: 2,
+  questionLayering: "public-family-versioned"
+});
+
+const M11_ACCEPTANCE_FIXES_SCHEMA_SQL = `
+  ALTER TABLE question_versions ADD COLUMN source_json TEXT NOT NULL DEFAULT '{}';
+
+  DROP INDEX IF EXISTS idx_question_scan_tasks_idempotency;
+  CREATE UNIQUE INDEX idx_question_scan_tasks_idempotency
+  ON question_scan_tasks(student_id, idempotency_key)
+  WHERE idempotency_key <> '';
+`;
+
+const M11_ACCEPTANCE_FIXES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_ACCEPTANCE_FIXES_SCHEMA_SQL,
+  scanIdempotencyScope: "student",
+  questionSourceField: "source_json"
+});
+
+const M11_IMPORT_IDEMPOTENCY_SCOPE_SCHEMA_SQL = `
+  CREATE TABLE question_scan_import_batches_v30 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_task_id INTEGER NOT NULL,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_json TEXT NOT NULL DEFAULT '{}',
+    response_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'in_progress'
+      CHECK (status IN ('in_progress', 'completed', 'failed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    FOREIGN KEY(scan_task_id)
+      REFERENCES question_scan_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id)
+      REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id)
+      REFERENCES students(id) ON DELETE CASCADE,
+    UNIQUE(student_id, idempotency_key)
+  );
+
+  INSERT INTO question_scan_import_batches_v30 (
+    id, scan_task_id, family_id, student_id, idempotency_key,
+    request_json, response_json, status, created_at, updated_at,
+    completed_at
+  )
+  SELECT
+    b.id, b.scan_task_id, s.family_id, t.student_id, b.idempotency_key,
+    b.request_json, b.response_json, b.status, b.created_at, b.updated_at,
+    b.completed_at
+  FROM question_scan_import_batches b
+  JOIN question_scan_tasks t ON t.id = b.scan_task_id
+  JOIN students s ON s.id = t.student_id;
+
+  DROP TABLE question_scan_import_batches;
+  ALTER TABLE question_scan_import_batches_v30
+  RENAME TO question_scan_import_batches;
+
+  CREATE INDEX idx_question_scan_import_batches_student
+  ON question_scan_import_batches(student_id, idempotency_key);
+`;
+
+const M11_IMPORT_IDEMPOTENCY_SCOPE_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_IMPORT_IDEMPOTENCY_SCOPE_SCHEMA_SQL,
+  importIdempotencyScope: "student"
+});
+
+const M11_DEVICE_BINDING_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    public_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'eink'
+      CHECK (kind IN ('eink', 'tablet', 'phone', 'other')),
+    bound_student_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'revoked')),
+    token_hash TEXT NOT NULL UNIQUE,
+    paired_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    revoked_at TEXT,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(bound_student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_devices_family
+  ON devices(family_id, status, id);
+
+  CREATE INDEX IF NOT EXISTS idx_devices_student
+  ON devices(bound_student_id, status, id);
+
+  CREATE TABLE IF NOT EXISTS device_pairing_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    code_hash TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'used', 'revoked')),
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_device_id INTEGER,
+    created_by_user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(used_device_id) REFERENCES devices(id) ON DELETE SET NULL,
+    FOREIGN KEY(created_by_user_id) REFERENCES family_users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_device_pairing_codes_family
+  ON device_pairing_codes(family_id, expires_at, status, id);
+`;
+
+const M11_DEVICE_BINDING_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_DEVICE_BINDING_SCHEMA_SQL,
+  deviceToken: "sha256",
+  pairingCode: "one_time"
+});
+
+const M11_CHILD_CONTEXT_SCHEMA_SQL = `
+  ALTER TABLE family_sessions ADD COLUMN current_student_id INTEGER
+    REFERENCES students(id);
+
+  CREATE INDEX IF NOT EXISTS idx_family_sessions_current_student
+  ON family_sessions(current_student_id);
+`;
+
+const M11_CHILD_CONTEXT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M11_CHILD_CONTEXT_SCHEMA_SQL,
+  currentStudent: "per_session"
+});
+
+const M1_LEARNING_CORE_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_sessions (
+    id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('math', 'dictation')),
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'paused', 'completed', 'expired', 'abandoned')),
+    time_budget_seconds INTEGER NOT NULL DEFAULT 900
+      CHECK (time_budget_seconds BETWEEN 300 AND 1800),
+    current_task_id TEXT,
+    policy_version TEXT NOT NULL,
+    request_id TEXT,
+    created_by_source TEXT NOT NULL,
+    created_by_user_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK (
+      (kind = 'math' AND subject = 'math') OR
+      (kind = 'dictation' AND subject IN ('chinese', 'english'))
+    ),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_sessions_student
+  ON learning_sessions(family_id, student_id, subject, status, created_at);
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_sessions_request
+  ON learning_sessions(family_id, student_id, request_id)
+  WHERE request_id IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS learning_tasks (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    task_kind TEXT NOT NULL CHECK (
+      task_kind IN (
+        'math_repair', 'math_independent', 'math_transfer', 'math_retention',
+        'dictation_new', 'dictation_review', 'dictation_repair',
+        'dictation_retest'
+      )
+    ),
+    content_type TEXT NOT NULL CHECK (content_type IN ('mistake', 'vocabulary')),
+    content_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'presented', 'completed', 'skipped')),
+    hint_level INTEGER NOT NULL DEFAULT 0 CHECK (hint_level BETWEEN 0 AND 5),
+    answer_revealed INTEGER NOT NULL DEFAULT 0 CHECK (answer_revealed IN (0, 1)),
+    attempts_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    presented_at TEXT,
+    completed_at TEXT,
+    UNIQUE(session_id, position),
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_tasks_session
+  ON learning_tasks(session_id, status, position);
+
+  CREATE TABLE IF NOT EXISTS learning_evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    track_key TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('mistake', 'vocabulary')),
+    content_id INTEGER NOT NULL,
+    evidence_kind TEXT NOT NULL,
+    submitted_answer TEXT NOT NULL DEFAULT '',
+    answer_mode TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('web', 'agent', 'device')),
+    correct INTEGER NOT NULL CHECK (correct IN (0, 1)),
+    independent INTEGER NOT NULL CHECK (independent IN (0, 1)),
+    confidence TEXT NOT NULL CHECK (confidence IN ('verified', 'self_reported', 'none')),
+    hint_level INTEGER NOT NULL DEFAULT 0,
+    answer_revealed INTEGER NOT NULL DEFAULT 0 CHECK (answer_revealed IN (0, 1)),
+    is_transfer INTEGER NOT NULL DEFAULT 0 CHECK (is_transfer IN (0, 1)),
+    is_retention INTEGER NOT NULL DEFAULT 0 CHECK (is_retention IN (0, 1)),
+    error_category TEXT NOT NULL DEFAULT '',
+    previous_stage TEXT NOT NULL,
+    next_stage TEXT NOT NULL,
+    interval_days INTEGER NOT NULL,
+    policy_version TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_evidence_student
+  ON learning_evidence(family_id, student_id, subject, track_key, received_at);
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_evidence_event
+  ON learning_evidence(family_id, student_id, event_id);
+
+  CREATE TABLE IF NOT EXISTS learning_event_receipts (
+    event_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    event_kind TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(family_id, student_id, event_id),
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_event_receipts_owner
+  ON learning_event_receipts(family_id, student_id, session_id);
+
+  CREATE TABLE IF NOT EXISTS learning_mastery (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    track_key TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('mistake', 'vocabulary')),
+    content_id INTEGER NOT NULL,
+    stage TEXT NOT NULL CHECK (
+      stage IN ('NOT_STARTED', 'GUIDED', 'INDEPENDENT', 'TRANSFER', 'RETAINED')
+    ),
+    consecutive_trusted_correct INTEGER NOT NULL DEFAULT 0,
+    review_count INTEGER NOT NULL DEFAULT 0,
+    last_evidence_id INTEGER,
+    last_correct_at TEXT,
+    next_review_at TEXT,
+    policy_version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(family_id, student_id, subject, track_key),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(last_evidence_id) REFERENCES learning_evidence(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS learning_review_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    track_key TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('mistake', 'vocabulary')),
+    content_id INTEGER NOT NULL,
+    due_at TEXT NOT NULL,
+    interval_days INTEGER NOT NULL CHECK (interval_days > 0),
+    review_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'scheduled', 'completed', 'cancelled')),
+    policy_version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(family_id, student_id, subject, track_key),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_review_due
+  ON learning_review_items(family_id, student_id, subject, status, due_at);
+
+  CREATE TABLE IF NOT EXISTS learning_audio_grants (
+    audio_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('chinese', 'english')),
+    term TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_audio_grants_owner
+  ON learning_audio_grants(family_id, student_id, session_id, task_id);
+`;
+
+const M1_LEARNING_CORE_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_LEARNING_CORE_SCHEMA_SQL,
+  policy: "m1-v2.0",
+  eventId: "student_scoped_unique",
+  requestId: "student_scoped_idempotent",
+  audioGrant: "opaque_owner_scoped"
+});
+
+const M1_LEARNING_PAGES_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_page_grants (
+    page_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    device_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    page_type TEXT NOT NULL CHECK (
+      page_type IN (
+        'math_question', 'math_hint', 'math_retry', 'dictation_prompt'
+      )
+    ),
+    state_key TEXT NOT NULL,
+    hint_level INTEGER NOT NULL CHECK (hint_level BETWEEN 0 AND 5),
+    answer_revealed INTEGER NOT NULL CHECK (answer_revealed IN (0, 1)),
+    render_layout_version TEXT NOT NULL,
+    render_payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    UNIQUE(session_id, task_id, page_type, state_key),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_page_grants_owner
+  ON learning_page_grants(family_id, student_id, device_id, session_id);
+
+  CREATE INDEX IF NOT EXISTS idx_learning_page_grants_response
+  ON learning_page_grants(family_id, student_id, device_id, expires_at)
+`;
+
+const M1_LEARNING_PAGES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_LEARNING_PAGES_SCHEMA_SQL,
+  grant: "tenant_student_device_session_task_scoped",
+  pageId: "opaque_random",
+  payload: "safe_server_snapshot"
+});
+
+const M1_RESULT_PAGES_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_result_page_grants (
+    page_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    device_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    page_type TEXT NOT NULL CHECK (page_type IN ('dictation_complete')),
+    render_layout_version TEXT NOT NULL,
+    render_payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    UNIQUE(session_id, page_type),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_result_page_grants_owner
+  ON learning_result_page_grants(family_id, student_id, device_id, session_id);
+
+  CREATE INDEX IF NOT EXISTS idx_learning_result_page_grants_response
+  ON learning_result_page_grants(family_id, student_id, device_id, expires_at)
+`;
+
+const M1_RESULT_PAGES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_RESULT_PAGES_SCHEMA_SQL,
+  grant: "tenant_student_device_session_scoped",
+  pageId: "opaque_random",
+  payload: "dictation_answer_snapshot"
+});
+
+const M2_COMPANION_MEMORY_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS companion_memories (
+    id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    category TEXT NOT NULL CHECK (
+      category IN ('interest', 'preference', 'goal', 'important_experience')
+    ),
+    content TEXT NOT NULL CHECK (length(content) BETWEEN 2 AND 200),
+    status TEXT NOT NULL DEFAULT 'proposed' CHECK (
+      status IN ('proposed', 'confirmed', 'archived')
+    ),
+    source TEXT NOT NULL CHECK (
+      source IN ('student', 'guardian', 'agent')
+    ),
+    created_by_type TEXT NOT NULL CHECK (
+      created_by_type IN ('student', 'guardian', 'agent')
+    ),
+    confirmed_by_type TEXT CHECK (
+      confirmed_by_type IN ('student', 'guardian')
+    ),
+    confirmed_at TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_companion_memories_owner
+  ON companion_memories(family_id, student_id, status, updated_at);
+`;
+
+const ZH_DICTATION_GROUPS_SCHEMA_SQL = `
+  ALTER TABLE zh_occurrences
+    ADD COLUMN dictation_word TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE zh_occurrences
+    ADD COLUMN dictation_pinyin TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE learning_audio_grants
+    ADD COLUMN display_term TEXT NOT NULL DEFAULT '';
+
+  ALTER TABLE learning_audio_grants
+    ADD COLUMN phonetic TEXT NOT NULL DEFAULT '';
+`;
+
+const ZH_DICTATION_GROUPS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: ZH_DICTATION_GROUPS_SCHEMA_SQL,
+  fixedGroupPerOccurrence: true,
+  coverageScope: "textbook_unit",
+  audioGrantSnapshot: "term_display_phonetic"
+});
+
+const M1_MATH_FLOW_AND_DEVICE_CLAIMS_SCHEMA_SQL = `
+  ALTER TABLE learning_sessions
+    ADD COLUMN focus_json TEXT NOT NULL DEFAULT '{}';
+
+  ALTER TABLE learning_tasks
+    ADD COLUMN learning_phase TEXT NOT NULL DEFAULT 'practice';
+
+  ALTER TABLE learning_tasks
+    ADD COLUMN knowledge_point TEXT NOT NULL DEFAULT '';
+
+  CREATE TABLE IF NOT EXISTS device_pairing_claims (
+    id TEXT PRIMARY KEY,
+    poll_secret_hash TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'eink'
+      CHECK (kind IN ('eink', 'tablet', 'phone', 'other')),
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'approved', 'claimed', 'expired', 'cancelled')),
+    family_id INTEGER,
+    student_id INTEGER,
+    approved_by_user_id INTEGER,
+    approved_at TEXT,
+    claimed_at TEXT,
+    claimed_device_id INTEGER,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(claimed_device_id) REFERENCES devices(id) ON DELETE SET NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_device_pairing_claims_status
+  ON device_pairing_claims(status, expires_at, created_at);
+`;
+
+const M1_MATH_FLOW_AND_DEVICE_CLAIMS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_MATH_FLOW_AND_DEVICE_CLAIMS_SCHEMA_SQL,
+  mathPhases: "diagnostic,repair,independent,transfer,retention",
+  deviceClaim: "device_initiated_parent_approved_one_time"
+});
 export const SCHEMA_MIGRATIONS = [
   {
     version: 1,
@@ -3139,8 +4083,416 @@ export const SCHEMA_MIGRATIONS = [
         assertRequiredColumns(db, table, columns);
       }
     }
+  },
+  {
+    version: 27,
+    name: "multi_family_tenant_foundation",
+    checksumSource: MULTI_FAMILY_TENANT_FOUNDATION_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(MULTI_FAMILY_TENANT_FOUNDATION_SCHEMA_SQL);
+
+      const timestamp = new Date().toISOString();
+      let defaultFamily = db
+        .prepare("SELECT id FROM families ORDER BY id LIMIT 1")
+        .get();
+      if (!defaultFamily) {
+        const inserted = db
+          .prepare(
+            `INSERT INTO families (name, status, timezone, created_at, updated_at)
+             VALUES (?, 'active', 'Asia/Shanghai', ?, ?)`
+          )
+          .run("我的家庭", timestamp, timestamp);
+        defaultFamily = { id: Number(inserted.lastInsertRowid) };
+      }
+
+      db.prepare(
+        "UPDATE students SET family_id = ? WHERE family_id IS NULL"
+      ).run(defaultFamily.id);
+
+      const studentCount = db
+        .prepare("SELECT COUNT(*) AS count FROM students")
+        .get().count;
+      if (!studentCount) {
+        db.prepare(
+          `INSERT INTO students (family_id, name, grade, created_at)
+           VALUES (?, ?, ?, ?)`
+        ).run(defaultFamily.id, BASELINE_STUDENT.name, BASELINE_STUDENT.grade, timestamp);
+      }
+
+      for (const [table, columns] of Object.entries(
+        MULTI_FAMILY_TENANT_FOUNDATION_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 28,
+    name: "family_auth_management",
+    checksumSource: FAMILY_AUTH_MANAGEMENT_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(FAMILY_AUTH_MANAGEMENT_SCHEMA_SQL);
+
+      const timestamp = new Date().toISOString();
+      const defaultFamily = db
+        .prepare("SELECT id FROM families ORDER BY id LIMIT 1")
+        .get();
+
+      const mistakeRows = db
+        .prepare(
+          `SELECT m.*, s.family_id AS student_family_id,
+                  s.grade AS student_grade
+           FROM mistakes m
+           JOIN students s ON s.id = m.student_id
+           WHERE m.question_id IS NULL`
+        )
+        .all();
+      const categoryStatement = db.prepare(
+        "SELECT category FROM question_categories WHERE question_id = ? ORDER BY id"
+      );
+      const insertQuestion = db.prepare(
+        `INSERT INTO questions (
+          scope, owner_family_id, status, current_version_id,
+          origin_question_id, origin_version_id, subject, grade,
+          textbook_alignments_json, content_tags_json,
+          created_by_type, created_by_id, created_at, updated_at
+        ) VALUES ('family', ?, 'published', NULL, NULL, NULL, ?, ?, ?, ?, 'migration', NULL, ?, ?)`
+      );
+      const insertVersion = db.prepare(
+        `INSERT INTO question_versions (
+          question_id, version_no, content_json, content_hash, published_at,
+          published_by_type, published_by_id, created_at
+        ) VALUES (?, 1, ?, ?, ?, 'migration', NULL, ?)`
+      );
+      const insertStudentItem = db.prepare(
+        `INSERT INTO student_question_items (
+          family_id, student_id, question_id, question_version_id,
+          category_tags_json, status, mastery, added_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+      );
+
+      for (const row of mistakeRows) {
+        const familyId = row.student_family_id || defaultFamily?.id;
+        if (!familyId) continue;
+        const content = {
+          question: row.question,
+          studentAnswer: row.student_answer,
+          correctAnswer: row.correct_answer,
+          analysis: row.analysis,
+          knowledgePoint: row.knowledge_point,
+          errorType: row.error_type,
+          hint: row.hint,
+          methodSteps: parseJsonArray(row.method_steps),
+          commonErrors: parseJsonArray(row.common_errors),
+          diagnosis: row.diagnosis,
+          questionType: row.question_type,
+          calculationLayout: row.calculation_layout,
+          subject: row.subject,
+          textbookId: row.textbook_id,
+          curriculumPointId: row.curriculum_point_id,
+          legacyMistakeId: Number(row.id)
+        };
+        const contentJson = JSON.stringify(content);
+        const contentHash = createHash("sha256")
+          .update(contentJson)
+          .digest("hex");
+        const question = insertQuestion.run(
+          Number(familyId),
+          row.subject,
+          row.student_grade,
+          JSON.stringify(
+            row.textbook_id ? [{ textbookId: Number(row.textbook_id) }] : []
+          ),
+          JSON.stringify(
+            categoryStatement
+              .all(row.id)
+              .map((item) => item.category)
+          ),
+          row.created_at || timestamp,
+          row.updated_at || timestamp
+        );
+        const questionId = Number(question.lastInsertRowid);
+        const version = insertVersion.run(
+          questionId,
+          contentJson,
+          contentHash,
+          row.created_at || timestamp,
+          row.created_at || timestamp
+        );
+        const versionId = Number(version.lastInsertRowid);
+        db.prepare(
+          "UPDATE questions SET current_version_id = ? WHERE id = ?"
+        ).run(versionId, questionId);
+        db.prepare(
+          "UPDATE mistakes SET question_id = ?, question_version_id = ? WHERE id = ?"
+        ).run(questionId, versionId, row.id);
+        insertStudentItem.run(
+          Number(familyId),
+          Number(row.student_id),
+          questionId,
+          versionId,
+          JSON.stringify(
+            categoryStatement
+              .all(row.id)
+              .map((item) => item.category)
+          ),
+          row.status || "new",
+          row.created_at || timestamp,
+          row.updated_at || timestamp
+        );
+      }
+
+      db.prepare(
+        `UPDATE attachments
+         SET family_id = COALESCE(
+           (
+             SELECT s.family_id
+             FROM mistakes m
+             JOIN students s ON s.id = m.student_id
+             WHERE m.id = attachments.mistake_id
+           ),
+           ?
+         )
+         WHERE family_id IS NULL`
+      ).run(defaultFamily?.id ?? null);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO family_quotas (
+          family_id, max_children, max_devices, updated_by_type,
+          updated_by_id, updated_at
+        )
+        SELECT
+          f.id,
+          MAX(2, (
+            SELECT COUNT(*) FROM students s
+            WHERE s.family_id = f.id AND s.status = 'active'
+          )),
+          10,
+          'system',
+          NULL,
+          ?
+        FROM families f`
+      ).run(timestamp);
+
+      for (const [table, columns] of Object.entries(
+        FAMILY_AUTH_MANAGEMENT_REQUIRED_COLUMNS
+      )) {
+        assertRequiredColumns(db, table, columns);
+      }
+    }
+  },
+  {
+    version: 29,
+    name: "m11_acceptance_fixes",
+    checksumSource: M11_ACCEPTANCE_FIXES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M11_ACCEPTANCE_FIXES_SCHEMA_SQL);
+      assertRequiredColumns(db, "question_versions", ["source_json"]);
+    }
+  },
+  {
+    version: 30,
+    name: "m11_import_idempotency_scope",
+    checksumSource: M11_IMPORT_IDEMPOTENCY_SCOPE_CHECKSUM_SOURCE,
+    disableForeignKeys: true,
+    up(db) {
+      db.exec(M11_IMPORT_IDEMPOTENCY_SCOPE_SCHEMA_SQL);
+      assertRequiredColumns(db, "question_scan_import_batches", [
+        "family_id",
+        "student_id"
+      ]);
+    }
+  },
+  {
+    version: 31,
+    name: "m11_device_binding",
+    checksumSource: M11_DEVICE_BINDING_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M11_DEVICE_BINDING_SCHEMA_SQL);
+      assertRequiredColumns(db, "devices", [
+        "family_id",
+        "public_id",
+        "bound_student_id",
+        "status",
+        "token_hash",
+        "revoked_at"
+      ]);
+      assertRequiredColumns(db, "device_pairing_codes", [
+        "family_id",
+        "student_id",
+        "code_hash",
+        "expires_at",
+        "used_at"
+      ]);
+    }
+  },
+  {
+    version: 32,
+    name: "m11_child_context",
+    checksumSource: M11_CHILD_CONTEXT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M11_CHILD_CONTEXT_SCHEMA_SQL);
+      assertRequiredColumns(db, "family_sessions", ["current_student_id"]);
+    }
+  },
+  {
+    version: 33,
+    name: "m1_learning_core",
+    checksumSource: M1_LEARNING_CORE_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_LEARNING_CORE_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_sessions", [
+        "id",
+        "family_id",
+        "student_id",
+        "kind",
+        "subject",
+        "current_task_id",
+        "request_id"
+      ]);
+      assertRequiredColumns(db, "learning_tasks", [
+        "id",
+        "session_id",
+        "task_kind",
+        "content_type",
+        "content_id"
+      ]);
+      assertRequiredColumns(db, "learning_evidence", [
+        "event_id",
+        "confidence",
+        "independent",
+        "previous_stage",
+        "next_stage"
+      ]);
+      assertRequiredColumns(db, "learning_mastery", [
+        "family_id",
+        "student_id",
+        "track_key",
+        "stage"
+      ]);
+      assertRequiredColumns(db, "learning_review_items", [
+        "due_at",
+        "interval_days",
+        "status"
+      ]);
+      assertRequiredColumns(db, "learning_audio_grants", [
+        "audio_id",
+        "family_id",
+        "student_id",
+        "term"
+      ]);
+    }
+  },
+  {
+    version: 34,
+    name: "m1_learning_pages",
+    checksumSource: M1_LEARNING_PAGES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_LEARNING_PAGES_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_page_grants", [
+        "page_id",
+        "family_id",
+        "student_id",
+        "device_id",
+        "session_id",
+        "task_id",
+        "page_type",
+        "state_key",
+        "render_layout_version",
+        "render_payload_json",
+        "expires_at"
+      ]);
+    }
+  },
+  {
+    version: 35,
+    name: "m2_companion_memories",
+    checksumSource: M2_COMPANION_MEMORY_SCHEMA_SQL,
+    up(db) {
+      db.exec(M2_COMPANION_MEMORY_SCHEMA_SQL);
+      assertRequiredColumns(db, "companion_memories", [
+        "id",
+        "family_id",
+        "student_id",
+        "category",
+        "content",
+        "status",
+        "source",
+        "confirmed_by_type",
+        "created_at",
+        "updated_at"
+      ]);
+    }
+  },
+  {
+    version: 36,
+    name: "zh_dictation_groups",
+    checksumSource: ZH_DICTATION_GROUPS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(ZH_DICTATION_GROUPS_SCHEMA_SQL);
+      assertRequiredColumns(db, "zh_occurrences", [
+        "dictation_word",
+        "dictation_pinyin"
+      ]);
+      assertRequiredColumns(db, "learning_audio_grants", [
+        "display_term",
+        "phonetic"
+      ]);
+    }
+  },
+  {
+    version: 37,
+    name: "m1_math_flow_and_device_claims",
+    checksumSource: M1_MATH_FLOW_AND_DEVICE_CLAIMS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_MATH_FLOW_AND_DEVICE_CLAIMS_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_sessions", ["focus_json"]);
+      assertRequiredColumns(db, "learning_tasks", [
+        "learning_phase",
+        "knowledge_point"
+      ]);
+      assertRequiredColumns(db, "device_pairing_claims", [
+        "id",
+        "poll_secret_hash",
+        "status",
+        "family_id",
+        "student_id",
+        "expires_at"
+      ]);
+    }
+  },
+  {
+    version: 38,
+    name: "m1_result_pages",
+    checksumSource: M1_RESULT_PAGES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_RESULT_PAGES_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_result_page_grants", [
+        "page_id",
+        "family_id",
+        "student_id",
+        "device_id",
+        "session_id",
+        "page_type",
+        "render_layout_version",
+        "render_payload_json",
+        "expires_at"
+      ]);
+    }
   }
 ];
+
+function parseJsonArray(text) {
+  if (!text) return [];
+  try {
+    const value = JSON.parse(text);
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
 
 function migrationChecksum(migration) {
   return createHash("sha256")

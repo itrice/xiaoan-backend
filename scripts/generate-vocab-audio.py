@@ -52,6 +52,13 @@ def collect_entries(bucket: str, path: Path) -> set[str]:
                 key = normalize_key(bucket, raw)
                 if key:
                     keys.add(key)
+                if bucket == "zh":
+                    group_word = entry.get("dictationWord") or entry.get(
+                        "dictation_word"
+                    )
+                    group_key = normalize_key(bucket, group_word or "")
+                    if group_key:
+                        keys.add(group_key)
     return keys
 
 

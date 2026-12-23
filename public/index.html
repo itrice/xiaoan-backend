@@ -106,7 +106,7 @@
         </div>
 
         <div class="profile">
-          <span class="avatar">六</span>
+          <span class="avatar" id="student-avatar">六</span>
           <span>
             <strong id="student-name">六年级同学</strong>
             <small id="student-textbook-label">小学数学 · 人教版</small>
@@ -138,6 +138,32 @@
             <strong id="page-label">今日学习</strong>
           </div>
           <div class="topbar-actions">
+            <div class="student-switcher" id="student-switcher">
+              <button
+                class="student-switcher-button"
+                id="student-switcher-button"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-controls="student-switcher-menu"
+              >
+                <span class="student-switcher-avatar" id="student-switcher-avatar" aria-hidden="true">六</span>
+                <span class="student-switcher-copy">
+                  <strong id="student-switcher-name">当前孩子</strong>
+                  <small id="student-switcher-meta">正在读取家庭信息…</small>
+                </span>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m7 10 5 5 5-5" />
+                </svg>
+              </button>
+              <div
+                class="student-switcher-menu"
+                id="student-switcher-menu"
+                role="listbox"
+                aria-label="切换当前孩子"
+                hidden
+              ></div>
+            </div>
             <span class="today-chip" id="today-label"></span>
             <button class="primary-button compact" id="top-add-button">
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1188,6 +1214,32 @@
           </div>
 
           <div id="settings-index" class="settings-index">
+            <section class="settings-entry" aria-labelledby="settings-entry-subjects-title">
+              <div class="settings-entry-head">
+                <span class="settings-entry-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M16 20v-1.5a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4V20" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M22 20v-1.5a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </span>
+                <h2 id="settings-entry-subjects-title">孩子与学科</h2>
+                <a
+                  class="secondary-button settings-entry-action"
+                  href="#settings/subjects"
+                  aria-label="为孩子设置学科教材"
+                >设置教材</a>
+              </div>
+              <div class="settings-entry-body">
+                <p class="settings-entry-desc">
+                  为每个孩子分别设置数学、语文、英语教材或词书。
+                </p>
+                <p class="settings-entry-current">
+                  当前：<span id="settings-index-subjects" class="settings-entry-textbook-name">加载中…</span>
+                </p>
+              </div>
+            </section>
+
             <section class="settings-entry" aria-labelledby="settings-entry-textbooks-title">
               <div class="settings-entry-head">
                 <span class="settings-entry-icon" aria-hidden="true">
@@ -1355,6 +1407,26 @@
             </div>
 
             <div class="settings-sections">
+              <section class="panel settings-section" id="settings-subjects" hidden>
+                <div class="settings-section-meta">
+                  <span class="tag" id="settings-subjects-current">加载中…</span>
+                </div>
+                <div class="subject-book-heading">
+                  <div>
+                    <span class="section-kicker">按孩子设置</span>
+                    <h3>学科教材与词书</h3>
+                  </div>
+                </div>
+                <label class="field subject-student-field">
+                  <span>选择孩子</span>
+                  <select id="settings-subjects-student"></select>
+                </label>
+                <p class="curriculum-note" id="settings-subjects-note">
+                  数学已有教材时必须走切换预演；语文和英语可直接更换教材或词书。
+                </p>
+                <div id="settings-subjects-body" class="subject-book-grid" aria-live="polite"></div>
+              </section>
+
               <section class="panel settings-section" id="settings-textbooks" hidden>
                 <div
                   class="garden-mode-switch settings-subject-tabs"
@@ -1410,6 +1482,15 @@
               <section class="panel curriculum-history settings-section" id="curriculum-history" hidden>
                 <div class="settings-section-meta">
                   <span class="tag">只读 · 不可编辑</span>
+                </div>
+                <div class="audit-block-heading">
+                  <h3>家庭操作</h3>
+                  <p>孩子切换、教材设置和设备操作，含操作人、时间、原因与结果。</p>
+                </div>
+                <div id="family-audit-list" class="curriculum-history-list family-audit-list" aria-live="polite"></div>
+                <div class="audit-block-heading">
+                  <h3>教材切换明细</h3>
+                  <p>逐题追溯切换前后的知识点映射。</p>
                 </div>
                 <form class="curriculum-history-filter" id="curriculum-history-filter">
                   <label class="sr-only" for="curriculum-history-mistake">按错题 ID 追溯</label>
@@ -1572,6 +1653,7 @@
         </button>
       </div>
       <div class="dialog-body">
+        <div id="curriculum-error" class="curriculum-error" role="alert" hidden></div>
         <div id="curriculum-step-preview" class="curriculum-step">
           <label class="field">
             <span>目标教材</span>
@@ -1589,8 +1671,43 @@
           <button class="primary-button" type="button" id="curriculum-preview-button">开始预演</button>
           <button class="primary-button" type="button" id="curriculum-confirm-button" hidden>继续确认</button>
           <button class="primary-button" type="button" id="curriculum-execute-button" hidden>确认执行切换</button>
+          <button class="secondary-button" type="button" id="curriculum-rollback-button" hidden>切回原教材</button>
           <button class="secondary-button" type="button" id="curriculum-stay-button" hidden>留在系统配置</button>
           <button class="primary-button" type="button" id="curriculum-done-button" hidden>查看知识点地图</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog
+      id="cross-grade-dialog"
+      class="curriculum-dialog cross-grade-dialog"
+      aria-labelledby="cross-grade-dialog-title"
+    >
+      <div class="dialog-header">
+        <div>
+          <span class="eyebrow">跨年级确认</span>
+          <h2 id="cross-grade-dialog-title" tabindex="-1">确认跨年级使用教材</h2>
+        </div>
+        <button class="icon-button" type="button" id="cross-grade-close-button" aria-label="关闭跨年级确认">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p class="curriculum-confirm-copy" id="cross-grade-message"></p>
+        <label class="field full-field">
+          <span>跨年级原因（必填，2～200 字）</span>
+          <textarea id="cross-grade-reason" rows="3" maxlength="200" placeholder="例如：孩子提前学习下一年级内容"></textarea>
+        </label>
+        <p class="curriculum-note">原因会写入家庭审计，供后续追溯。</p>
+        <p id="cross-grade-error" class="curriculum-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <p>确认后才会继续执行，取消不会修改任何数据。</p>
+        <div class="curriculum-dialog-actions">
+          <button class="secondary-button" type="button" id="cross-grade-cancel-button">取消</button>
+          <button class="primary-button" type="button" id="cross-grade-confirm-button" disabled>确认并继续</button>
         </div>
       </div>
     </dialog>

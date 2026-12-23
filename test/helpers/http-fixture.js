@@ -11,6 +11,51 @@ export const projectRoot = path.resolve(
   ".."
 );
 
+const nativeFetch = globalThis.fetch.bind(globalThis);
+const tenantSessionByOrigin = new Map();
+
+export function rawFetch(input, init) {
+  return nativeFetch(input, init);
+}
+
+function requestUrl(input) {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input?.url || String(input);
+}
+
+function hasHeader(headers, name) {
+  if (!headers) return false;
+  if (headers instanceof Headers) return headers.has(name);
+  if (Array.isArray(headers)) {
+    return headers.some(
+      ([key]) => String(key).toLowerCase() === name.toLowerCase()
+    );
+  }
+  return Object.keys(headers).some(
+    (key) => key.toLowerCase() === name.toLowerCase()
+  );
+}
+
+if (!globalThis.__tenantFetchInstalled) {
+  globalThis.__tenantFetchInstalled = true;
+  globalThis.fetch = async (input, init = {}) => {
+    const token = tenantSessionByOrigin.get(new URL(requestUrl(input)).origin);
+    if (
+      token &&
+      !init.skipFamilySession &&
+      !hasHeader(init.headers, "x-family-session") &&
+      !hasHeader(init.headers, "x-platform-session") &&
+      !new URL(requestUrl(input)).pathname.startsWith("/api/admin/")
+    ) {
+      const headers = new Headers(init.headers || {});
+      headers.set("x-family-session", token);
+      return nativeFetch(input, { ...init, headers });
+    }
+    return nativeFetch(input, init);
+  };
+}
+
 export async function freePort() {
   const server = net.createServer();
   await new Promise((resolve, reject) => {
@@ -107,6 +152,38 @@ export async function startServer({
     throw error;
   }
 
+  const origin = new URL(`http://127.0.0.1:${port}`).origin;
+  child.once("exit", () => tenantSessionByOrigin.delete(origin));
+  try {
+    const setup = await nativeFetch(`${origin}/api/auth/setup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        loginName: "test-default-parent",
+        password: "test-default-pass-123"
+      })
+    });
+    if (setup.ok) {
+      const body = await setup.json();
+      if (body?.token) tenantSessionByOrigin.set(origin, body.token);
+    } else {
+      const login = await nativeFetch(`${origin}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          loginName: "test-default-parent",
+          password: "test-default-pass-123"
+        })
+      });
+      if (login.ok) {
+        const body = await login.json();
+        if (body?.token) tenantSessionByOrigin.set(origin, body.token);
+      }
+    }
+  } catch {
+    // 预置数据的用例可能已有家庭用户，此时由用例自己提供会话。
+  }
+
   return {
     child,
     directory: fixtureDirectory,
@@ -114,6 +191,9 @@ export async function startServer({
     attachmentsDirectory,
     port,
     baseUrl: `http://127.0.0.1:${port}`,
+    tenantToken() {
+      return tenantSessionByOrigin.get(origin) || null;
+    },
     get stdout() {
       return stdout;
     },

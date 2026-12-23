@@ -58,21 +58,21 @@ tests 13 / pass 13 / fail 0
 
 最终 dev 集群状态：
 
-- namespace：`student-study-ai-agent-dev`，deployment/service：`student-study-ai-agent`
+- namespace：`xiaoan-dev`，deployment/service：`xiaoan-backend`
 - revision 44，ready 1/1
-- image：`ghcr.io/itrice/student-study-ai-agent:sha-11f2fd9e8fcb@sha256:f2615d43cd7e35d42bd2b657edb0f71652eee6aaff303ac908ccfc8275623313`
-- pod：`student-study-ai-agent-77c57bbff8-cl7gm`，started `2026-11-26T13:06:22Z`
+- image：`ghcr.io/itrice/xiaoan-backend:sha-11f2fd9e8fcb@sha256:f2615d43cd7e35d42bd2b657edb0f71652eee6aaff303ac908ccfc8275623313`
+- pod：`xiaoan-backend-77c57bbff8-cl7gm`，started `2026-11-26T13:06:22Z`
 
 ### 集群内 smoke
 
 ```text
-NAMESPACE=student-study-ai-agent-dev DEPLOYMENT=student-study-ai-agent bash scripts/smoke-test.sh
+NAMESPACE=xiaoan-dev DEPLOYMENT=xiaoan-backend bash scripts/smoke-test.sh
 {"ok":true,"schemaVersion":16,"toolCount":9}
 ```
 
 ### port-forward 黑盒
 
-建立 `kubectl -n student-study-ai-agent-dev port-forward svc/student-study-ai-agent 18080:80`，日志确认 `Forwarding from 127.0.0.1:18080 -> 3000`，测试完成后已终止转发进程，18080 已释放。
+建立 `kubectl -n xiaoan-dev port-forward svc/xiaoan-backend 18080:80`，日志确认 `Forwarding from 127.0.0.1:18080 -> 3000`，测试完成后已终止转发进程，18080 已释放。
 
 | 请求 | 结果 |
 | --- | --- |
@@ -86,13 +86,13 @@ NAMESPACE=student-study-ai-agent-dev DEPLOYMENT=student-study-ai-agent bash scri
 
 ### ingress 503 归因
 
-对 `http://student-study-ai-agent-dev.home.arpa/api/health`：
+对 `http://xiaoan-backend-dev.home.arpa/api/health`：
 
 | 访问方式 | 结果 |
 | --- | --- |
 | 默认环境代理（`HTTP_PROXY`/`HTTPS_PROXY`，remote_ip=127.0.0.1） | 503 |
 | `curl --noproxy '*'`（remote_ip=192.168.1.66） | 200 |
-| `curl --noproxy '*' -H 'Host: student-study-ai-agent-dev.home.arpa' http://192.168.1.66/api/health` | 200 |
+| `curl --noproxy '*' -H 'Host: xiaoan-backend-dev.home.arpa' http://192.168.1.66/api/health` | 200 |
 
 结论：503 来自本机环境代理链路，不是 ingress/应用功能故障；绕过代理后 ingress 正常返回 200。按任务要求将 ingress 503 记为环境问题，部署黑盒以 port-forward 结果为准。全程未访问正式实例 `192.168.1.66:3000`。
 
@@ -124,6 +124,6 @@ ELECTRON_RUN_AS_NODE=1 "C:/Users/itric/AppData/Local/Programs/Qoder CN/Qoder CN.
 git diff --name-only 619a088..HEAD | grep -E '^(docker-compose\.yml|public/styles\.css|public/api-docs\.css|src/migrations\.js)$'
 # 无输出
 
-NAMESPACE=student-study-ai-agent-dev DEPLOYMENT=student-study-ai-agent bash scripts/smoke-test.sh
+NAMESPACE=xiaoan-dev DEPLOYMENT=xiaoan-backend bash scripts/smoke-test.sh
 # {"ok":true,"schemaVersion":16,"toolCount":9}
 ```

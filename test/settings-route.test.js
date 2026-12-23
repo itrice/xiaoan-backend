@@ -14,11 +14,16 @@ test("系统配置子路由解析：索引、教材管理、审计日志", () =>
     subpage: "textbooks",
     unknown: false
   });
+  assert.deepEqual(parseSettingsRoute("#settings/subjects"), {
+    subpage: "subjects",
+    unknown: false
+  });
   assert.deepEqual(parseSettingsRoute("#settings/audit"), {
     subpage: "audit",
     unknown: false
   });
   assert.equal(normalizeSettingsSubpage("textbooks"), "textbooks");
+  assert.equal(normalizeSettingsSubpage("subjects"), "subjects");
   assert.equal(normalizeSettingsSubpage("audit"), "audit");
   assert.equal(normalizeSettingsSubpage("unknown"), null);
   assert.equal(normalizeSettingsSubpage(undefined), null);

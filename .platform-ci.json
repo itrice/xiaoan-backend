@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "app": {
-    "name": "student-study-ai-agent",
-    "namespace": "student-study-ai-agent",
-    "deployment": "student-study-ai-agent",
+    "name": "xiaoan-backend",
+    "namespace": "xiaoan-prod",
+    "deployment": "xiaoan-backend",
     "container": "app"
   },
   "ci": {
@@ -12,10 +12,18 @@
     "testCommand": "pnpm test"
   },
   "image": {
-    "name": "ghcr.io/itrice/student-study-ai-agent",
+    "name": "ghcr.io/itrice/xiaoan-backend",
+    "mirror": {
+      "name": "aliyun-acr",
+      "repositoryVariable": "ALIYUN_ACR_IMAGE",
+      "usernameSecret": "ALIYUN_ACR_USERNAME",
+      "passwordSecret": "ALIYUN_ACR_PASSWORD",
+      "pullUsernameSecret": "ALIYUN_ACR_PULL_USERNAME",
+      "pullPasswordSecret": "ALIYUN_ACR_PULL_PASSWORD"
+    },
     "context": ".",
     "dockerfile": "Dockerfile",
-    "pullSecret": "ghcr-pull"
+    "pullSecret": "aliyun-acr-pull"
   },
   "deploy": {
     "smokeTestCommand": "bash scripts/smoke-test.sh",
@@ -24,20 +32,14 @@
     "environments": {
       "dev": {
         "branch": "dev",
-        "namespace": "student-study-ai-agent-dev",
-        "deployment": "student-study-ai-agent",
+        "namespace": "xiaoan-dev",
+        "deployment": "xiaoan-backend",
         "manifestsPath": "deploy/k8s/overlays/dev"
-      },
-      "qa": {
-        "branch": "qa",
-        "namespace": "student-study-ai-agent-qa",
-        "deployment": "student-study-ai-agent",
-        "manifestsPath": "deploy/k8s/overlays/qa"
       },
       "production": {
         "branch": "main",
-        "namespace": "student-study-ai-agent",
-        "deployment": "student-study-ai-agent",
+        "namespace": "xiaoan-prod",
+        "deployment": "xiaoan-backend",
         "manifestsPath": "deploy/k8s/overlays/prod"
       }
     }

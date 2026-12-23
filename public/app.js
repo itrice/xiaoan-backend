@@ -63,13 +63,35 @@ const state = {
   curriculum: null,
   curriculumUnmapped: null,
   curriculumPreview: null,
+  curriculumResult: null,
   curriculumChoices: {},
   curriculumConfirmSplits: false,
   curriculumConfirmUnmapped: false,
+  curriculumConfirmCrossGrade: false,
+  curriculumGradeReason: "",
+  curriculumStudentId: null,
+  curriculumDialogData: null,
   curriculumStage: "preview",
   curriculumTrigger: null,
   settingsSubpage: null,
   settingsSubject: "math",
+  family: {
+    currentStudentId: null,
+    students: [],
+    subjectBooks: {},
+    loaded: false,
+    loading: false,
+    error: "",
+    switching: false
+  },
+  familyAudit: [],
+  subjectSettings: {
+    studentId: null,
+    data: null,
+    loading: false,
+    request: 0,
+    error: ""
+  },
   curriculumHistory: [],
   curriculumHistoryMistake: null,
   feedback: null,
@@ -2408,6 +2430,11 @@ function readRoute() {
 }
 
 const settingsSubpageMeta = {
+  subjects: {
+    kicker: "系统配置",
+    title: "孩子与学科",
+    description: "为每个孩子分别设置数学、语文、英语教材或词书。"
+  },
   textbooks: {
     kicker: "系统配置",
     title: "教材管理",
@@ -2439,6 +2466,8 @@ function showSettingsSubpage(subpage, { updateHash = true } = {}) {
   if (index) index.hidden = Boolean(normalized);
   const wrapper = $("#settings-subpage");
   if (wrapper) wrapper.hidden = !normalized;
+  const subjects = $("#settings-subjects");
+  if (subjects) subjects.hidden = normalized !== "subjects";
   const textbooks = $("#settings-textbooks");
   if (textbooks) textbooks.hidden = normalized !== "textbooks";
   const audit = $("#curriculum-history");
@@ -2484,6 +2513,14 @@ function applySettingsRoute(route) {
     history.replaceState(null, "", "#settings");
   }
   showSettingsSubpage(route.settingsSubpage, { updateHash: false });
+  loadFamilyContext({ silent: true })
+    .then(() => {
+      if (route.settingsSubpage === "subjects") {
+        return loadSubjectSettings();
+      }
+      return null;
+    })
+    .catch((error) => showToast(error.message, true));
   if (
     route.settingsSubpage === "vocab-chinese" ||
     route.settingsSubpage === "vocab-english"
@@ -2515,22 +2552,349 @@ function navigateTo(name) {
   }
 }
 
+const GRADE_LABELS = Object.freeze({
+  1: "一年级",
+  2: "二年级",
+  3: "三年级",
+  4: "四年级",
+  5: "五年级",
+  6: "六年级",
+  7: "七年级",
+  8: "八年级",
+  9: "九年级"
+});
+
+function gradeLabel(value) {
+  const grade = Number(value);
+  return GRADE_LABELS[grade] || (Number.isFinite(grade) ? `${grade} 年级` : "年级未设置");
+}
+
+function studentInitial(name) {
+  const text = String(name || "").trim();
+  return text ? [...text][0] : "孩";
+}
+
+function findFamilyStudent(studentId) {
+  const id = Number(studentId);
+  return state.family.students.find((student) => Number(student.id) === id) || null;
+}
+
+function currentFamilyStudent() {
+  return (
+    findFamilyStudent(state.family.currentStudentId) ||
+    state.family.students[0] ||
+    state.student ||
+    null
+  );
+}
+
+function subjectBookName(studentId, subject) {
+  const books = state.family.subjectBooks[studentId];
+  const data = books?.subjects?.[subject];
+  if (!data) return "";
+  if (subject === "math") {
+    return data.currentTextbook?.displayName || "";
+  }
+  const current = (data.textbooks || []).find(
+    (book) => Number(book.id) === Number(data.currentTextbookId)
+  );
+  return current?.name || "";
+}
+
+function studentTopbarMeta(student) {
+  if (!student) return "正在读取家庭信息…";
+  const math = subjectBookName(student.id, "math");
+  return `${gradeLabel(student.grade)} · ${math ? `数学 ${math}` : "数学教材未设置"}`;
+}
+
+function studentMenuMeta(student) {
+  const chinese = subjectBookName(student.id, "chinese");
+  const english = subjectBookName(student.id, "english");
+  return [
+    gradeLabel(student.grade),
+    subjectBookName(student.id, "math")
+      ? `数学 ${subjectBookName(student.id, "math")}`
+      : "数学未设置",
+    chinese ? `语文 ${chinese}` : "语文未设置",
+    english ? `英语 ${english}` : "英语未设置"
+  ].join(" · ");
+}
+
+function renderFamilySettingsIndex() {
+  const target = $("#settings-index-subjects");
+  if (!target) return;
+  const student = currentFamilyStudent();
+  if (!student) {
+    target.textContent = state.family.error || "家庭信息加载中…";
+    return;
+  }
+  const math = subjectBookName(student.id, "math");
+  target.textContent = `${student.name} · ${gradeLabel(student.grade)} · ${
+    math || "数学教材未设置"
+  }`;
+}
+
+function renderStudentSwitcher() {
+  const button = $("#student-switcher-button");
+  const menu = $("#student-switcher-menu");
+  const name = $("#student-switcher-name");
+  const meta = $("#student-switcher-meta");
+  const avatar = $("#student-switcher-avatar");
+  if (!button || !menu || !name || !meta || !avatar) return;
+
+  const current = currentFamilyStudent();
+  button.disabled = state.family.switching;
+  button.setAttribute("aria-busy", String(state.family.loading || state.family.switching));
+  if (state.family.error) {
+    name.textContent = "家庭信息不可用";
+    meta.textContent = state.family.error;
+    avatar.textContent = "!";
+  } else if (!state.family.loaded && state.family.loading) {
+    name.textContent = "正在读取家庭";
+    meta.textContent = "请稍候…";
+    avatar.textContent = "…";
+  } else if (current) {
+    name.textContent = state.family.switching ? "正在切换…" : current.name;
+    meta.textContent = studentTopbarMeta(current);
+    avatar.textContent = studentInitial(current.name);
+  } else {
+    name.textContent = "暂无孩子档案";
+    meta.textContent = "请先在家庭设置中创建孩子";
+    avatar.textContent = "孩";
+  }
+
+  menu.replaceChildren();
+  if (state.family.error) {
+    const item = createElement("p", "student-switcher-empty", state.family.error);
+    const retry = createElement("button", "secondary-button compact", "重新读取");
+    retry.type = "button";
+    retry.dataset.familyRetry = "true";
+    menu.append(item, retry);
+  } else if (!state.family.students.length) {
+    menu.append(
+      createElement(
+        "p",
+        "student-switcher-empty",
+        state.family.loading ? "正在读取孩子列表…" : "家庭里还没有可用的孩子档案。"
+      )
+    );
+  } else {
+    for (const student of state.family.students) {
+      const active = Number(student.id) === Number(state.family.currentStudentId);
+      const item = createElement(
+        "button",
+        `student-switcher-item${active ? " is-current" : ""}`
+      );
+      item.type = "button";
+      item.dataset.studentId = String(student.id);
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", active ? "true" : "false");
+      item.disabled = state.family.switching;
+      const itemAvatar = createElement(
+        "span",
+        "student-switcher-avatar",
+        studentInitial(student.name)
+      );
+      itemAvatar.setAttribute("aria-hidden", "true");
+      const copy = createElement("span", "student-switcher-item-copy");
+      copy.append(
+        createElement("strong", "", student.name),
+        createElement("small", "", studentMenuMeta(student))
+      );
+      item.append(
+        itemAvatar,
+        copy,
+        createElement("span", "student-switcher-state", active ? "当前" : "切换")
+      );
+      menu.append(item);
+    }
+  }
+  menu.append(
+    createElement(
+      "p",
+      "student-switcher-footnote",
+      "设备绑定的孩子固定，不随家长切换；改绑请在设备管理中操作。"
+    )
+  );
+  renderFamilySettingsIndex();
+}
+
+function setStudentSwitcherOpen(open) {
+  const button = $("#student-switcher-button");
+  const menu = $("#student-switcher-menu");
+  if (!button || !menu) return;
+  menu.hidden = !open;
+  button.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    const current = menu.querySelector(".student-switcher-item.is-current");
+    (current || menu.querySelector("button"))?.focus({ preventScroll: true });
+  }
+}
+
+function closeStudentSwitcher({ restoreFocus = false } = {}) {
+  const button = $("#student-switcher-button");
+  const menu = $("#student-switcher-menu");
+  if (!button || !menu || menu.hidden) return;
+  setStudentSwitcherOpen(false);
+  if (restoreFocus) button.focus({ preventScroll: true });
+}
+
+let familyLoadPromise = null;
+
+function loadFamilyContext({ silent = false } = {}) {
+  if (familyLoadPromise) return familyLoadPromise;
+  state.family.loading = true;
+  renderStudentSwitcher();
+  familyLoadPromise = (async () => {
+    try {
+      const data = await api("/api/family/current-student");
+      state.family.currentStudentId = Number(
+        data.currentStudentId ?? data.currentStudent?.id ?? 0
+      ) || null;
+      state.family.students = Array.isArray(data.students) ? data.students : [];
+      state.family.error = "";
+      state.family.loaded = true;
+      const entries = await Promise.allSettled(
+        state.family.students.map(async (student) => {
+          const books = await api(
+            `/api/family/students/${student.id}/subject-books`
+          );
+          return [student.id, books];
+        })
+      );
+      const subjectBooks = {};
+      for (const entry of entries) {
+        if (entry.status === "fulfilled") {
+          subjectBooks[entry.value[0]] = entry.value[1];
+        }
+      }
+      state.family.subjectBooks = subjectBooks;
+    } catch (error) {
+      state.family.error = error.message;
+      state.family.loaded = false;
+      state.family.students = [];
+      state.family.subjectBooks = {};
+      if (!silent) throw error;
+    } finally {
+      state.family.loading = false;
+      familyLoadPromise = null;
+      renderStudentSwitcher();
+    }
+  })();
+  return familyLoadPromise;
+}
+
+function resetVocabForStudentChange() {
+  const vocab = state.vocab;
+  vocab.request += 1;
+  vocab.catalog = null;
+  vocab.today = null;
+  vocab.todayBySubject = { chinese: null, english: null };
+  vocab.itemsById = new Map();
+  vocab.trainingBooks = null;
+  vocab.trainingPlan = null;
+  vocab.chineseTrainingPlan = null;
+  vocab.library.loaded = false;
+  vocab.library.textbookId = null;
+  vocab.library.dataRequest += 1;
+  vocab.reviewByStatus = { active: null, mastered: null };
+  vocab.reviewRequest += 1;
+}
+
+async function refreshAfterStudentChange() {
+  const failures = [];
+  state.mistakePage = 1;
+  state.mistakeQuery = "";
+  const search = $("#mistake-search-input");
+  if (search) search.value = "";
+  resetVocabForStudentChange();
+  try {
+    await loadBootstrap();
+  } catch (error) {
+    failures.push(`学生信息：${error.message}`);
+  }
+  await loadFamilyContext({ silent: true });
+  const refresh = await refreshAll();
+  if (!refresh.ok) failures.push("部分学习页面刷新失败");
+  await loadHomeSummary();
+  const route = readRoute();
+  if (route.view === "review") {
+    try {
+      await loadNextReview();
+    } catch (error) {
+      failures.push(`复习队列：${error.message}`);
+    }
+  } else if (route.view === "chinese" || route.view === "english") {
+    try {
+      await loadVocabModule(route.view);
+    } catch (error) {
+      failures.push(`字词模块：${error.message}`);
+    }
+  } else if (route.view === "settings") {
+    try {
+      await loadSettings();
+      if (state.settingsSubpage === "subjects") {
+        await loadSubjectSettings(state.family.currentStudentId);
+      }
+    } catch (error) {
+      failures.push(`系统配置：${error.message}`);
+    }
+  }
+  if (failures.length) {
+    throw new Error(failures.join("；"));
+  }
+}
+
+async function switchCurrentStudent(studentId) {
+  const id = Number(studentId);
+  if (!id || state.family.switching) return;
+  const student = findFamilyStudent(id);
+  if (id === Number(state.family.currentStudentId)) {
+    closeStudentSwitcher({ restoreFocus: true });
+    return;
+  }
+  state.family.switching = true;
+  renderStudentSwitcher();
+  try {
+    const result = await api("/api/family/current-student", {
+      method: "PUT",
+      body: JSON.stringify({ studentId: id })
+    });
+    state.family.currentStudentId = Number(result.currentStudentId || id);
+    closeStudentSwitcher({ restoreFocus: false });
+    showToast(`已切换到 ${result.currentStudent?.name || student?.name || "新的孩子"}`);
+    await refreshAfterStudentChange();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    state.family.switching = false;
+    renderStudentSwitcher();
+  }
+}
+
 async function loadBootstrap() {
   const data = await api("/api/bootstrap");
   state.student = data.student;
   state.knowledgePoints = data.knowledgePoints;
   $("#student-name").textContent = data.student.name;
+  const avatar = $("#student-avatar");
+  if (avatar) avatar.textContent = studentInitial(data.student.name);
+  state.curriculum = {
+    ...(state.curriculum || {}),
+    student: data.student,
+    currentTextbook: data.currentTextbook || null,
+    textbooks: data.textbooks || [],
+    mappingVersion: data.mappingVersion
+  };
   if (data.currentTextbook) {
-    state.curriculum = {
-      ...(state.curriculum || {}),
-      student: data.student,
-      currentTextbook: data.currentTextbook,
-      textbooks: data.textbooks || [],
-      mappingVersion: data.mappingVersion
-    };
     $("#student-textbook-label").textContent = `小学数学 · ${data.currentTextbook.displayName}`;
     $("#current-textbook-label").textContent = data.currentTextbook.displayName;
     syncCurrentTextbookBadge(data.currentTextbook);
+  } else {
+    $("#student-textbook-label").textContent = "小学数学 · 未设置";
+    const currentLabel = $("#current-textbook-label");
+    if (currentLabel) currentLabel.textContent = "未设置";
+    syncCurrentTextbookBadge(null);
   }
 
   const select = $("#knowledge-point-select");
@@ -3480,6 +3844,7 @@ function renderSettings() {
     indexLabel.textContent =
       state.curriculum?.currentTextbook?.displayName || "未设置";
   }
+  renderFamilySettingsIndex();
   renderVocabLibraryCards();
   list.replaceChildren();
   if (subject === "math") renderMathTextbookCards(list);
@@ -3531,18 +3896,23 @@ async function loadVocabChineseTrainingPlan() {
 }
 
 async function loadSettings() {
+  if (!state.family.loaded) {
+    await loadFamilyContext({ silent: true });
+  }
   const historyInput = $("#curriculum-history-mistake");
   if (historyInput) historyInput.value = "";
   state.curriculumHistoryMistake = null;
   const [
     curriculumResult,
     historyResult,
+    familyAuditResult,
     vocabSettingsResult,
     chineseTextbooksResult,
     englishTextbooksResult
   ] = await Promise.allSettled([
     api("/api/curriculum"),
     api("/api/curriculum/switches?limit=10"),
+    api("/api/family/audit?limit=20"),
     api("/api/vocab/settings"),
     api("/api/vocab/textbooks?subject=chinese"),
     api("/api/vocab/textbooks?subject=english")
@@ -3552,6 +3922,9 @@ async function loadSettings() {
   }
   if (historyResult.status === "fulfilled") {
     state.curriculumHistory = historyResult.value;
+  }
+  if (familyAuditResult.status === "fulfilled") {
+    state.familyAudit = familyAuditResult.value;
   }
   if (vocabSettingsResult.status === "fulfilled") {
     state.vocab.settings = vocabSettingsResult.value;
@@ -3571,6 +3944,7 @@ async function loadSettings() {
   await loadVocabChineseTrainingPlan();
   renderSettings();
   renderCurriculumHistory();
+  renderFamilyAudit();
   const failures = [
     curriculumResult.status === "rejected"
       ? `教材目录：${curriculumResult.reason?.message || "加载失败"}`
@@ -3578,12 +3952,374 @@ async function loadSettings() {
     historyResult.status === "rejected"
       ? `切换审计：${historyResult.reason?.message || "加载失败"}`
       : null,
+    familyAuditResult.status === "rejected"
+      ? `家庭审计：${familyAuditResult.reason?.message || "加载失败"}`
+      : null,
     vocabSettingsResult.status === "rejected"
       ? `字词设置：${vocabSettingsResult.reason?.message || "加载失败"}`
       : null
   ].filter(Boolean);
   if (failures.length) {
     throw new Error(failures.join("；"));
+  }
+}
+
+function subjectBookOptionText(book, subject) {
+  const kind = subject === "english" && book.kind === "wordbook" ? "词书" : "教材";
+  const grade = book.grade ? gradeLabel(book.grade) : "年级未记录";
+  const semester = textbookSemesterLabels[book.semester] || "";
+  return `${book.name} · ${kind} · ${grade}${semester ? ` · ${semester}` : ""}`;
+}
+
+function subjectBookDisplayName(subjectData, subject) {
+  if (!subjectData) return "尚未设置";
+  if (subject === "math") {
+    return subjectData.currentTextbook?.displayName || "尚未设置";
+  }
+  const current = (subjectData.textbooks || []).find(
+    (book) => Number(book.id) === Number(subjectData.currentTextbookId)
+  );
+  if (current) return current.name;
+  if (subjectData.isDefault) return "自动选择";
+  return "尚未设置";
+}
+
+function renderSubjectCard({ subject, subjectData, student }) {
+  const label = settingsSubjectLabels[subject];
+  const card = createElement("article", "subject-book-card");
+  const head = createElement("div", "subject-book-card-head");
+  const title = createElement("div");
+  title.append(
+    createElement("span", "section-kicker", "学科设置"),
+    createElement("h3", "", label)
+  );
+  const badges = createElement("div", "subject-book-badges");
+  if (subjectData?.currentTextbookId) {
+    badges.append(createElement("span", "settings-badge is-current", "已设置"));
+  } else {
+    badges.append(createElement("span", "settings-badge", "未设置"));
+  }
+  head.append(title, badges);
+  card.append(head);
+
+  const current = createElement("p", "subject-book-current");
+  current.append(
+    createElement("span", "", "当前："),
+    createElement(
+      "strong",
+      "",
+      subjectBookDisplayName(subjectData, subject)
+    )
+  );
+  if (subject !== "math" && subjectData?.isDefault) {
+    current.append(createElement("span", "tag", "自动选择"));
+  }
+  card.append(current);
+
+  if (subject === "math") {
+    if (subjectData?.currentTextbook) {
+      card.append(
+        createElement(
+          "p",
+          "curriculum-note",
+          "已有数学教材，修改必须进入预演、确认、执行流程；错题会重新映射。"
+        )
+      );
+      const button = createElement("button", "secondary-button", "切换数学教材");
+      button.type = "button";
+      button.addEventListener("click", () =>
+        openCurriculumDialog(null, { studentId: student.id })
+      );
+      card.append(button);
+    } else {
+      const textbooks = subjectData?.textbooks || [];
+      if (!textbooks.length) {
+        card.append(
+          createElement("p", "curriculum-note", "暂时没有可选的数学教材。")
+        );
+      } else {
+        const field = document.createElement("label");
+        field.className = "field";
+        field.append(createElement("span", "", "首次设置数学教材"));
+        const select = document.createElement("select");
+        select.id = `subject-math-first-${student.id}`;
+        for (const book of textbooks) {
+          const option = createElement("option", "", subjectBookOptionText(book, subject));
+          option.value = String(book.id);
+          select.append(option);
+        }
+        field.append(select);
+        const button = createElement("button", "primary-button", "设置数学教材");
+        button.type = "button";
+        button.addEventListener("click", () =>
+          assignFirstMathTextbook(button, student.id, Number(select.value))
+        );
+        card.append(field, button);
+      }
+    }
+    return card;
+  }
+
+  const textbooks =
+    subject === "chinese"
+      ? (subjectData?.textbooks || []).filter((book) => book.kind !== "wordbook")
+      : subjectData?.textbooks || [];
+  if (!textbooks.length) {
+    card.append(
+      createElement(
+        "p",
+        "curriculum-note",
+        subject === "english" ? "暂时没有可选的英语教材或词书。" : "暂时没有可选的语文教材。"
+      )
+    );
+    return card;
+  }
+  const field = document.createElement("label");
+  field.className = "field";
+  field.append(
+    createElement("span", "", subject === "english" ? "选择教材或词书" : "选择语文教材")
+  );
+  const select = document.createElement("select");
+  select.id = `subject-book-select-${student.id}-${subject}`;
+  const automatic = createElement("option", "", "自动选择（不指定）");
+  automatic.value = "";
+  select.append(automatic);
+  for (const book of textbooks) {
+    const option = createElement("option", "", subjectBookOptionText(book, subject));
+    option.value = String(book.id);
+    select.append(option);
+  }
+  select.value = subjectData?.currentTextbookId
+    ? String(subjectData.currentTextbookId)
+    : "";
+  field.append(select);
+  const button = createElement(
+    "primary-button",
+    "",
+    subject === "english" ? "保存英语词书" : "保存语文教材"
+  );
+  button.type = "button";
+  button.addEventListener("click", () =>
+    saveVocabSubjectBook(
+      button,
+      student.id,
+      subject,
+      select.value ? Number(select.value) : null
+    )
+  );
+  card.append(field, button);
+  return card;
+}
+
+function renderSubjectSettings() {
+  const body = $("#settings-subjects-body");
+  const studentSelect = $("#settings-subjects-student");
+  const currentLabel = $("#settings-subjects-current");
+  if (!body) return;
+  const selectedId = Number(state.subjectSettings.studentId || state.family.currentStudentId || 0);
+  if (studentSelect) {
+    const previous = String(selectedId || "");
+    studentSelect.replaceChildren();
+    if (!state.family.students.length) {
+      const option = createElement("option", "", "暂无孩子档案");
+      option.value = "";
+      studentSelect.append(option);
+    } else {
+      for (const student of state.family.students) {
+        const option = createElement(
+          "option",
+          "",
+          `${student.name} · ${gradeLabel(student.grade)}`
+        );
+        option.value = String(student.id);
+        studentSelect.append(option);
+      }
+      studentSelect.value = state.family.students.some(
+        (student) => Number(student.id) === selectedId
+      )
+        ? String(selectedId)
+        : String(state.family.currentStudentId || state.family.students[0].id);
+    }
+    if (previous && document.activeElement === studentSelect) {
+      studentSelect.value = previous;
+    }
+  }
+  const data = state.subjectSettings.data;
+  if (currentLabel) {
+    currentLabel.textContent = data
+      ? `${data.student.name} · ${gradeLabel(data.student.grade)}`
+      : state.subjectSettings.loading
+        ? "正在加载…"
+        : "尚未选择孩子";
+  }
+  body.replaceChildren();
+  if (state.subjectSettings.error) {
+    body.append(
+      createElement("p", "curriculum-history-empty", state.subjectSettings.error)
+    );
+    const retry = createElement("button", "secondary-button compact", "重新加载");
+    retry.type = "button";
+    retry.addEventListener("click", () =>
+      loadSubjectSettings(state.subjectSettings.studentId).catch((error) =>
+        showToast(error.message, true)
+      )
+    );
+    body.append(retry);
+    return;
+  }
+  if (state.subjectSettings.loading && !data) {
+    body.append(createElement("p", "curriculum-history-empty", "正在读取学科教材…"));
+    return;
+  }
+  if (!data) {
+    body.append(
+      createElement("p", "curriculum-history-empty", "请选择孩子后查看学科设置。")
+    );
+    return;
+  }
+  for (const subject of ["math", "chinese", "english"]) {
+    body.append(
+      renderSubjectCard({
+        subject,
+        subjectData: data.subjects?.[subject] || null,
+        student: data.student
+      })
+    );
+  }
+}
+
+async function loadSubjectSettings(studentId = null) {
+  if (!state.family.loaded) {
+    await loadFamilyContext({ silent: true });
+  }
+  const candidate = Number(
+    studentId || state.subjectSettings.studentId || state.family.currentStudentId || 0
+  );
+  const id = state.family.students.some((student) => Number(student.id) === candidate)
+    ? candidate
+    : Number(state.family.currentStudentId || state.family.students[0]?.id || 0);
+  const request = state.subjectSettings.request + 1;
+  state.subjectSettings.request = request;
+  state.subjectSettings.studentId = id || null;
+  state.subjectSettings.loading = true;
+  state.subjectSettings.error = "";
+  if (!id) {
+    state.subjectSettings.loading = false;
+    state.subjectSettings.data = null;
+    state.subjectSettings.error = "家庭里还没有可用的孩子档案。";
+    renderSubjectSettings();
+    return;
+  }
+  renderSubjectSettings();
+  try {
+    const data = await api(`/api/family/students/${id}/subject-books`);
+    if (request !== state.subjectSettings.request) return;
+    state.subjectSettings.data = data;
+    state.subjectSettings.loading = false;
+    renderSubjectSettings();
+  } catch (error) {
+    if (request !== state.subjectSettings.request) return;
+    state.subjectSettings.loading = false;
+    state.subjectSettings.error = error.message;
+    renderSubjectSettings();
+    throw error;
+  }
+}
+
+async function refreshFamilyAuditSoon() {
+  try {
+    state.familyAudit = await api("/api/family/audit?limit=20");
+    renderFamilyAudit();
+  } catch {
+    // 审计刷新失败不阻塞当前操作
+  }
+}
+
+async function afterSubjectBookSaved(studentId, message) {
+  showToast(message);
+  await loadFamilyContext({ silent: true });
+  await loadSubjectSettings(studentId);
+  refreshFamilyAuditSoon();
+  if (Number(studentId) === Number(state.family.currentStudentId)) {
+    try {
+      await loadBootstrap();
+      const refresh = await refreshAll();
+      if (!refresh.ok) {
+        showToast("设置已保存，但部分学习页面刷新失败，请手动刷新", true);
+      }
+    } catch (error) {
+      showToast(`设置已保存，但页面刷新失败：${error.message}`, true);
+    }
+  }
+}
+
+async function assignFirstMathTextbook(button, studentId, textbookId) {
+  const data = state.subjectSettings.data;
+  const student = data?.student || findFamilyStudent(studentId);
+  const textbook = data?.subjects?.math?.textbooks?.find(
+    (book) => Number(book.id) === Number(textbookId)
+  );
+  if (!student || !textbook) {
+    showToast("请选择有效的数学教材", true);
+    return;
+  }
+  let confirmCrossGrade = false;
+  let gradeChangeReason = "";
+  if (Number(textbook.grade) !== Number(student.grade)) {
+    const answer = await promptCrossGradeReason({
+      title: "确认跨年级设置数学教材",
+      message: `${student.name} 当前${gradeLabel(
+        student.grade
+      )}，所选教材为${gradeLabel(textbook.grade)}。跨年级使用需要确认并填写原因。`
+    });
+    if (!answer) return;
+    confirmCrossGrade = true;
+    gradeChangeReason = answer.reason;
+  }
+  setBusy(button, true, "保存中…");
+  try {
+    await api(`/api/family/students/${studentId}/subject-books`, {
+      method: "PUT",
+      body: JSON.stringify({
+        subject: "math",
+        textbookId,
+        confirmCrossGrade,
+        gradeChangeReason
+      })
+    });
+    await afterSubjectBookSaved(
+      studentId,
+      confirmCrossGrade
+        ? "数学教材已设置，跨年级原因已写入审计"
+        : "数学教材已设置"
+    );
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function saveVocabSubjectBook(button, studentId, subject, textbookId) {
+  const message =
+    subject === "english"
+      ? textbookId
+        ? "英语词书已保存"
+        : "英语已恢复自动选择"
+      : textbookId
+        ? "语文教材已保存"
+        : "语文已恢复自动选择";
+  setBusy(button, true, "保存中…");
+  try {
+    await api(`/api/family/students/${studentId}/subject-books`, {
+      method: "PUT",
+      body: JSON.stringify({ subject, textbookId })
+    });
+    await afterSubjectBookSaved(studentId, message);
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    setBusy(button, false);
   }
 }
 
@@ -3985,12 +4721,149 @@ async function loadCurriculumHistory(mistakeId = null) {
   }
 }
 
+const FAMILY_AUDIT_ACTION_LABELS = Object.freeze({
+  "student.current_selected": "切换当前孩子",
+  "student.curriculum_switched": "教材切换",
+  "student.math_textbook_assigned": "首次设置数学教材",
+  "student.vocab_textbook_selected": "设置语文/英语教材",
+  "student.created": "创建孩子档案",
+  "student.updated": "编辑孩子档案",
+  "student.archived": "归档孩子档案",
+  "device.pairing_code_created": "生成设备配对码",
+  "device.paired": "设备配对",
+  "device.rebound": "设备改绑",
+  "device.revoked": "吊销设备",
+  "family.updated": "编辑家庭信息",
+  "family.login": "家长登录",
+  "family.logout": "家长登出"
+});
+
+function familyAuditActionLabel(action) {
+  return FAMILY_AUDIT_ACTION_LABELS[action] || action || "家庭操作";
+}
+
+function familyAuditActorLabel(event) {
+  if (event.actorType === "parent" && event.actorId) return `家长 #${event.actorId}`;
+  if (event.actorType === "system") return "系统";
+  if (event.actorType) return `${event.actorType} #${event.actorId ?? "-"}`;
+  return "未记录";
+}
+
+function familyAuditReason(event) {
+  const after = event.after || {};
+  const before = event.before || {};
+  return (
+    after.gradeChange?.reason ||
+    after.reason ||
+    before.reason ||
+    ""
+  );
+}
+
+function textbookNameForAudit(studentId, subject, textbookId) {
+  const books = state.family.subjectBooks[studentId]?.subjects?.[subject];
+  const list = books?.textbooks || [];
+  return list.find((book) => Number(book.id) === Number(textbookId))?.name || "";
+}
+
+function familyAuditSummary(event) {
+  const before = event.before || {};
+  const after = event.after || {};
+  if (event.action === "student.current_selected") {
+    const from = findFamilyStudent(before.currentStudentId)?.name || "未记录";
+    const to = findFamilyStudent(after.currentStudentId)?.name || "未记录";
+    return `${from} → ${to}`;
+  }
+  if (event.action === "student.curriculum_switched") {
+    const log = (state.curriculumHistory || []).find(
+      (item) => Number(item.id) === Number(after.switchLogId)
+    );
+    if (log) {
+      return `${log.fromTextbook?.displayName || "未知教材"} → ${
+        log.toTextbook?.displayName || "未知教材"
+      }`;
+    }
+    return `教材 #${before.textbookId ?? "-"} → #${after.textbookId ?? "-"}`;
+  }
+  if (event.action === "student.math_textbook_assigned") {
+    const name = textbookNameForAudit(event.targetId, "math", after.textbookId);
+    return name ? `数学教材 · ${name}` : `数学教材 #${after.textbookId ?? "-"}`;
+  }
+  if (event.action === "student.vocab_textbook_selected") {
+    const subject = after.subject === "english" ? "english" : "chinese";
+    const name = textbookNameForAudit(event.targetId, subject, after.textbookId);
+    return `${subject === "english" ? "英语" : "语文"} · ${name || (after.textbookId ? `#${after.textbookId}` : "自动选择")}`;
+  }
+  if (event.action === "student.created") {
+    return `新建 ${after.name || "孩子档案"}`;
+  }
+  if (event.action === "student.updated" || event.action === "student.archived") {
+    return `孩子 #${event.targetId ?? "-"}`;
+  }
+  if (event.action?.startsWith("device.")) {
+    return `设备 #${event.targetId ?? "-"}`;
+  }
+  if (event.targetType === "student" && event.targetId) {
+    return `孩子 #${event.targetId}`;
+  }
+  return event.targetId ? `${event.targetType || "对象"} #${event.targetId}` : "家庭";
+}
+
+function updateAuditIndexCount() {
+  const count = $("#settings-index-audit-count");
+  if (!count) return;
+  count.textContent = String(
+    (state.familyAudit?.length || 0) + (state.curriculumHistory?.length || 0)
+  );
+}
+
+function renderFamilyAudit() {
+  const list = $("#family-audit-list");
+  if (!list) return;
+  const logs = state.familyAudit || [];
+  updateAuditIndexCount();
+  list.replaceChildren();
+  if (!logs.length) {
+    list.append(
+      createElement("p", "curriculum-history-empty", "还没有家庭操作记录。")
+    );
+    return;
+  }
+  for (const event of logs) {
+    const item = createElement(
+      "article",
+      "curriculum-history-item family-audit-item"
+    );
+    const head = createElement("div", "curriculum-history-head");
+    head.append(
+      createElement("strong", "", familyAuditActionLabel(event.action)),
+      createElement("span", "curriculum-history-time", formatDate(event.createdAt))
+    );
+    item.append(head);
+    item.append(
+      createElement(
+        "p",
+        "curriculum-history-meta",
+        `操作人 ${familyAuditActorLabel(event)} · 结果 成功 · ${familyAuditSummary(event)}`
+      )
+    );
+    const reason = familyAuditReason(event);
+    item.append(
+      createElement(
+        "p",
+        "curriculum-history-meta",
+        `原因：${reason || "未填写"}`
+      )
+    );
+    list.append(item);
+  }
+}
+
 function renderCurriculumHistory() {
   const list = $("#curriculum-history-list");
   if (!list) return;
   const logs = state.curriculumHistory || [];
-  const indexCount = $("#settings-index-audit-count");
-  if (indexCount) indexCount.textContent = String(logs.length);
+  updateAuditIndexCount();
   list.replaceChildren();
   if (!logs.length) {
     list.append(
@@ -4029,7 +4902,7 @@ function renderCurriculumHistory() {
           log.actor || "未记录"
         } · 确认人 ${
           log.confirmer || "未记录"
-        } · 映射版本 ${log.mappingVersion}`
+        } · 结果 ${log.status === "confirmed" ? "成功" : log.status || "未记录"} · 映射版本 ${log.mappingVersion}`
       ),
       createElement(
         "p",
@@ -4037,6 +4910,15 @@ function renderCurriculumHistory() {
         `影响 ${log.affectedCount} 道 · 自动 ${log.autoCount} · 人工 ${log.manualCount} · 待归类 ${log.unmappedCount} · 冲突 ${log.conflictCount}`
       )
     );
+    if (log.result?.gradeChange?.reason) {
+      item.append(
+        createElement(
+          "p",
+          "curriculum-history-meta",
+          `跨年级原因：${log.result.gradeChange.reason}`
+        )
+      );
+    }
     if (log.items?.length) {
       const details = document.createElement("details");
       details.className = "curriculum-history-details";
@@ -4078,9 +4960,13 @@ function renderCurriculumHistory() {
 
 function resetCurriculumDialog() {
   state.curriculumPreview = null;
+  state.curriculumResult = null;
   state.curriculumChoices = {};
   state.curriculumConfirmSplits = false;
   state.curriculumConfirmUnmapped = false;
+  state.curriculumConfirmCrossGrade = false;
+  state.curriculumGradeReason = "";
+  clearCurriculumError();
   $("#curriculum-preview").hidden = true;
   $("#curriculum-preview").replaceChildren();
   $("#curriculum-step-confirm").hidden = true;
@@ -4094,6 +4980,7 @@ function resetCurriculumDialog() {
   $("#curriculum-preview-button").hidden = false;
   $("#curriculum-confirm-button").hidden = true;
   $("#curriculum-execute-button").hidden = true;
+  $("#curriculum-rollback-button").hidden = true;
   $("#curriculum-stay-button").hidden = true;
   $("#curriculum-done-button").hidden = true;
   state.curriculumStage = "preview";
@@ -4102,8 +4989,9 @@ function resetCurriculumDialog() {
 function populateCurriculumTargets(preselectTextbookId = null) {
   const select = $("#curriculum-target-select");
   select.replaceChildren();
-  const textbooks = state.curriculum?.textbooks || [];
-  const currentId = state.curriculum?.currentTextbook?.id;
+  const curriculum = state.curriculumDialogData || state.curriculum;
+  const textbooks = curriculum?.textbooks || [];
+  const currentId = curriculum?.currentTextbook?.id;
   const targetId =
     preselectTextbookId != null ? String(preselectTextbookId) : null;
   let preselectAvailable = false;
@@ -4123,32 +5011,63 @@ function populateCurriculumTargets(preselectTextbookId = null) {
   }
 }
 
-async function openCurriculumDialog(preselectTextbookId = null) {
+async function openCurriculumDialog(
+  preselectTextbookId = null,
+  { studentId = null } = {}
+) {
   try {
     const active = document.activeElement;
     state.curriculumTrigger =
       active && active !== document.body && !$("#curriculum-dialog").contains(active)
         ? active
         : null;
-    if (!state.curriculum) {
-      state.curriculum = await api("/api/curriculum");
+    const sid = Number(
+      studentId || state.family.currentStudentId || state.student?.id || 0
+    ) || null;
+    const curriculum = await api(
+      `/api/curriculum${sid ? `?studentId=${sid}` : ""}`
+    );
+    state.curriculumStudentId = sid;
+    state.curriculumDialogData = curriculum;
+    if (!sid || sid === Number(state.family.currentStudentId || state.student?.id)) {
+      applyCurriculumData(curriculum);
     }
     resetCurriculumDialog();
     populateCurriculumTargets(preselectTextbookId);
     $("#curriculum-dialog").showModal();
     $("#curriculum-target-select").focus();
+    return true;
   } catch (error) {
     showToast(error.message, true);
+    return false;
   }
 }
 
-function closeCurriculumDialog() {
+function closeCurriculumDialog({ restoreFocus = true } = {}) {
   const dialog = $("#curriculum-dialog");
   const trigger = state.curriculumTrigger;
   state.curriculumTrigger = null;
   if (dialog.open) dialog.close();
   resetCurriculumDialog();
-  if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  state.curriculumDialogData = null;
+  state.curriculumStudentId = null;
+  if (restoreFocus && trigger?.isConnected) {
+    trigger.focus({ preventScroll: true });
+  }
+}
+
+function showCurriculumError(message) {
+  const target = $("#curriculum-error");
+  if (!target) return;
+  target.textContent = message;
+  target.hidden = false;
+}
+
+function clearCurriculumError() {
+  const target = $("#curriculum-error");
+  if (!target) return;
+  target.hidden = true;
+  target.textContent = "";
 }
 
 function curriculumMetric(label, value, note = "") {
@@ -4289,6 +5208,22 @@ function renderCurriculumPreview(preview) {
     )
   );
   target.append(heading);
+  if (preview.gradeChange?.crossGrade) {
+    const warning = createElement("section", "curriculum-grade-warning");
+    warning.append(
+      createElement("strong", "", "跨年级使用提醒"),
+      createElement(
+        "p",
+        "",
+        `${preview.student?.name || "当前孩子"} 当前${gradeLabel(
+          preview.gradeChange.fromGrade
+        )}，目标教材为${gradeLabel(
+          preview.gradeChange.targetGrade
+        )}。继续确认时必须填写跨年级原因并写入审计。`
+      )
+    );
+    target.append(warning);
+  }
   const metrics = createElement("div", "curriculum-metrics");
   metrics.append(
     curriculumMetric("受影响错题", summary.affectedMistakes, "全部保留题目与答案"),
@@ -4389,6 +5324,13 @@ function renderCurriculumPreview(preview) {
   }
   impacts.append(impactList);
   target.append(impacts);
+  target.append(
+    createElement(
+      "p",
+      "curriculum-note",
+      "设备绑定孩子不变；绑定该孩子的设备从下次取数起使用新教材，已缓存的墨水屏页面需要重新拉取。"
+    )
+  );
   updateCurriculumConfirmButton();
 }
 
@@ -4412,6 +5354,17 @@ function renderCurriculumConfirm(preview) {
     curriculumMetric("受影响错题", summary.affectedMistakes)
   );
   target.append(metrics);
+  if (preview.gradeChange?.crossGrade) {
+    target.append(
+      createElement(
+        "section",
+        "curriculum-grade-warning",
+        `跨年级：${gradeLabel(preview.gradeChange.fromGrade)} → ${gradeLabel(
+          preview.gradeChange.targetGrade
+        )}；原因：${state.curriculumGradeReason}。确认后会写入审计。`
+      )
+    );
+  }
   const list = createElement("div", "curriculum-confirm-list");
   for (const item of preview.items) {
     const row = createElement("div", "curriculum-confirm-row");
@@ -4427,6 +5380,7 @@ function renderCurriculumConfirm(preview) {
 }
 
 function renderCurriculumResult(result) {
+  state.curriculumResult = result;
   const target = $("#curriculum-step-result");
   target.replaceChildren();
   const summary = result.result?.summary || {};
@@ -4435,7 +5389,11 @@ function renderCurriculumResult(result) {
     createElement(
       "p",
       "curriculum-confirm-copy",
-      `${result.fromTextbook?.displayName || ""} → ${result.toTextbook?.displayName || ""} 已在一个事务中完成，审计日志 #${result.id} 已写入。`
+      `${state.curriculumPreview?.student?.name || "当前孩子"}：${
+        result.fromTextbook?.displayName || ""
+      } → ${result.toTextbook?.displayName || ""} 已在一个事务中完成，审计日志 #${
+        result.id
+      } 已写入。`
     )
   );
   const metrics = createElement("div", "curriculum-metrics");
@@ -4456,6 +5414,38 @@ function renderCurriculumResult(result) {
       )
     );
   }
+  if (result.result?.gradeChange?.reason) {
+    target.append(
+      createElement(
+        "p",
+        "curriculum-note",
+        `跨年级原因已写入审计：${result.result.gradeChange.reason}`
+      )
+    );
+  }
+  target.append(
+    createElement(
+      "p",
+      "curriculum-note",
+      "如需撤销，可点击“切回原教材”重新预演并执行；系统会生成新的审计记录，不删除本次记录。"
+    )
+  );
+  const done = $("#curriculum-done-button");
+  if (done) {
+    done.textContent =
+      Number(state.curriculumStudentId) ===
+      Number(state.family.currentStudentId)
+        ? "查看知识点地图"
+        : "返回学科设置";
+  }
+  const stay = $("#curriculum-stay-button");
+  if (stay) {
+    stay.textContent =
+      Number(state.curriculumStudentId) ===
+      Number(state.family.currentStudentId)
+        ? "留在系统配置"
+        : "留在当前页面";
+  }
 }
 
 function setCurriculumStage(stage) {
@@ -4468,6 +5458,8 @@ function setCurriculumStage(stage) {
   $("#curriculum-confirm-button").hidden =
     stage !== "preview" || !state.curriculumPreview;
   $("#curriculum-execute-button").hidden = stage !== "confirm";
+  $("#curriculum-rollback-button").hidden =
+    stage !== "result" || !state.curriculumResult?.fromTextbook;
   $("#curriculum-stay-button").hidden = stage !== "result";
   $("#curriculum-done-button").hidden = stage !== "result";
   if (stage === "preview") {
@@ -4537,15 +5529,21 @@ async function previewCurriculumSwitch() {
   }
   const button = $("#curriculum-preview-button");
   setBusy(button, true, "预演中…");
+  clearCurriculumError();
   try {
     const preview = await api("/api/curriculum/switch/preview", {
       method: "POST",
-      body: JSON.stringify({ targetTextbookId })
+      body: JSON.stringify({
+        studentId: state.curriculumStudentId,
+        targetTextbookId
+      })
     });
     state.curriculumPreview = preview;
     state.curriculumChoices = {};
     state.curriculumConfirmSplits = false;
     state.curriculumConfirmUnmapped = false;
+    state.curriculumConfirmCrossGrade = false;
+    state.curriculumGradeReason = "";
     renderCurriculumPreview(preview);
     if (preview.alreadyCurrent) {
       showToast("当前已经是这本教材");
@@ -4553,13 +5551,14 @@ async function previewCurriculumSwitch() {
     }
     setCurriculumStage("preview");
   } catch (error) {
+    showCurriculumError(error.message);
     showToast(error.message, true);
   } finally {
     setBusy(button, false);
   }
 }
 
-function continueCurriculumConfirm() {
+async function continueCurriculumConfirm() {
   const preview = state.curriculumPreview;
   if (!preview) {
     showToast("请先预演切换影响", true);
@@ -4574,6 +5573,19 @@ function continueCurriculumConfirm() {
     showToast("请确认未覆盖项保留为待归类", true);
     return;
   }
+  if (preview.gradeChange?.crossGrade && !state.curriculumConfirmCrossGrade) {
+    const answer = await promptCrossGradeReason({
+      title: "确认跨年级切换",
+      message: `${preview.student?.name || "当前孩子"} 将从${gradeLabel(
+        preview.gradeChange.fromGrade
+      )}教材切换到${gradeLabel(
+        preview.gradeChange.targetGrade
+      )}教材。跨年级切换需要确认并填写原因。`
+    });
+    if (!answer) return;
+    state.curriculumConfirmCrossGrade = true;
+    state.curriculumGradeReason = answer.reason;
+  }
   renderCurriculumConfirm(preview);
   setCurriculumStage("confirm");
 }
@@ -4583,15 +5595,19 @@ async function executeCurriculumSwitch() {
   if (!preview) return;
   const button = $("#curriculum-execute-button");
   setBusy(button, true, "切换中…");
+  clearCurriculumError();
   try {
     const result = await api("/api/curriculum/switch/execute", {
       method: "POST",
       headers: { "Idempotency-Key": createRequestKey() },
       body: JSON.stringify({
+        studentId: state.curriculumStudentId,
         targetTextbookId: preview.targetTextbook.id,
         previewToken: preview.previewToken,
         mappingChoices: state.curriculumChoices,
-        confirmUnmapped: state.curriculumConfirmUnmapped
+        confirmUnmapped: state.curriculumConfirmUnmapped,
+        confirmCrossGrade: state.curriculumConfirmCrossGrade,
+        gradeChangeReason: state.curriculumGradeReason
       })
     });
     renderCurriculumResult(result);
@@ -4599,11 +5615,13 @@ async function executeCurriculumSwitch() {
     showToast("教材切换完成");
   } catch (error) {
     if (error.code === "PREVIEW_STALE") {
+      showCurriculumError("预演已过期，请重新预演后再确认。");
       showToast("预演已过期，请重新预演", true);
       setCurriculumStage("preview");
       state.curriculumPreview = null;
       return;
     }
+    showCurriculumError(`切换失败：${error.message}`);
     showToast(error.message, true);
   } finally {
     setBusy(button, false);
@@ -4611,27 +5629,137 @@ async function executeCurriculumSwitch() {
 }
 
 async function finishCurriculumSwitch(destination = "knowledge") {
+  const targetStudentId = state.curriculumStudentId;
+  const targetStudentName = state.curriculumPreview?.student?.name || "";
+  const isCurrentStudent =
+    Number(targetStudentId) === Number(state.family.currentStudentId);
   closeCurriculumDialog();
   try {
-    await loadBootstrap();
-    const refresh = await refreshAll();
-    if (destination === "knowledge") {
-      navigateTo("knowledge");
-      focusKnowledgeAfterSwitch();
+    await loadFamilyContext({ silent: true });
+    refreshFamilyAuditSoon();
+    if (isCurrentStudent) {
+      await loadBootstrap();
+      const refresh = await refreshAll();
+      if (destination === "knowledge") {
+        navigateTo("knowledge");
+        focusKnowledgeAfterSwitch();
+      } else {
+        await syncSettingsAfterSwitch();
+        if (state.settingsSubpage === "subjects") {
+          await loadSubjectSettings(targetStudentId);
+        }
+        focusCurrentTextbookCard();
+      }
+      if (!refresh.ok) {
+        showToast("切换已完成，但部分页面刷新失败，请手动刷新", true);
+      } else if (destination === "knowledge") {
+        showToast("教材已切换，知识点地图已更新");
+      } else {
+        showToast("教材已切换，系统配置已更新");
+      }
     } else {
       await syncSettingsAfterSwitch();
-      focusCurrentTextbookCard();
-    }
-    if (!refresh.ok) {
-      showToast("切换已完成，但部分页面刷新失败，请手动刷新", true);
-    } else if (destination === "knowledge") {
-      showToast("教材已切换，知识点地图已更新");
-    } else {
-      showToast("教材已切换，系统配置已更新");
+      await loadSubjectSettings(targetStudentId);
+      showToast(
+        `${targetStudentName || "孩子"}的教材已切换；当前学习页仍按原当前孩子取数`
+      );
     }
   } catch (error) {
     showToast(`切换已完成，但页面刷新失败：${error.message}`, true);
   }
+}
+
+async function rollbackCurriculumSwitch() {
+  const result = state.curriculumResult;
+  const targetStudentId = state.curriculumStudentId;
+  if (!result?.fromTextbook?.id) {
+    showToast("没有可回滚的原教材记录", true);
+    return;
+  }
+  const originalTextbookId = result.fromTextbook.id;
+  closeCurriculumDialog({ restoreFocus: false });
+  try {
+    const opened = await openCurriculumDialog(originalTextbookId, {
+      studentId: targetStudentId
+    });
+    if (!opened) return;
+    await previewCurriculumSwitch();
+    showToast("已按原教材重新预演，请确认影响后执行切回");
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+let crossGradePromptResolver = null;
+
+function crossGradeReasonValid(value) {
+  const text = String(value || "").trim();
+  return text.length >= 2 && text.length <= 200;
+}
+
+function promptCrossGradeReason({ title, message } = {}) {
+  if (crossGradePromptResolver) {
+    crossGradePromptResolver(null);
+    crossGradePromptResolver = null;
+  }
+  return new Promise((resolve) => {
+    const dialog = $("#cross-grade-dialog");
+    if (!dialog) {
+      resolve(null);
+      return;
+    }
+    crossGradePromptResolver = resolve;
+    $("#cross-grade-dialog-title").textContent =
+      title || "确认跨年级使用教材";
+    $("#cross-grade-message").textContent =
+      message || "目标教材与孩子当前年级不一致，需要确认并填写原因。";
+    const input = $("#cross-grade-reason");
+    input.value = "";
+    const error = $("#cross-grade-error");
+    error.hidden = true;
+    error.textContent = "";
+    const confirm = $("#cross-grade-confirm-button");
+    confirm.disabled = true;
+    if (dialog.open) dialog.close();
+    dialog.showModal();
+    input.focus({ preventScroll: true });
+  });
+}
+
+function settleCrossGradePrompt(result) {
+  const resolve = crossGradePromptResolver;
+  crossGradePromptResolver = null;
+  const dialog = $("#cross-grade-dialog");
+  if (dialog?.open) dialog.close();
+  resolve?.(result);
+}
+
+function updateCrossGradeConfirmState() {
+  const input = $("#cross-grade-reason");
+  const confirm = $("#cross-grade-confirm-button");
+  const error = $("#cross-grade-error");
+  if (!input || !confirm) return;
+  const valid = crossGradeReasonValid(input.value);
+  confirm.disabled = !valid;
+  if (valid && error) {
+    error.hidden = true;
+    error.textContent = "";
+  }
+}
+
+function submitCrossGradePrompt() {
+  const input = $("#cross-grade-reason");
+  const error = $("#cross-grade-error");
+  const reason = String(input?.value || "").trim();
+  if (!crossGradeReasonValid(reason)) {
+    if (error) {
+      error.textContent = "请填写 2～200 字的跨年级原因";
+      error.hidden = false;
+    }
+    input?.focus({ preventScroll: true });
+    return;
+  }
+  settleCrossGradePrompt({ confirm: true, reason });
 }
 
 function resetKnowledgeSearch() {
@@ -8895,11 +10023,30 @@ function bindEvents() {
     "click",
     returnToEntryChoiceFromManual
   );
+  $("#student-switcher-button").addEventListener("click", () => {
+    const menu = $("#student-switcher-menu");
+    setStudentSwitcherOpen(Boolean(menu?.hidden));
+  });
+  $("#student-switcher-menu").addEventListener("click", (event) => {
+    if (event.target.closest("[data-family-retry]")) {
+      loadFamilyContext().catch((error) => showToast(error.message, true));
+      return;
+    }
+    const item = event.target.closest("[data-student-id]");
+    if (!item) return;
+    switchCurrentStudent(Number(item.dataset.studentId));
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("#student-switcher")) {
+      closeStudentSwitcher();
+    }
+  });
   $("#curriculum-close-button").addEventListener("click", closeCurriculumDialog);
   $("#curriculum-cancel-button").addEventListener("click", closeCurriculumDialog);
   $("#curriculum-preview-button").addEventListener("click", previewCurriculumSwitch);
   $("#curriculum-confirm-button").addEventListener("click", continueCurriculumConfirm);
   $("#curriculum-execute-button").addEventListener("click", executeCurriculumSwitch);
+  $("#curriculum-rollback-button").addEventListener("click", rollbackCurriculumSwitch);
   $("#curriculum-stay-button").addEventListener("click", () =>
     finishCurriculumSwitch("settings")
   );
@@ -8909,6 +10056,23 @@ function bindEvents() {
   $("#curriculum-dialog").addEventListener("cancel", (event) => {
     event.preventDefault();
     closeCurriculumDialog();
+  });
+  $("#cross-grade-close-button").addEventListener("click", () =>
+    settleCrossGradePrompt(null)
+  );
+  $("#cross-grade-cancel-button").addEventListener("click", () =>
+    settleCrossGradePrompt(null)
+  );
+  $("#cross-grade-confirm-button").addEventListener("click", submitCrossGradePrompt);
+  $("#cross-grade-reason").addEventListener("input", updateCrossGradeConfirmState);
+  $("#cross-grade-dialog").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    settleCrossGradePrompt(null);
+  });
+  $("#settings-subjects-student").addEventListener("change", (event) => {
+    loadSubjectSettings(Number(event.target.value)).catch((error) =>
+      showToast(error.message, true)
+    );
   });
   $("#curriculum-history-filter").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -9536,6 +10700,11 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("#student-switcher-menu")?.hidden) {
+      event.preventDefault();
+      closeStudentSwitcher({ restoreFocus: true });
+      return;
+    }
     if (
       event.key === "Escape" &&
       state.reviewFocusMode &&
@@ -9563,6 +10732,7 @@ async function init() {
   bindEvents();
   try {
     await loadBootstrap();
+    await loadFamilyContext({ silent: true });
     const refresh = await refreshAll();
     if (!refresh.ok) {
       showToast("部分页面数据加载失败，请刷新重试。", true);

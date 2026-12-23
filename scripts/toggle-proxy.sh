@@ -2,10 +2,10 @@
 set -euo pipefail
 
 readonly marker="# Managed by scripts/toggle-proxy.sh"
-readonly profile_file="/etc/profile.d/student-study-ai-agent-proxy.sh"
-readonly docker_dropin="/etc/systemd/system/docker.service.d/90-student-study-ai-agent-proxy.conf"
-readonly k3s_dropin="/etc/systemd/system/k3s.service.d/90-student-study-ai-agent-proxy.conf"
-readonly k3s_agent_dropin="/etc/systemd/system/k3s-agent.service.d/90-student-study-ai-agent-proxy.conf"
+readonly profile_file="/etc/profile.d/xiaoan-backend-proxy.sh"
+readonly docker_dropin="/etc/systemd/system/docker.service.d/90-xiaoan-backend-proxy.conf"
+readonly k3s_dropin="/etc/systemd/system/k3s.service.d/90-xiaoan-backend-proxy.conf"
+readonly k3s_agent_dropin="/etc/systemd/system/k3s-agent.service.d/90-xiaoan-backend-proxy.conf"
 readonly default_no_proxy="localhost,127.0.0.1,::1,192.168.1.0/24,10.42.0.0/16,10.43.0.0/16,.svc,.cluster.local"
 managed_files=()
 active_units=()

@@ -5,7 +5,10 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { createRepository } from "./database.js";
+import {
+  createRepository,
+  runWithTenantContext
+} from "./database.js";
 import { createLearningTools } from "./tools/index.js";
 import {
   createDiagnosisAgent,
@@ -40,6 +43,16 @@ import { selectDailyQuote } from "./eink/dashboard.js";
 import { buildHomeSummary } from "./home-summary.js";
 import { buildOpenApiDocument } from "./openapi.js";
 import {
+  resolvePlatformAdminContext,
+  resolveRequestTenantContext
+} from "./security/tenant-context.js";
+import { createAuthService } from "./security/auth-service.js";
+import { createDeviceService } from "./security/device-service.js";
+import {
+  renderPairingQrFrame,
+  renderPairingQrSvg
+} from "./security/device-pairing-qr.js";
+import {
   createInternalOcrTextExtractorFromEnvironment,
   createQuestionScannerFromEnvironment,
   QuestionScanError
@@ -65,6 +78,11 @@ import {
   parseDateKey as parseVocabDateKey,
   toDateKey
 } from "./vocab/schedule.js";
+import { createLearningService } from "./learning/service.js";
+import { createLearningHttpHandlers } from "./learning/http.js";
+import { createLearningPageService } from "./learning/pages.js";
+import { createCompanionMemoryService } from "./companion/memory-service.js";
+import { createCompanionHttpHandlers } from "./companion/http.js";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, "..");
@@ -85,6 +103,24 @@ const attachmentsDirectory = process.env.ATTACHMENTS_DIR
 const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
+const authService = createAuthService({ repository });
+const deviceService = createDeviceService({
+  repository,
+  webBaseUrl:
+    process.env.PUBLIC_WEB_URL ||
+    process.env.XIAOAN_WEB_URL ||
+    "http://192.168.1.66"
+});
+if (
+  process.env.PLATFORM_ADMIN_LOGIN &&
+  process.env.PLATFORM_ADMIN_PASSWORD
+) {
+  await authService.ensurePlatformAdmin({
+    loginName: process.env.PLATFORM_ADMIN_LOGIN,
+    password: process.env.PLATFORM_ADMIN_PASSWORD,
+    role: "admin"
+  });
+}
 const vocabStore = createVocabStore(repository.db);
 const vocabAudioCatalog = new VocabAudioCatalog({
   rootDir: vocabAudioDirectory
@@ -98,6 +134,20 @@ const einkPageService = new EinkPageService({
   repository,
   attachmentStore,
   vocabStore
+});
+const learningService = createLearningService({ repository });
+const learningPageService = createLearningPageService({ repository });
+const learningHttpHandlers = createLearningHttpHandlers({
+  service: learningService,
+  pageService: learningPageService,
+  vocabAudioCatalog,
+  serveAudioAsset,
+  agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
+});
+const companionMemoryService = createCompanionMemoryService({ repository });
+const companionHttpHandlers = createCompanionHttpHandlers({
+  memoryService: companionMemoryService,
+  agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
 });
 const internalOcrTextExtractor =
   createInternalOcrTextExtractorFromEnvironment(process.env);
@@ -331,6 +381,12 @@ function parseId(value) {
   return id;
 }
 
+function requireQuestionScanAccess(scanId) {
+  const scan = repository.getQuestionScan(scanId);
+  if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
+  return scan;
+}
+
 function parseQuestionTagLimit(value) {
   if (value === null) return 20;
   const text = String(value);
@@ -431,6 +487,55 @@ function currentVocabStudentId() {
   const student = repository.getStudent();
   if (!student) throw new HttpError(400, "缺少默认学生，无法使用字词模块");
   return student.id;
+}
+
+function requireFamilyStudent(studentId) {
+  const student = repository.getStudent(parseId(studentId));
+  if (!student) {
+    throw new HttpError(404, "家庭中没有这个孩子", {
+      code: "STUDENT_NOT_FOUND"
+    });
+  }
+  return student;
+}
+
+function buildSubjectBooks(student) {
+  const mathTextbooks = repository
+    .getTextbooks({ selectable: true })
+    .filter((textbook) => textbook.subject === "math");
+  const chinese = vocabStore.listTextbooks({
+    studentId: student.id,
+    subject: "chinese"
+  });
+  const english = vocabStore.listTextbooks({
+    studentId: student.id,
+    subject: "english"
+  });
+  return {
+    student,
+    subjects: {
+      math: {
+        subject: "math",
+        currentTextbookId: student.textbookId ?? null,
+        currentTextbook: student.textbook,
+        textbooks: mathTextbooks
+      },
+      chinese: {
+        subject: "chinese",
+        currentTextbookId: chinese.currentTextbookId,
+        isDefault: chinese.isDefault,
+        textbooks: chinese.textbooks.filter(
+          (textbook) => textbook.kind === "textbook"
+        )
+      },
+      english: {
+        subject: "english",
+        currentTextbookId: english.currentTextbookId,
+        isDefault: english.isDefault,
+        textbooks: english.textbooks
+      }
+    }
+  };
 }
 
 function parseVocabSubject(value) {
@@ -606,6 +711,16 @@ function parseVocabEntry(subject, raw) {
     exampleEn: optionalText(raw.exampleEn, 500),
     exampleZh: optionalText(raw.exampleZh, 500),
     pinyinInBook: optionalText(raw.pinyinInBook, 100),
+    dictationWord:
+      subject === "chinese" &&
+      (raw.dictationWord !== undefined || raw.dictation_word !== undefined)
+        ? optionalText(raw.dictationWord ?? raw.dictation_word, 20)
+        : undefined,
+    dictationPinyin:
+      subject === "chinese" &&
+      (raw.dictationPinyin !== undefined || raw.dictation_pinyin !== undefined)
+        ? optionalText(raw.dictationPinyin ?? raw.dictation_pinyin, 100)
+        : undefined,
     unitId: parseVocabOptionalId(raw.unitId),
     lessonId: parseVocabOptionalId(raw.lessonId),
     listType:
@@ -963,6 +1078,19 @@ async function handleApi(request, response, url) {
   const canonicalPathname = canonicalApiPathname(url.pathname);
   if (canonicalPathname !== url.pathname) url.pathname = canonicalPathname;
 
+  request.tenantContext = resolveRequestTenantContext({
+    repository,
+    headers: request.headers,
+    allowDefaultFamily: false
+  });
+
+  return runWithTenantContext(request.tenantContext, () =>
+    handleTenantApi(request, response, url)
+  );
+}
+
+async function handleTenantApi(request, response, url) {
+
   if (
     (request.method === "GET" || request.method === "HEAD") &&
     API_DOC_REDIRECTS.has(url.pathname)
@@ -990,6 +1118,13 @@ async function handleApi(request, response, url) {
     );
   }
 
+  if (await learningHttpHandlers.handleBrowser(request, response, url)) {
+    return;
+  }
+  if (await companionHttpHandlers.handleBrowser(request, response, url)) {
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/api/health") {
     const build = await getBuildInfo();
     return sendJson(response, 200, {
@@ -1007,6 +1142,636 @@ async function handleApi(request, response, url) {
         feedbackCalendar: true
       }
     });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/setup") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      await authService.setupDefaultOwner({
+        loginName: body.loginName,
+        password: body.password
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/register") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      await authService.registerFamily({
+        inviteCode: body.inviteCode,
+        familyName: body.familyName,
+        loginName: body.loginName,
+        password: body.password,
+        childName: body.childName,
+        childGrade: body.childGrade
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/login") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      await authService.loginFamily({
+        loginName: body.loginName,
+        password: body.password
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/auth/logout") {
+    const token = request.headers["x-family-session"];
+    return sendJson(response, 200, {
+      revoked: authService.logoutFamily(token)
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/devices/pair") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.pairDevice({
+        code: body.code,
+        name: body.name,
+        kind: body.kind
+      })
+    );
+  }
+
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/devices/pairing-claims"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.createPairingClaim({
+        name: body.name,
+        kind: body.kind,
+        ttlMs:
+          body.ttlMinutes === undefined
+            ? undefined
+            : Number(body.ttlMinutes) * 60 * 1000
+      })
+    );
+  }
+
+  const pairingClaimQrMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)$/
+  );
+  if (
+    pairingClaimQrMatch &&
+    request.method === "GET" &&
+    url.searchParams.get("format") === "svg"
+  ) {
+    const payload = deviceService.pairingClaimQrPayload(
+      pairingClaimQrMatch[1]
+    );
+    const body = Buffer.from(renderPairingQrSvg(payload), "utf8");
+    response.writeHead(200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    response.end(body);
+    return;
+  }
+
+  const pairingClaimPageMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/page$/
+  );
+  if (pairingClaimPageMatch && request.method === "GET") {
+    const authorized = deviceService.authorizePairingClaimPage({
+      claimId: pairingClaimPageMatch[1],
+      pollSecret: request.headers["x-pairing-claim-secret"]
+    });
+    const body = renderPairingQrFrame(authorized.qrPayload);
+    response.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": body.length,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Layout-Version": "m1-pairing-v1"
+    });
+    response.end(body);
+    return;
+  }
+
+  const pairingClaimPollMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/claim$/
+  );
+  if (pairingClaimPollMatch && request.method === "POST") {
+    const body = await readJson(request);
+    const result = deviceService.claimPairingClaim({
+      claimId: pairingClaimPollMatch[1],
+      pollSecret: body.pollSecret
+    });
+    return sendJson(
+      response,
+      result.status === "pending" ? 202 : 201,
+      result
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/devices/me") {
+    return sendJson(
+      response,
+      200,
+      deviceService.getDeviceProfile(request.tenantContext)
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/devices/heartbeat") {
+    return sendJson(
+      response,
+      200,
+      deviceService.heartbeat(request.tenantContext)
+    );
+  }
+
+  if (
+    !url.pathname.startsWith("/api/admin/") &&
+    url.pathname !== "/api/operations/metrics" &&
+    !request.tenantContext
+  ) {
+    throw new HttpError(401, "请先登录家长账号", {
+      code: "TENANT_CONTEXT_REQUIRED"
+    });
+  }
+
+  if (
+    request.tenantContext?.source === "device_token" &&
+    (url.pathname === "/api/family" ||
+      url.pathname.startsWith("/api/family/"))
+  ) {
+    throw new HttpError(403, "设备令牌不能访问家庭管理接口", {
+      code: "DEVICE_SCOPE_DENIED"
+    });
+  }
+
+  if (
+    request.tenantContext?.source === "device_token" &&
+    request.method !== "GET" &&
+    url.pathname !== "/api/devices/heartbeat"
+  ) {
+    throw new HttpError(403, "设备令牌只允许读取学习数据", {
+      code: "DEVICE_READ_ONLY"
+    });
+  }
+
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/family/devices/pairing-codes"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      deviceService.issuePairingCode(request.tenantContext, {
+        studentId: parseId(body.studentId),
+        ttlMs:
+          body.ttlMinutes === undefined
+            ? undefined
+            : Number(body.ttlMinutes) * 60 * 1000
+      })
+    );
+  }
+
+  const pairingClaimParentMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)$/
+  );
+  if (
+    pairingClaimParentMatch &&
+    request.method === "GET"
+  ) {
+    return sendJson(
+      response,
+      200,
+      deviceService.inspectPairingClaim(
+        request.tenantContext,
+        pairingClaimParentMatch[1]
+      )
+    );
+  }
+  const pairingClaimApproveParentMatch = url.pathname.match(
+    /^\/api\/devices\/pairing-claims\/(claim_[A-Za-z0-9_-]+)\/approve$/
+  );
+  if (
+    pairingClaimApproveParentMatch &&
+    request.method === "POST"
+  ) {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      deviceService.approvePairingClaim(
+        request.tenantContext,
+        pairingClaimApproveParentMatch[1],
+        { studentId: parseId(body.studentId) }
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/devices") {
+    return sendJson(
+      response,
+      200,
+      deviceService.listDevices(request.tenantContext)
+    );
+  }
+
+  const familyDeviceMatch = url.pathname.match(
+    /^\/api\/family\/devices\/(\d+)$/
+  );
+  if (familyDeviceMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      deviceService.rebindDevice(
+        request.tenantContext,
+        parseId(familyDeviceMatch[1]),
+        { studentId: parseId(body.studentId) }
+      )
+    );
+  }
+
+  const familyDeviceRevokeMatch = url.pathname.match(
+    /^\/api\/family\/devices\/(\d+)\/revoke$/
+  );
+  if (familyDeviceRevokeMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      deviceService.revokeDevice(
+        request.tenantContext,
+        parseId(familyDeviceRevokeMatch[1])
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family") {
+    return sendJson(
+      response,
+      200,
+      authService.getFamilyOverview(request.tenantContext)
+    );
+  }
+
+  if (request.method === "PATCH" && url.pathname === "/api/family") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.updateFamily(request.tenantContext, {
+        name: body.name
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/current-student") {
+    const currentStudent = authService.getCurrentStudent(
+      request.tenantContext
+    );
+    return sendJson(response, 200, {
+      currentStudent,
+      currentStudentId: currentStudent.id,
+      students: repository.listFamilyStudentsWithOptions(
+        request.tenantContext.familyId
+      )
+    });
+  }
+
+  if (request.method === "PUT" && url.pathname === "/api/family/current-student") {
+    const body = await readJson(request);
+    const result = authService.switchCurrentStudent(
+      request.tenantContext,
+      parseId(body.studentId)
+    );
+    return sendJson(response, 200, {
+      previousStudentId: result.before?.id ?? null,
+      currentStudentId: result.after.id,
+      currentStudent: result.after
+    });
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/students") {
+    return sendJson(
+      response,
+      200,
+      authService.getFamilyOverview(request.tenantContext).students
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/family/students") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      authService.createChild(request.tenantContext, {
+        name: body.name,
+        grade: body.grade
+      })
+    );
+  }
+
+  const familyStudentMatch = url.pathname.match(
+    /^\/api\/family\/students\/(\d+)$/
+  );
+  if (familyStudentMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.updateChild(request.tenantContext, parseId(familyStudentMatch[1]), {
+        name: body.name,
+        grade: body.grade,
+        status: body.status
+      })
+    );
+  }
+
+  const familyStudentArchiveMatch = url.pathname.match(
+    /^\/api\/family\/students\/(\d+)\/archive$/
+  );
+  if (familyStudentArchiveMatch && request.method === "POST") {
+    return sendJson(
+      response,
+      200,
+      authService.archiveChild(
+        request.tenantContext,
+        parseId(familyStudentArchiveMatch[1])
+      )
+    );
+  }
+
+  const familyStudentBooksMatch = url.pathname.match(
+    /^\/api\/family\/students\/(\d+)\/subject-books$/
+  );
+  if (familyStudentBooksMatch && request.method === "GET") {
+    const student = requireFamilyStudent(familyStudentBooksMatch[1]);
+    return sendJson(response, 200, buildSubjectBooks(student));
+  }
+  if (familyStudentBooksMatch && request.method === "PUT") {
+    const body = await readJson(request);
+    const student = requireFamilyStudent(familyStudentBooksMatch[1]);
+    const subject = String(body.subject || "").trim();
+    if (subject === "math") {
+      const result = authService.assignChildMathTextbook(
+        request.tenantContext,
+        student.id,
+        {
+          textbookId: (() => {
+            try {
+              return parseId(body.textbookId);
+            } catch {
+              throw new HttpError(400, "请选择数学教材", {
+                code: "MATH_TEXTBOOK_REQUIRED"
+              });
+            }
+          })(),
+          confirmCrossGrade: body.confirmCrossGrade === true,
+          gradeChangeReason: optionalText(body.gradeChangeReason, 200)
+        }
+      );
+      return sendJson(response, 200, {
+        ...buildSubjectBooks(result.after),
+        gradeChange: result.gradeChange
+      });
+    }
+    if (subject !== "chinese" && subject !== "english") {
+      throw new HttpError(400, "subject 只能是 math、chinese 或 english");
+    }
+    const field = subject === "chinese" ? "chineseTextbookId" : "englishTextbookId";
+    if (!Object.hasOwn(body, "textbookId")) {
+      throw new HttpError(400, "请提供 textbookId");
+    }
+    const textbookId =
+      body.textbookId === null
+        ? null
+        : parseVocabItemId(body.textbookId, "教材编号");
+    const before = vocabStore.getSettings(student.id).textbooks[subject];
+    const settings = vocabStore.updateSettings(student.id, {
+      [field]: textbookId
+    });
+    repository.insertAuditEvent({
+      familyId: request.tenantContext.familyId,
+      actorType: "parent",
+      actorId: request.tenantContext.userId,
+      action: "student.vocab_textbook_selected",
+      targetType: "student",
+      targetId: student.id,
+      before: { subject, textbookId: before },
+      after: { subject, textbookId }
+    });
+    void settings;
+    return sendJson(response, 200, buildSubjectBooks(student));
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/family/audit") {
+    return sendJson(
+      response,
+      200,
+      authService.listFamilyAudit(request.tenantContext, {
+        limit: Number(url.searchParams.get("limit") || 50)
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/login") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      await authService.loginPlatformAdmin({
+        loginName: body.loginName,
+        password: body.password
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/logout") {
+    const token = request.headers["x-platform-session"];
+    return sendJson(response, 200, {
+      revoked: authService.logoutPlatformAdmin(token)
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/invite-codes") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      201,
+      authService.createInviteCode(adminContext, {
+        maxUses: body.maxUses ?? 1,
+        expiresAt: body.expiresAt,
+        ttlDays: body.ttlDays ?? 7
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/admin/invite-codes") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.listInviteCodes(adminContext, {
+        limit: Number(url.searchParams.get("limit") || 50)
+      })
+    );
+  }
+
+  const adminInviteRevokeMatch = url.pathname.match(
+    /^\/api\/admin\/invite-codes\/(\d+)\/revoke$/
+  );
+  if (adminInviteRevokeMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(response, 200, {
+      revoked: authService.revokeInviteCode(
+        adminContext,
+        parseId(adminInviteRevokeMatch[1])
+      )
+    });
+  }
+
+  const adminFamilyQuotaMatch = url.pathname.match(
+    /^\/api\/admin\/families\/(\d+)\/quota$/
+  );
+  if (adminFamilyQuotaMatch && request.method === "PATCH") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.updateFamilyQuota(adminContext, parseId(adminFamilyQuotaMatch[1]), {
+        maxChildren: body.maxChildren
+      })
+    );
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/admin/question-bank") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    if (!body.content || typeof body.content !== "object") {
+      throw new HttpError(400, "题目内容必须是对象");
+    }
+    const subject = parseQuestionSubject(body.subject);
+    return sendJson(
+      response,
+      201,
+      authService.createPublicQuestion(adminContext, {
+        subject,
+        grade: body.grade === undefined ? null : body.grade,
+        content: body.content,
+        textbookAlignments: body.textbookAlignments,
+        contentTags: body.contentTags,
+        source: body.source,
+        copyright: body.copyright,
+        license: body.license
+      })
+    );
+  }
+
+  const adminQuestionVersionMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/versions$/
+  );
+  if (adminQuestionVersionMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    if (!body.content || typeof body.content !== "object") {
+      throw new HttpError(400, "题目内容必须是对象");
+    }
+    return sendJson(
+      response,
+      201,
+      authService.addPublicQuestionVersion(
+        adminContext,
+        parseId(adminQuestionVersionMatch[1]),
+        {
+          content: body.content,
+          status: body.status,
+          source: body.source,
+          copyright: body.copyright,
+          license: body.license
+        }
+      )
+    );
+  }
+
+  const adminQuestionPublishMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/publish$/
+  );
+  if (adminQuestionPublishMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.publishPublicQuestion(
+        adminContext,
+        parseId(adminQuestionPublishMatch[1])
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/question-bank") {
+    const subjectValue = url.searchParams.get("subject");
+    const studentIdValue = url.searchParams.get("studentId");
+    const textbookIdValue = url.searchParams.get("textbookId");
+    const studentId = studentIdValue ? parseId(studentIdValue) : null;
+    if (studentId) requireFamilyStudent(studentId);
+    return sendJson(
+      response,
+      200,
+      repository.listQuestionBankQuestions({
+        scope: url.searchParams.get("scope") || null,
+        subject: subjectValue ? parseQuestionSubject(subjectValue) : null,
+        grade: url.searchParams.get("grade"),
+        studentId,
+        textbookId: textbookIdValue ? parseId(textbookIdValue) : null
+      })
+    );
+  }
+
+  const questionBankMatch = url.pathname.match(
+    /^\/api\/question-bank\/(\d+)$/
+  );
+  if (questionBankMatch && request.method === "GET") {
+    const question = repository.getQuestionBankQuestion(
+      parseId(questionBankMatch[1]),
+      { includeContent: true }
+    );
+    if (!question) throw new HttpError(404, "没有找到这道题目");
+    return sendJson(response, 200, question);
   }
 
   if (request.method === "GET" && url.pathname === "/api/tools") {
@@ -1217,6 +1982,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)\/image$/
   );
   if (scanImageMatch && request.method === "GET") {
+    requireQuestionScanAccess(parseId(scanImageMatch[1]));
     const context = repository.getQuestionScanImageContext(
       parseId(scanImageMatch[1]),
       parseId(scanImageMatch[2])
@@ -1264,6 +2030,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/selection$/
   );
   if (scanSelectionMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanSelectionMatch[1]));
     const body = await readJson(request);
     return sendJson(
       response,
@@ -1282,6 +2049,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/import$/
   );
   if (scanImportMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanImportMatch[1]));
     const body = await readJson(request);
     const idempotencyKey = firstHeaderValue(
       request.headers["idempotency-key"]
@@ -1340,6 +2108,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/analyze$/
   );
   if (scanAnalyzeMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanAnalyzeMatch[1]));
     const body = await readJson(request);
     if (!Array.isArray(body.candidateIds) || !body.candidateIds.length) {
       throw new HttpError(400, "请先勾选要分析的题目");
@@ -1366,6 +2135,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates$/
   );
   if (scanManualCandidateMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanManualCandidateMatch[1]));
     const body = await readJson(request);
     const text = optionalText(body.text, 5000);
     if (!text) throw new HttpError(400, "手工补录必须填写题干");
@@ -1398,6 +2168,7 @@ async function handleApi(request, response, url) {
   );
   if (scanCandidateActionMatch && request.method === "POST") {
     const scanId = parseId(scanCandidateActionMatch[1]);
+    requireQuestionScanAccess(scanId);
     const candidateId = parseId(scanCandidateActionMatch[2]);
     const action = scanCandidateActionMatch[3];
     const body = await readJson(request);
@@ -1469,8 +2240,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/candidates\/(\d+)$/
   );
   if (scanCandidateMatch && request.method === "PATCH") {
-    const scan = repository.getQuestionScan(parseId(scanCandidateMatch[1]));
-    if (!scan) throw new HttpError(404, "没有找到这次扫描任务");
+    requireQuestionScanAccess(parseId(scanCandidateMatch[1]));
     const body = await readJson(request);
     if (Object.hasOwn(body, "reviewStatus")) {
       throw new HttpError(
@@ -1618,6 +2388,7 @@ async function handleApi(request, response, url) {
     /^\/api\/questions\/scans\/(\d+)\/cancel$/
   );
   if (scanCancelMatch && request.method === "POST") {
+    requireQuestionScanAccess(parseId(scanCancelMatch[1]));
     return sendJson(
       response,
       200,
@@ -1655,15 +2426,21 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/curriculum") {
-    return sendJson(response, 200, repository.getCurriculumBaseData());
+    const studentIdParam = url.searchParams.get("studentId");
+    const studentId = studentIdParam ? parseId(studentIdParam) : null;
+    if (studentId) requireFamilyStudent(studentId);
+    return sendJson(response, 200, repository.getCurriculumBaseData(studentId));
   }
 
   if (
     request.method === "GET" &&
     url.pathname === "/api/curriculum/unmapped"
   ) {
-    const student = repository.getStudent();
-    const items = repository.getUnmappedCurriculumMistakes();
+    const studentIdParam = url.searchParams.get("studentId");
+    const studentId = studentIdParam ? parseId(studentIdParam) : null;
+    if (studentId) requireFamilyStudent(studentId);
+    const student = repository.getStudent(studentId);
+    const items = repository.getUnmappedCurriculumMistakes(studentId);
     return sendJson(response, 200, {
       items,
       targetPoints: student?.textbook
@@ -1677,11 +2454,13 @@ async function handleApi(request, response, url) {
     url.pathname === "/api/curriculum/switch/preview"
   ) {
     const body = await readJson(request);
+    const studentId = body.studentId === undefined ? null : parseId(body.studentId);
+    if (studentId) requireFamilyStudent(studentId);
     const targetTextbookId = parseId(body.targetTextbookId);
     return sendJson(
       response,
       200,
-      repository.buildCurriculumSwitchPreview({ targetTextbookId })
+      repository.buildCurriculumSwitchPreview({ studentId, targetTextbookId })
     );
   }
 
@@ -1690,6 +2469,8 @@ async function handleApi(request, response, url) {
     url.pathname === "/api/curriculum/switch/execute"
   ) {
     const body = await readJson(request);
+    const studentId = body.studentId === undefined ? null : parseId(body.studentId);
+    if (studentId) requireFamilyStudent(studentId);
     const idempotencyKey = request.headers["idempotency-key"];
     if (!idempotencyKey) {
       throw new HttpError(400, "切换教材请求缺少幂等键");
@@ -1698,27 +2479,48 @@ async function handleApi(request, response, url) {
       body.mappingChoices && typeof body.mappingChoices === "object"
         ? body.mappingChoices
         : {};
-    return sendJson(
-      response,
-      200,
-      repository.executeCurriculumSwitch({
-        targetTextbookId: parseId(body.targetTextbookId),
-        previewToken: requireText(body.previewToken, "预演凭证", 128),
-        mappingChoices,
-        confirmUnmapped: body.confirmUnmapped === true,
-        idempotencyKey,
-        actor: optionalText(body.actor, 100),
-        confirmer: optionalText(body.confirmer, 100)
-      })
-    );
+    const result = repository.executeCurriculumSwitch({
+      studentId,
+      targetTextbookId: parseId(body.targetTextbookId),
+      previewToken: requireText(body.previewToken, "预演凭证", 128),
+      mappingChoices,
+      confirmUnmapped: body.confirmUnmapped === true,
+      confirmCrossGrade: body.confirmCrossGrade === true,
+      gradeChangeReason: optionalText(body.gradeChangeReason, 200),
+      idempotencyKey,
+      actor: optionalText(body.actor, 100),
+      confirmer: optionalText(body.confirmer, 100)
+    });
+    if (!result.idempotentReplay && !result.alreadyCurrent) {
+      const targetStudentId = result.studentId ?? studentId;
+      repository.insertAuditEvent({
+        familyId: request.tenantContext.familyId,
+        actorType: "parent",
+        actorId: request.tenantContext.userId,
+        action: "student.curriculum_switched",
+        targetType: "student",
+        targetId: targetStudentId,
+        before: { textbookId: result.fromTextbook?.id ?? null },
+        after: {
+          textbookId: result.toTextbook?.id ?? null,
+          gradeChange: result.result?.gradeChange ?? null,
+          switchLogId: result.id
+        }
+      });
+    }
+    return sendJson(response, 200, result);
   }
 
   if (request.method === "GET" && url.pathname === "/api/curriculum/switches") {
     const mistakeId = url.searchParams.get("mistakeId");
+    const studentIdParam = url.searchParams.get("studentId");
+    const studentId = studentIdParam ? parseId(studentIdParam) : null;
+    if (studentId) requireFamilyStudent(studentId);
     return sendJson(
       response,
       200,
       repository.getCurriculumSwitchLogs({
+        studentId,
         mistakeId: mistakeId ? parseId(mistakeId) : null,
         limit: Number(url.searchParams.get("limit") || 20)
       })
@@ -1730,6 +2532,8 @@ async function handleApi(request, response, url) {
   );
   if (curriculumResolveMatch && request.method === "POST") {
     const body = await readJson(request);
+    const studentId = body.studentId === undefined ? null : parseId(body.studentId);
+    if (studentId) requireFamilyStudent(studentId);
     const idempotencyKey = request.headers["idempotency-key"];
     if (!idempotencyKey) {
       throw new HttpError(400, "未映射处理请求缺少幂等键");
@@ -1738,6 +2542,7 @@ async function handleApi(request, response, url) {
       response,
       200,
       repository.assignMistakeCurriculum({
+        studentId,
         mistakeId: parseId(curriculumResolveMatch[1]),
         targetCurriculumPointId: parseId(body.targetCurriculumPointId),
         idempotencyKey,
@@ -1982,6 +2787,15 @@ async function handleApi(request, response, url) {
   }
 
   if (request.method === "GET" && url.pathname === "/api/operations/metrics") {
+    if (request.tenantContext) {
+      throw new HttpError(403, "运行指标仅平台管理员可访问", {
+        code: "PLATFORM_ADMIN_REQUIRED"
+      });
+    }
+    resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
     const to = url.searchParams.get("to")
       ? new Date(url.searchParams.get("to"))
       : new Date();
@@ -2209,9 +3023,10 @@ async function handleApi(request, response, url) {
   ) {
     const subject = parseVocabSubject(url.searchParams.get("subject"));
     const itemId = parseVocabItemId(url.searchParams.get("id"), "词条编号");
+    const studentId = currentVocabStudentId();
     let item;
     try {
-      item = vocabStore.getItem(currentVocabStudentId(), itemId);
+      item = vocabStore.getItem(studentId, itemId);
     } catch {
       throw new HttpError(404, "没有找到这个听写词条", {
         code: "AUDIO_ITEM_NOT_FOUND"
@@ -2222,7 +3037,12 @@ async function handleApi(request, response, url) {
         code: "AUDIO_ITEM_SUBJECT_MISMATCH"
       });
     }
-    const asset = await vocabAudioCatalog.resolve(subject, item.term, "ogg");
+    const audioTerm = vocabStore.dictationAudioTerm(
+      studentId,
+      subject,
+      itemId
+    );
+    const asset = await vocabAudioCatalog.resolve(subject, audioTerm, "ogg");
     if (!asset) {
       throw new HttpError(404, "该词条没有可用的 OGG 音频", {
         code: "AUDIO_NOT_FOUND"
@@ -2348,18 +3168,26 @@ async function handleApi(request, response, url) {
     const startBounds = dayBounds(startDate);
     const endBounds = dayBounds(endDate);
     const student = repository.getStudent();
+    const report = repository.buildWeeklyReport({
+      from: startBounds.from,
+      to: endBounds.to,
+      knowledgePoint: optionalKnowledgePoint(
+        url.searchParams.get("knowledgePoint")
+      ),
+      at: new Date().toISOString(),
+      studentId: student?.id || null
+    });
+    const learningV2 = learningService.buildWeeklyReport(
+      request.tenantContext,
+      {
+        from: startBounds.from,
+        to: endBounds.to
+      }
+    );
     return sendJson(
       response,
       200,
-      repository.buildWeeklyReport({
-        from: startBounds.from,
-        to: endBounds.to,
-        knowledgePoint: optionalKnowledgePoint(
-          url.searchParams.get("knowledgePoint")
-        ),
-        at: new Date().toISOString(),
-        studentId: student?.id || null
-      })
+      { ...report, learningV2 }
     );
   }
 
@@ -2753,7 +3581,9 @@ async function handleApi(request, response, url) {
             lessonId,
             listType,
             pinyinInBook: entry.pinyinInBook || entry.pinyin,
-            position
+            position,
+            dictationWord: entry.dictationWord,
+            dictationPinyin: entry.dictationPinyin
           });
         }
       } else {
@@ -3156,6 +3986,19 @@ async function handleApi(request, response, url) {
       patch.listType = parseVocabListType(subject, body.listType);
       hasField = true;
     }
+    if (
+      subject === "chinese" &&
+      (Object.hasOwn(body, "dictationWord") ||
+        Object.hasOwn(body, "dictationPinyin"))
+    ) {
+      if (Object.hasOwn(body, "dictationWord")) {
+        patch.dictationWord = optionalText(body.dictationWord, 20) || "";
+      }
+      if (Object.hasOwn(body, "dictationPinyin")) {
+        patch.dictationPinyin = optionalText(body.dictationPinyin, 100) || "";
+      }
+      hasField = true;
+    }
     if (!hasField) {
       throw new HttpError(400, "请提供要修改的字段");
     }
@@ -3447,10 +4290,15 @@ async function handleApi(request, response, url) {
     /^\/api\/mistakes\/(\d+)\/attempts$/
   );
   if (attemptMatch && request.method === "POST") {
+    const mistakeId = parseId(attemptMatch[1]);
+    const mistake = repository.getMistake(mistakeId, {
+      includeSolution: false
+    });
+    if (!mistake) throw new HttpError(404, "没有找到这道错题");
     const body = await readJson(request);
     const answers = parseAttemptAnswers(body.answers);
     const result = await tutoringAgent.submitAttempt({
-      mistakeId: parseId(attemptMatch[1]),
+      mistakeId,
       answer: optionalText(body.answer),
       answers,
       independent:
@@ -3461,7 +4309,7 @@ async function handleApi(request, response, url) {
     if (reviewSessionId) {
       markReviewSessionAnswered(
         reviewSessionId,
-        parseId(attemptMatch[1])
+        mistakeId
       );
     }
     return sendJson(response, 200, result);
@@ -3698,6 +4546,12 @@ const server = http.createServer(async (request, response) => {
   const url = new URL(request.url || "/", `http://${request.headers.host}`);
   try {
     if (
+      url.pathname.startsWith("/internal/v1/learning/")
+    ) {
+      await learningHttpHandlers.handleInternal(request, response, url);
+    } else if (url.pathname.startsWith("/internal/v1/companion/")) {
+      await companionHttpHandlers.handleInternal(request, response, url);
+    } else if (
       url.pathname.startsWith("/api/") ||
       API_DOC_REDIRECTS.has(url.pathname)
     ) {

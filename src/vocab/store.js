@@ -9,6 +9,10 @@ import {
   scheduleNewItem,
   toDateKey
 } from "./schedule.js";
+import {
+  loadChineseOccurrenceRows,
+  planChineseDictationRows
+} from "./chinese-dictation.js";
 
 const nowIso = () => new Date().toISOString();
 
@@ -29,7 +33,9 @@ const ITEM_SELECT = `
          z.pinyin_primary AS zh_pinyin, z.meaning AS zh_meaning,
          e.term AS en_term, e.phonetic AS en_phonetic, e.pos AS en_pos,
          e.meaning_zh AS en_meaning,
-         o.pinyin_in_book AS occurrence_pinyin
+         o.pinyin_in_book AS occurrence_pinyin,
+         o.dictation_word AS occurrence_dictation_word,
+         o.dictation_pinyin AS occurrence_dictation_pinyin
   FROM vocab_items i
   LEFT JOIN zh_terms z ON z.id = i.term_id AND i.subject = 'chinese'
   LEFT JOIN en_terms e ON e.id = i.term_id AND i.subject = 'english'
@@ -67,7 +73,9 @@ function mapItem(row) {
     lastReviewedAt: row.last_reviewed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    occurrencePinyin: row.occurrence_pinyin || null
+    occurrencePinyin: row.occurrence_pinyin || null,
+    occurrenceDictationWord: row.occurrence_dictation_word || null,
+    occurrenceDictationPinyin: row.occurrence_dictation_pinyin || null
   };
 }
 
@@ -103,7 +111,9 @@ function mapAttribution(row) {
     lessonName: row.lesson_name ?? null,
     lessonPosition: row.lesson_position ?? null,
     listType: row.list_type,
-    position: row.position
+    position: row.position,
+    dictationWord: row.dictation_word ?? null,
+    dictationPinyin: row.dictation_pinyin ?? null
   };
 }
 
@@ -202,6 +212,61 @@ export function createVocabStore(db) {
       isDefault: !current,
       textbooks
     };
+  }
+
+  function chineseDictationPlanForStudent(studentId) {
+    const resolved = resolveTextbook(studentId, "chinese");
+    if (!resolved.textbookId) {
+      return {
+        textbookId: null,
+        rows: [],
+        planned: [],
+        classifications: [],
+        byOccurrenceId: new Map(),
+        firstByTermId: new Map()
+      };
+    }
+    const rows = loadChineseOccurrenceRows(db, resolved.textbookId);
+    return {
+      textbookId: resolved.textbookId,
+      rows,
+      ...planChineseDictationRows(rows)
+    };
+  }
+
+  function dictationDefaults(item) {
+    return {
+      dictationTarget: item.term,
+      dictationWord: item.term,
+      dictationPinyin: item.occurrencePinyin || item.pinyin || item.term,
+      dictationDisplay: item.term,
+      dictationGrouped: false
+    };
+  }
+
+  function applyChineseDictationToItems(studentId, items) {
+    const plan = chineseDictationPlanForStudent(studentId);
+    return items.flatMap((item) => {
+      const classification =
+        (item.sourceOccurrenceId &&
+          plan.byOccurrenceId.get(Number(item.sourceOccurrenceId))) ||
+        plan.firstByTermId.get(Number(item.termId));
+      if (!classification) {
+        return [{ ...item, ...dictationDefaults(item) }];
+      }
+      if (classification.dictationSkipped) return [];
+      return [
+        {
+          ...item,
+          dictationTarget: classification.dictationTarget,
+          dictationWord: classification.dictationWord,
+          dictationPinyin: classification.dictationPinyin,
+          dictationDisplay: classification.dictationDisplay,
+          dictationGrouped: classification.dictationGrouped,
+          dictationOccurrenceId: classification.occurrence_id
+        }
+      ];
+    });
   }
 
   function listTextbooks({ studentId, subject }) {
@@ -374,7 +439,12 @@ export function createVocabStore(db) {
       unitName: location.unitName,
       lessonId: location.lessonId,
       lessonName: location.lessonName,
-      listType: location.listType
+      listType: location.listType,
+      dictationTarget: row.dictationTarget || null,
+      dictationWord: row.dictationWord || null,
+      dictationPinyin: row.dictationPinyin || null,
+      dictationDisplay: row.dictationDisplay || null,
+      dictationGrouped: row.dictationGrouped === true
     };
   }
 
@@ -597,7 +667,25 @@ export function createVocabStore(db) {
       );
     }
 
-    const words = subjectBookWords(studentId, subject, textbookId);
+    const rawWords = subjectBookWords(studentId, subject, textbookId);
+    let words = rawWords;
+    if (subject === "chinese") {
+      const occurrenceRowsForBook = loadChineseOccurrenceRows(db, textbookId);
+      const plan = planChineseDictationRows(occurrenceRowsForBook);
+      words = rawWords.flatMap((candidate) => {
+        const classification = plan.byOccurrenceId.get(
+          Number(candidate.row.occurrence_id)
+        );
+        if (classification?.dictationSkipped) return [];
+        return [
+          {
+            ...candidate,
+            row: { ...candidate.row, ...(classification || {}) },
+            dictation: classification || null
+          }
+        ];
+      });
+    }
     const allItems = words.map(({ item }) => item).filter(Boolean);
     const learnedIds = learnedItemIds(studentId, subject);
     const newItems = words.filter(
@@ -667,10 +755,14 @@ export function createVocabStore(db) {
 
     const mapTrainingItem = (candidate) => {
       const mapped = mapBookWord(candidate);
+      const display = mapped.dictationDisplay || mapped.word || mapped.term;
       return {
         ...mapped,
-        word: mapped.term,
-        pinyin: mapped.pinyin || "",
+        word: display,
+        targetTerm: mapped.dictationTarget || mapped.term,
+        dictationWord: mapped.dictationWord || mapped.term,
+        dictationDisplay: display,
+        pinyin: mapped.dictationPinyin || mapped.pinyin || "",
         phonetic: mapped.phonetic || "",
         meaning: mapped.meaning || ""
       };
@@ -919,7 +1011,9 @@ export function createVocabStore(db) {
     lessonId = null,
     listType,
     pinyinInBook = "",
-    position = 0
+    position = 0,
+    dictationWord = undefined,
+    dictationPinyin = undefined
   }) {
     const existing = db
       .prepare(
@@ -930,19 +1024,30 @@ export function createVocabStore(db) {
       .get(termId, textbookId, unitId, lessonId, listType);
     const timestamp = nowIso();
     if (existing) {
+      const updates = ["lesson_id = ?", "pinyin_in_book = ?", "position = ?"];
+      const params = [lessonId, pinyinInBook, position];
+      if (dictationWord !== undefined) {
+        updates.push("dictation_word = ?");
+        params.push(dictationWord);
+      }
+      if (dictationPinyin !== undefined) {
+        updates.push("dictation_pinyin = ?");
+        params.push(dictationPinyin);
+      }
       db.prepare(
         `UPDATE zh_occurrences
-         SET lesson_id = ?, pinyin_in_book = ?, position = ?, updated_at = ?
+         SET ${updates.join(", ")}, updated_at = ?
          WHERE id = ?`
-      ).run(lessonId, pinyinInBook, position, timestamp, existing.id);
+      ).run(...params, timestamp, existing.id);
       return Number(existing.id);
     }
     return Number(
       db.prepare(
         `INSERT INTO zh_occurrences
          (term_id, textbook_id, unit_id, lesson_id, list_type, pinyin_in_book,
-          position, review_status, source_key, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'unreviewed', '', ?, ?)`
+          position, dictation_word, dictation_pinyin, review_status, source_key,
+          created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unreviewed', '', ?, ?)`
       ).run(
         termId,
         textbookId,
@@ -951,6 +1056,8 @@ export function createVocabStore(db) {
         listType,
         pinyinInBook,
         position,
+        dictationWord ?? "",
+        dictationPinyin ?? "",
         timestamp,
         timestamp
       ).lastInsertRowid
@@ -1403,10 +1510,13 @@ export function createVocabStore(db) {
           !hasTrainingPlan(subject) ||
           Boolean(item.lastReviewedAt)
       );
-      return filterByTextbook(studentId, subject, eligible);
+      const filtered = filterByTextbook(studentId, subject, eligible);
+      return subject === "chinese"
+        ? applyChineseDictationToItems(studentId, filtered)
+        : filtered;
     }
     const attributedBySubject = new Map();
-    return items.filter((item) => {
+    const filtered = items.filter((item) => {
       if (
         item.subject === "english" &&
         hasTrainingPlan("english") &&
@@ -1422,6 +1532,16 @@ export function createVocabStore(db) {
       }
       const attributed = attributedBySubject.get(item.subject);
       return !attributed || attributed.has(item.id);
+    });
+    const chineseById = new Map(
+      applyChineseDictationToItems(
+        studentId,
+        filtered.filter((item) => item.subject === "chinese")
+      ).map((item) => [item.id, item])
+    );
+    return filtered.flatMap((item) => {
+      if (item.subject !== "chinese") return [item];
+      return chineseById.has(item.id) ? [chineseById.get(item.id)] : [];
     });
   }
 
@@ -1476,7 +1596,7 @@ export function createVocabStore(db) {
       mode: item.subject === "english" ? englishMode : undefined,
       term:
         item.subject === "chinese"
-          ? { pinyinPrimary: item.pinyin }
+          ? { pinyinPrimary: item.dictationPinyin || item.pinyin }
           : { term: item.term, meaningZh: item.meaning },
       occurrence:
         item.subject === "chinese"
@@ -1643,6 +1763,9 @@ export function createVocabStore(db) {
     const pinyinColumn = chinese
       ? "o.pinyin_in_book"
       : "'' AS pinyin_in_book";
+    const dictationColumns = chinese
+      ? "o.dictation_word, o.dictation_pinyin"
+      : "'' AS dictation_word, '' AS dictation_pinyin";
     const joinKey = chinese ? "z.id = o.term_id" : "e.id = o.term_id";
     const filters = [];
     const params = [];
@@ -1676,8 +1799,9 @@ export function createVocabStore(db) {
     }
     return db
       .prepare(
-        `SELECT o.id AS occurrence_id, o.term_id, o.unit_id, o.lesson_id,
-                o.list_type, o.position, ${pinyinColumn}, ${termColumns},
+        `SELECT o.id AS occurrence_id, o.term_id, o.textbook_id, o.unit_id,
+                o.lesson_id, o.list_type, o.position, ${pinyinColumn},
+                ${dictationColumns}, ${termColumns},
                 u.title AS unit_name, u.position AS unit_position,
                 l.title AS lesson_name, l.position AS lesson_position
          FROM ${table} o
@@ -1801,6 +1925,8 @@ export function createVocabStore(db) {
       unitName: row.unit_name ?? null,
       lessonId: row.lesson_id,
       lessonName: row.lesson_name ?? null,
+      dictationWord: row.dictation_word || null,
+      dictationPinyin: row.dictation_pinyin || null,
       itemId: itemIdForTerm({
         studentId,
         subject,
@@ -1928,6 +2054,8 @@ export function createVocabStore(db) {
     exampleEn,
     exampleZh,
     listType,
+    dictationWord,
+    dictationPinyin,
     promoteMainMeaning = false
   }) {
     const chinese = subject === "chinese";
@@ -1978,6 +2106,14 @@ export function createVocabStore(db) {
     if (chinese && pinyin !== undefined) {
       occurrenceUpdates.push("pinyin_in_book = ?");
       occurrenceParams.push(pinyin);
+    }
+    if (chinese && dictationWord !== undefined) {
+      occurrenceUpdates.push("dictation_word = ?");
+      occurrenceParams.push(dictationWord);
+    }
+    if (chinese && dictationPinyin !== undefined) {
+      occurrenceUpdates.push("dictation_pinyin = ?");
+      occurrenceParams.push(dictationPinyin);
     }
     if (!chinese) {
       const fields = [
@@ -2157,8 +2293,11 @@ export function createVocabStore(db) {
           term:
             subject === "chinese"
               ? {
-                  pinyinPrimary: row.pinyin_primary,
-                  word: row.word
+                  pinyinPrimary:
+                    row.dictationPinyin ||
+                    row.pinyin_in_book ||
+                    row.pinyin_primary,
+                  word: row.dictationWord || row.word
                 }
               : {
                   term: row.word,
@@ -2166,9 +2305,14 @@ export function createVocabStore(db) {
                 },
           occurrence:
             subject === "chinese"
-              ? { pinyinInBook: row.pinyin_in_book }
+              ? {
+                  pinyinInBook:
+                    row.dictationPinyin || row.pinyin_in_book
+                }
               : undefined
         });
+        const dictationWord =
+          subject === "chinese" ? row.dictationWord || row.word : row.word;
         items.push({
           itemId: item.id,
           termId: item.termId,
@@ -2179,10 +2323,22 @@ export function createVocabStore(db) {
           intervalIndex: item.intervalIndex,
           dueAt: item.dueAt,
           prompt: prompt.prompt,
-          answer: row.word,
+          answer: dictationWord,
+          targetTerm:
+            subject === "chinese"
+              ? row.dictationTarget || row.word
+              : row.word,
+          display:
+            subject === "chinese"
+              ? row.dictationDisplay || row.word
+              : row.word,
+          grouped: subject === "chinese" && row.dictationGrouped === true,
           detail:
             subject === "chinese"
-              ? row.pinyin_in_book || row.pinyin_primary || ""
+              ? row.dictationPinyin ||
+                row.pinyin_in_book ||
+                row.pinyin_primary ||
+                ""
               : row.occurrence_phonetic || row.phonetic || "",
           meaning:
             subject === "chinese"
@@ -2201,7 +2357,15 @@ export function createVocabStore(db) {
         scope: "textbook",
         learned: true
       });
-      for (const item of reviewItems) {
+      const plannedReviewItems =
+        subject === "chinese"
+          ? applyChineseDictationToItems(studentId, reviewItems)
+          : reviewItems;
+      for (const item of plannedReviewItems) {
+        const dictationWord =
+          subject === "chinese"
+            ? item.dictationWord || item.term
+            : item.term;
         items.push({
           itemId: item.id,
           termId: item.termId,
@@ -2212,10 +2376,22 @@ export function createVocabStore(db) {
           intervalIndex: item.intervalIndex,
           dueAt: item.dueAt,
           prompt: reviewPrompt(item, resolvedMode).prompt,
-          answer: item.term || "",
+          answer: dictationWord || "",
+          targetTerm:
+            subject === "chinese"
+              ? item.dictationTarget || item.term
+              : item.term,
+          display:
+            subject === "chinese"
+              ? item.dictationDisplay || item.term
+              : item.term,
+          grouped: subject === "chinese" && item.dictationGrouped === true,
           detail:
             subject === "chinese"
-              ? item.occurrencePinyin || item.pinyin || ""
+              ? item.dictationPinyin ||
+                item.occurrencePinyin ||
+                item.pinyin ||
+                ""
               : item.phonetic || "",
           meaning: item.meaning || ""
         });
@@ -2224,18 +2400,40 @@ export function createVocabStore(db) {
     }
     if (unitId || lessonId) {
       const resolved = resolveTextbook(studentId, subject);
-      const rows = occurrenceRows({
+      const requestedRows = occurrenceRows({
         subject,
         unitId,
         lessonId,
         textbookId: resolved.textbookId
       });
+      let rows = requestedRows;
+      if (subject === "chinese") {
+        const allRows = occurrenceRows({
+          subject,
+          textbookId: resolved.textbookId
+        });
+        const lesson = lessonId
+          ? requireLesson(subject, lessonId, unitId)
+          : null;
+        const scopeRows = lesson
+          ? allRows.filter((row) => row.unit_id === lesson.unit_id)
+          : unitId
+            ? allRows.filter((row) => row.unit_id === unitId)
+            : allRows;
+        const candidateRows = lessonId
+          ? scopeRows.filter((row) => row.lesson_id === lessonId)
+          : scopeRows;
+        rows = planChineseDictationRows(scopeRows, candidateRows).planned;
+      }
       for (const row of rows) {
         const term =
           subject === "chinese"
             ? {
-                pinyinPrimary: row.pinyin_primary,
-                word: row.word
+                pinyinPrimary:
+                  row.dictationPinyin ||
+                  row.pinyin_in_book ||
+                  row.pinyin_primary,
+                word: row.dictationWord || row.word
               }
             : {
                 term: row.word,
@@ -2247,7 +2445,10 @@ export function createVocabStore(db) {
           term,
           occurrence:
             subject === "chinese"
-              ? { pinyinInBook: row.pinyin_in_book }
+              ? {
+                  pinyinInBook:
+                    row.dictationPinyin || row.pinyin_in_book
+                }
               : undefined
         });
         items.push({
@@ -2276,6 +2477,10 @@ export function createVocabStore(db) {
       dailyLimit: settings.dailyLimit
     });
     for (const item of queue.items) {
+      const dictationWord =
+        item.subject === "chinese"
+          ? item.dictationWord || item.term
+          : item.term;
       items.push({
         itemId: item.id,
         termId: item.termId,
@@ -2284,15 +2489,40 @@ export function createVocabStore(db) {
         intervalIndex: item.intervalIndex,
         dueAt: item.dueAt,
         prompt: reviewPrompt(item, resolvedMode).prompt,
-        answer: item.term || "",
+        answer: dictationWord || "",
+        targetTerm:
+          item.subject === "chinese"
+            ? item.dictationTarget || item.term
+            : item.term,
+        display:
+          item.subject === "chinese"
+            ? item.dictationDisplay || item.term
+            : item.term,
+        grouped: item.subject === "chinese" && item.dictationGrouped === true,
         detail:
           item.subject === "chinese"
-            ? item.occurrencePinyin || item.pinyin || ""
+            ? item.dictationPinyin ||
+              item.occurrencePinyin ||
+              item.pinyin ||
+              ""
             : item.phonetic || "",
         meaning: item.meaning || ""
       });
     }
     return { subject, mode: resolvedMode, items };
+  }
+
+  function dictationAudioTerm(studentId, subject, itemId) {
+    const item = mapItem(requireItem(studentId, itemId));
+    if (
+      subject !== "chinese" ||
+      item.subject !== "chinese" ||
+      item.kind !== "char"
+    ) {
+      return item.term;
+    }
+    const planned = applyChineseDictationToItems(studentId, [item])[0];
+    return planned?.dictationWord || item.term;
   }
 
   return {
@@ -2330,6 +2560,7 @@ export function createVocabStore(db) {
     getOccurrence,
     updateOccurrence,
     deleteOccurrence,
-    dictation
+    dictation,
+    dictationAudioTerm
   };
 }

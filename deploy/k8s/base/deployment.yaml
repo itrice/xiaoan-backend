@@ -1,10 +1,10 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: student-study-ai-agent
-  namespace: student-study-ai-agent
+  name: xiaoan-backend
+  namespace: xiaoan-prod
   labels:
-    app.kubernetes.io/name: student-study-ai-agent
+    app.kubernetes.io/name: xiaoan-backend
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -12,11 +12,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: student-study-ai-agent
+      app.kubernetes.io/name: xiaoan-backend
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: student-study-ai-agent
+        app.kubernetes.io/name: xiaoan-backend
     spec:
       securityContext:
         runAsNonRoot: true
@@ -26,7 +26,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       imagePullSecrets:
-        - name: ghcr-pull
+        - name: aliyun-acr-pull
       containers:
         - name: app
           image: __PLATFORM_IMAGE__
@@ -37,9 +37,9 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: student-study-ai-agent-config
+                name: xiaoan-backend-config
             - secretRef:
-                name: student-study-ai-agent-secrets
+                name: xiaoan-backend-secrets
                 optional: true
           volumeMounts:
             - name: data
@@ -83,7 +83,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: student-study-ai-agent-data
+            claimName: xiaoan-backend-data
         - name: vocab-audio
           hostPath:
             path: /home/public/ssaa-data/vocab-audio

@@ -1,19 +1,19 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: student-study-ai-agent
+  name: xiaoan-backend
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
 spec:
   ingressClassName: traefik
   rules:
-    - host: student-study-ai-agent.home.arpa
+    - host: xiaoan-backend.home.arpa
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: student-study-ai-agent
+                name: xiaoan-backend
                 port:
                   name: http

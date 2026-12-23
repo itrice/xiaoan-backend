@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: student-study-ai-agent-dev
+  name: xiaoan-dev
   labels:
-    app.kubernetes.io/name: student-study-ai-agent
+    app.kubernetes.io/name: xiaoan-backend
     app.kubernetes.io/environment: dev

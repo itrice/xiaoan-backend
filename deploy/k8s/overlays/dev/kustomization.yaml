@@ -1,6 +1,6 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: student-study-ai-agent-dev
+namespace: xiaoan-dev
 resources:
   - namespace.yaml
   - ../../base
@@ -10,15 +10,15 @@ patches:
       group: networking.k8s.io
       version: v1
       kind: Ingress
-      name: student-study-ai-agent
+      name: xiaoan-backend
     patch: |-
       - op: replace
         path: /spec/rules/0/host
-        value: student-study-ai-agent-dev.home.arpa
+        value: xiaoan-backend-dev.home.arpa
   - target:
       version: v1
       kind: PersistentVolumeClaim
-      name: student-study-ai-agent-data
+      name: xiaoan-backend-data
     patch: |-
       - op: replace
         path: /spec/resources/requests/storage

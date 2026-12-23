@@ -2,6 +2,7 @@ import {
   processQuestionAnalysis,
   processQuestionScan
 } from "./scan-service.js";
+import { runWithTenantContext } from "../database.js";
 
 export class QuestionScanWorker {
   constructor({
@@ -41,13 +42,25 @@ export class QuestionScanWorker {
           workItem?.operation === "analysis"
             ? processQuestionAnalysis
             : processQuestionScan;
-        return process({
-          repository: this.repository,
-          attachmentStore: this.attachmentStore,
-          scanner: this.scanner,
-          scanId: id,
-          signal: controller.signal
-        });
+        const context = workItem?.familyId
+          ? Object.freeze({
+              familyId: Number(workItem.familyId),
+              studentId: Number(workItem.studentId),
+              userId: null,
+              role: "scan_worker",
+              sessionId: null,
+              source: "scan_worker"
+            })
+          : null;
+        return runWithTenantContext(context, () =>
+          process({
+            repository: this.repository,
+            attachmentStore: this.attachmentStore,
+            scanner: this.scanner,
+            scanId: id,
+            signal: controller.signal
+          })
+        );
       })
       .catch((error) => {
         this.logger.warn?.("[question-scan] 后台任务异常", {

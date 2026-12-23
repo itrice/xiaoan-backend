@@ -1,4 +1,5 @@
 export const SETTINGS_SUBPAGES = Object.freeze([
+  "subjects",
   "textbooks",
   "audit",
   "vocab-chinese",

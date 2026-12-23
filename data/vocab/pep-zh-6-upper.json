@@ -72,7 +72,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 1,
-              "position": 4
+              "position": 4,
+              "dictationWord": "鞭子",
+              "dictationPinyin": "biān zi"
             },
             {
               "term": "裳",
@@ -90,7 +92,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 1,
-              "position": 6
+              "position": 6,
+              "dictationWord": "马蹄",
+              "dictationPinyin": "mǎ tí"
             },
             {
               "term": "腐",
@@ -99,7 +103,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 1,
-              "position": 7
+              "position": 7,
+              "dictationWord": "腐烂",
+              "dictationPinyin": "fǔ làn"
             },
             {
               "term": "貌",
@@ -126,7 +132,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 1,
-              "position": 10
+              "position": 10,
+              "dictationWord": "稍微",
+              "dictationPinyin": "shāo wēi"
             },
             {
               "term": "缀",
@@ -135,7 +143,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 2,
-              "position": 1
+              "position": 1,
+              "dictationWord": "点缀",
+              "dictationPinyin": "diǎn zhuì"
             },
             {
               "term": "窥",
@@ -144,7 +154,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 2,
-              "position": 2
+              "position": 2,
+              "dictationWord": "窥视",
+              "dictationPinyin": "kuī shì"
             },
             {
               "term": "紫",
@@ -153,7 +165,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 2,
-              "position": 3
+              "position": 3,
+              "dictationWord": "紫色",
+              "dictationPinyin": "zǐ sè"
             },
             {
               "term": "潇",
@@ -180,7 +194,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 2,
-              "position": 6
+              "position": 6,
+              "dictationWord": "屋檐",
+              "dictationPinyin": "wū yán"
             },
             {
               "term": "浊",
@@ -207,7 +223,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 2,
-              "position": 9
+              "position": 9,
+              "dictationWord": "簇拥",
+              "dictationPinyin": "cù yōng"
             },
             {
               "term": "遮",
@@ -234,7 +252,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 3,
-              "position": 1
+              "position": 1,
+              "dictationWord": "品德",
+              "dictationPinyin": "pǐn dé"
             },
             {
               "term": "暮",
@@ -243,7 +263,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 3,
-              "position": 2
+              "position": 2,
+              "dictationWord": "暮色",
+              "dictationPinyin": "mù sè"
             },
             {
               "term": "旷",
@@ -252,7 +274,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 3,
-              "position": 3
+              "position": 3,
+              "dictationWord": "空旷",
+              "dictationPinyin": "kōng kuàng"
             },
             {
               "term": "鹊",
@@ -261,7 +285,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 3,
-              "position": 4
+              "position": 4,
+              "dictationWord": "喜鹊",
+              "dictationPinyin": "xǐ què"
             },
             {
               "term": "蝉",
@@ -270,7 +296,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 3,
-              "position": 5
+              "position": 5,
+              "dictationWord": "蝉鸣",
+              "dictationPinyin": "chán míng"
             },
             {
               "term": "稻",
@@ -279,7 +307,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 3,
-              "position": 6
+              "position": 6,
+              "dictationWord": "水稻",
+              "dictationPinyin": "shuǐ dào"
             },
             {
               "term": "柔美",
@@ -587,7 +617,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 4,
-              "position": 1
+              "position": 1,
+              "dictationWord": "规律",
+              "dictationPinyin": "guī lǜ"
             },
             {
               "term": "蒙",
@@ -596,7 +628,9 @@
               "pinyinInBook": "měng",
               "listType": "会写",
               "lessonNo": 4,
-              "position": 2
+              "position": 2,
+              "dictationWord": "蒙古",
+              "dictationPinyin": "měng gǔ"
             },
             {
               "term": "丸",
@@ -605,7 +639,9 @@
               "pinyinInBook": "wán",
               "listType": "会写",
               "lessonNo": 4,
-              "position": 3
+              "position": 3,
+              "dictationWord": "药丸",
+              "dictationPinyin": "yào wán"
             },
             {
               "term": "崖",
@@ -623,7 +659,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 4,
-              "position": 5
+              "position": 5,
+              "dictationWord": "渡河",
+              "dictationPinyin": "dù hé"
             },
             {
               "term": "索",
@@ -650,7 +688,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 5,
-              "position": 2
+              "position": 2,
+              "dictationWord": "象棋",
+              "dictationPinyin": "xiàng qí"
             },
             {
               "term": "悬",
@@ -695,7 +735,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 5,
-              "position": 7
+              "position": 7,
+              "dictationWord": "砸碎",
+              "dictationPinyin": "zá suì"
             },
             {
               "term": "雹",
@@ -704,7 +746,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 5,
-              "position": 8
+              "position": 8,
+              "dictationWord": "冰雹",
+              "dictationPinyin": "bīng báo"
             },
             {
               "term": "昂",
@@ -758,7 +802,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 6,
-              "position": 3
+              "position": 3,
+              "dictationWord": "宾客",
+              "dictationPinyin": "bīn kè"
             },
             {
               "term": "宣",
@@ -803,7 +849,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 6,
-              "position": 8
+              "position": 8,
+              "dictationWord": "榴莲",
+              "dictationPinyin": "liú lián"
             },
             {
               "term": "辆",
@@ -812,7 +860,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 6,
-              "position": 9
+              "position": 9,
+              "dictationWord": "车辆",
+              "dictationPinyin": "chē liàng"
             },
             {
               "term": "嗓",
@@ -821,7 +871,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 6,
-              "position": 10
+              "position": 10,
+              "dictationWord": "嗓子",
+              "dictationPinyin": "sǎng zi"
             },
             {
               "term": "哑",
@@ -830,7 +882,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 6,
-              "position": 11
+              "position": 11,
+              "dictationWord": "沙哑",
+              "dictationPinyin": "shā yǎ"
             },
             {
               "term": "蔽",
@@ -848,7 +902,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 7,
-              "position": 2
+              "position": 2,
+              "dictationWord": "趴下",
+              "dictationPinyin": "pā xià"
             },
             {
               "term": "伪",
@@ -875,7 +931,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 7,
-              "position": 5
+              "position": 5,
+              "dictationWord": "幕布",
+              "dictationPinyin": "mù bù"
             },
             {
               "term": "搜",
@@ -902,7 +960,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 7,
-              "position": 8
+              "position": 8,
+              "dictationWord": "液体",
+              "dictationPinyin": "yè tǐ"
             },
             {
               "term": "缩",
@@ -911,7 +971,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 7,
-              "position": 9
+              "position": 9,
+              "dictationWord": "缩小",
+              "dictationPinyin": "suō xiǎo"
             },
             {
               "term": "熄",
@@ -1359,7 +1421,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 3
+              "position": 3,
+              "dictationWord": "傻笑",
+              "dictationPinyin": "shǎ xiào"
             },
             {
               "term": "棍",
@@ -1368,7 +1432,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 4
+              "position": 4,
+              "dictationWord": "木棍",
+              "dictationPinyin": "mù gùn"
             },
             {
               "term": "裁",
@@ -1395,7 +1461,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 7
+              "position": 7,
+              "dictationWord": "橡树",
+              "dictationPinyin": "xiàng shù"
             },
             {
               "term": "雕",
@@ -1404,7 +1472,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 8
+              "position": 8,
+              "dictationWord": "雕刻",
+              "dictationPinyin": "diāo kè"
             },
             {
               "term": "泰",
@@ -1413,7 +1483,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 9
+              "position": 9,
+              "dictationWord": "泰山",
+              "dictationPinyin": "tài shān"
             },
             {
               "term": "屏",
@@ -1422,7 +1494,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 10
+              "position": 10,
+              "dictationWord": "屏幕",
+              "dictationPinyin": "píng mù"
             },
             {
               "term": "禁",
@@ -1440,7 +1514,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 8,
-              "position": 12
+              "position": 12,
+              "dictationWord": "蹲下",
+              "dictationPinyin": "dūn xià"
             },
             {
               "term": "谜",
@@ -1449,7 +1525,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 9,
-              "position": 1
+              "position": 1,
+              "dictationWord": "谜语",
+              "dictationPinyin": "mí yǔ"
             },
             {
               "term": "猜",
@@ -1871,7 +1949,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 11,
-              "position": 2
+              "position": 2,
+              "dictationWord": "疯狂",
+              "dictationPinyin": "fēng kuáng"
             },
             {
               "term": "淌",
@@ -1880,7 +1960,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 11,
-              "position": 3
+              "position": 3,
+              "dictationWord": "流淌",
+              "dictationPinyin": "liú tǎng"
             },
             {
               "term": "盯",
@@ -1889,7 +1971,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 11,
-              "position": 4
+              "position": 4,
+              "dictationWord": "盯住",
+              "dictationPinyin": "dīng zhù"
             },
             {
               "term": "肆",
@@ -1916,7 +2000,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 11,
-              "position": 7
+              "position": 7,
+              "dictationWord": "揪住",
+              "dictationPinyin": "jiū zhù"
             },
             {
               "term": "呻",
@@ -1943,7 +2029,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 11,
-              "position": 10
+              "position": 10,
+              "dictationWord": "废品",
+              "dictationPinyin": "fèi pǐn"
             },
             {
               "term": "塌",
@@ -1952,7 +2040,9 @@
               "pinyinInBook": "tā",
               "listType": "会写",
               "lessonNo": 11,
-              "position": 11
+              "position": 11,
+              "dictationWord": "倒塌",
+              "dictationPinyin": "dǎo tā"
             },
             {
               "term": "妻",
@@ -1961,7 +2051,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 1
+              "position": 1,
+              "dictationWord": "妻子",
+              "dictationPinyin": "qī zi"
             },
             {
               "term": "娜",
@@ -1970,7 +2062,9 @@
               "pinyinInBook": "nà",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 2
+              "position": 2,
+              "dictationWord": "桑娜",
+              "dictationPinyin": "sāng nà"
             },
             {
               "term": "唉",
@@ -1979,7 +2073,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 3
+              "position": 3,
+              "dictationWord": "唉声叹气",
+              "dictationPinyin": "āi shēng tàn qì"
             },
             {
               "term": "僵",
@@ -2006,7 +2102,9 @@
               "pinyinInBook": "hēi",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 6
+              "position": 6,
+              "dictationWord": "嘿嘿",
+              "dictationPinyin": "hēi hēi"
             },
             {
               "term": "糟",
@@ -2033,7 +2131,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 9
+              "position": 9,
+              "dictationWord": "干嘛",
+              "dictationPinyin": "gàn ma"
             },
             {
               "term": "惨",
@@ -2042,7 +2142,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 10
+              "position": 10,
+              "dictationWord": "悲惨",
+              "dictationPinyin": "bēi cǎn"
             },
             {
               "term": "熬",
@@ -2051,7 +2153,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 12,
-              "position": 11
+              "position": 11,
+              "dictationWord": "熬夜",
+              "dictationPinyin": "áo yè"
             },
             {
               "term": "黎明",
@@ -2349,7 +2453,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 1
+              "position": 1,
+              "dictationWord": "灯盏",
+              "dictationPinyin": "dēng zhǎn"
             },
             {
               "term": "豫",
@@ -2358,7 +2464,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 2
+              "position": 2,
+              "dictationWord": "犹豫",
+              "dictationPinyin": "yóu yù"
             },
             {
               "term": "副",
@@ -2367,7 +2475,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 3
+              "position": 3,
+              "dictationWord": "副手",
+              "dictationPinyin": "fù shǒu"
             },
             {
               "term": "倚",
@@ -2376,7 +2486,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 4
+              "position": 4,
+              "dictationWord": "倚靠",
+              "dictationPinyin": "yǐ kào"
             },
             {
               "term": "制",
@@ -2394,7 +2506,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 6
+              "position": 6,
+              "dictationWord": "插花",
+              "dictationPinyin": "chā huā"
             },
             {
               "term": "聚",
@@ -2412,7 +2526,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 8
+              "position": 8,
+              "dictationWord": "发愣",
+              "dictationPinyin": "fā lèng"
             },
             {
               "term": "漆",
@@ -2430,7 +2546,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 10
+              "position": 10,
+              "dictationWord": "城堡",
+              "dictationPinyin": "chéng bǎo"
             },
             {
               "term": "枪",
@@ -2439,7 +2557,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 11
+              "position": 11,
+              "dictationWord": "手枪",
+              "dictationPinyin": "shǒu qiāng"
             },
             {
               "term": "编",
@@ -2448,7 +2568,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 14,
-              "position": 12
+              "position": 12,
+              "dictationWord": "编织",
+              "dictationPinyin": "biān zhī"
             },
             {
               "term": "篷",
@@ -2466,7 +2588,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 2
+              "position": 2,
+              "dictationWord": "嫌弃",
+              "dictationPinyin": "xián qì"
             },
             {
               "term": "瓦",
@@ -2493,7 +2617,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 5
+              "position": 5,
+              "dictationWord": "嘻嘻",
+              "dictationPinyin": "xī xī"
             },
             {
               "term": "嚷",
@@ -2502,7 +2628,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 6
+              "position": 6,
+              "dictationWord": "叫嚷",
+              "dictationPinyin": "jiào rǎng"
             },
             {
               "term": "锅",
@@ -2511,7 +2639,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 7
+              "position": 7,
+              "dictationWord": "铁锅",
+              "dictationPinyin": "tiě guō"
             },
             {
               "term": "酱",
@@ -2520,7 +2650,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 8
+              "position": 8,
+              "dictationWord": "酱油",
+              "dictationPinyin": "jiàng yóu"
             },
             {
               "term": "唇",
@@ -2529,7 +2661,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 9
+              "position": 9,
+              "dictationWord": "嘴唇",
+              "dictationPinyin": "zuǐ chún"
             },
             {
               "term": "蹦",
@@ -2538,7 +2672,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 15,
-              "position": 10
+              "position": 10,
+              "dictationWord": "蹦跳",
+              "dictationPinyin": "bèng tiào"
             },
             {
               "term": "宏伟",
@@ -2831,7 +2967,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 16,
-              "position": 2
+              "position": 2,
+              "dictationWord": "包裹",
+              "dictationPinyin": "bāo guǒ"
             },
             {
               "term": "薄",
@@ -2840,7 +2978,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 16,
-              "position": 3
+              "position": 3,
+              "dictationWord": "薄片",
+              "dictationPinyin": "báo piàn"
             },
             {
               "term": "篮",
@@ -2903,7 +3043,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 19,
-              "position": 1
+              "position": 1,
+              "dictationWord": "天涯",
+              "dictationPinyin": "tiān yá"
             },
             {
               "term": "牵",
@@ -2912,7 +3054,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 19,
-              "position": 2
+              "position": 2,
+              "dictationWord": "牵手",
+              "dictationPinyin": "qiān shǒu"
             },
             {
               "term": "莺",
@@ -2921,7 +3065,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 19,
-              "position": 3
+              "position": 3,
+              "dictationWord": "黄莺",
+              "dictationPinyin": "huáng yīng"
             },
             {
               "term": "苔",
@@ -2930,7 +3076,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 19,
-              "position": 4
+              "position": 4,
+              "dictationWord": "青苔",
+              "dictationPinyin": "qīng tái"
             },
             {
               "term": "眼帘",
@@ -3099,7 +3247,9 @@
               "pinyinInBook": "cāng",
               "listType": "会写",
               "lessonNo": 20,
-              "position": 1
+              "position": 1,
+              "dictationWord": "仓库",
+              "dictationPinyin": "cāng kù"
             },
             {
               "term": "聪",
@@ -3108,7 +3258,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 20,
-              "position": 2
+              "position": 2,
+              "dictationWord": "聪明",
+              "dictationPinyin": "cōng míng"
             },
             {
               "term": "置",
@@ -3117,7 +3269,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 20,
-              "position": 3
+              "position": 3,
+              "dictationWord": "位置",
+              "dictationPinyin": "wèi zhì"
             },
             {
               "term": "悦",
@@ -3126,7 +3280,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 20,
-              "position": 4
+              "position": 4,
+              "dictationWord": "喜悦",
+              "dictationPinyin": "xǐ yuè"
             },
             {
               "term": "施",
@@ -3135,7 +3291,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 20,
-              "position": 5
+              "position": 5,
+              "dictationWord": "措施",
+              "dictationPinyin": "cuò shī"
             },
             {
               "term": "谐",
@@ -3153,7 +3311,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 21,
-              "position": 2
+              "position": 2,
+              "dictationWord": "拦住",
+              "dictationPinyin": "lán zhù"
             },
             {
               "term": "添",
@@ -3162,7 +3322,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 21,
-              "position": 3
+              "position": 3,
+              "dictationWord": "添加",
+              "dictationPinyin": "tiān jiā"
             },
             {
               "term": "怖",
@@ -3373,7 +3535,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 2
+              "position": 2,
+              "dictationWord": "拜访",
+              "dictationPinyin": "bài fǎng"
             },
             {
               "term": "偷",
@@ -3382,7 +3546,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 3
+              "position": 3,
+              "dictationWord": "偷偷",
+              "dictationPinyin": "tōu tōu"
             },
             {
               "term": "租",
@@ -3391,7 +3557,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 4
+              "position": 4,
+              "dictationWord": "出租",
+              "dictationPinyin": "chū zū"
             },
             {
               "term": "厨",
@@ -3400,7 +3568,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 5
+              "position": 5,
+              "dictationWord": "厨房",
+              "dictationPinyin": "chú fáng"
             },
             {
               "term": "毡",
@@ -3409,7 +3579,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 6
+              "position": 6,
+              "dictationWord": "毛毡",
+              "dictationPinyin": "máo zhān"
             },
             {
               "term": "羞",
@@ -3418,7 +3590,9 @@
               "pinyinInBook": "xiū",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 7
+              "position": 7,
+              "dictationWord": "害羞",
+              "dictationPinyin": "hài xiū"
             },
             {
               "term": "爹",
@@ -3427,7 +3601,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 8
+              "position": 8,
+              "dictationWord": "爹娘",
+              "dictationPinyin": "diē niáng"
             },
             {
               "term": "猬",
@@ -3436,7 +3612,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 23,
-              "position": 9
+              "position": 9,
+              "dictationWord": "刺猬",
+              "dictationPinyin": "cì wei"
             },
             {
               "term": "伶",
@@ -3463,7 +3641,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 1
+              "position": 1,
+              "dictationWord": "搁置",
+              "dictationPinyin": "gē zhì"
             },
             {
               "term": "萍",
@@ -3472,7 +3652,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 2
+              "position": 2,
+              "dictationWord": "浮萍",
+              "dictationPinyin": "fú píng"
             },
             {
               "term": "藻",
@@ -3481,7 +3663,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 3
+              "position": 3,
+              "dictationWord": "水藻",
+              "dictationPinyin": "shuǐ zǎo"
             },
             {
               "term": "漾",
@@ -3499,7 +3683,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 5
+              "position": 5,
+              "dictationWord": "火焰",
+              "dictationPinyin": "huǒ yàn"
             },
             {
               "term": "削",
@@ -3517,7 +3703,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 7
+              "position": 7,
+              "dictationWord": "一缕",
+              "dictationPinyin": "yī lǚ"
             },
             {
               "term": "晕",
@@ -3526,7 +3714,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 8
+              "position": 8,
+              "dictationWord": "红晕",
+              "dictationPinyin": "hóng yùn"
             },
             {
               "term": "骤",
@@ -3544,7 +3734,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 10
+              "position": 10,
+              "dictationWord": "撕开",
+              "dictationPinyin": "sī kāi"
             },
             {
               "term": "坠",
@@ -3553,7 +3745,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 11
+              "position": 11,
+              "dictationWord": "坠落",
+              "dictationPinyin": "zhuì luò"
             },
             {
               "term": "剩",
@@ -3562,7 +3756,9 @@
               "pinyinInBook": "",
               "listType": "会写",
               "lessonNo": 24,
-              "position": 12
+              "position": 12,
+              "dictationWord": "剩下",
+              "dictationPinyin": "shèng xià"
             },
             {
               "term": "一望无际",

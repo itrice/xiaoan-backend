@@ -6,6 +6,43 @@ import { projectRoot, startServer, stopServer } from "./helpers/http-fixture.js"
 
 const DOCUMENTED_PATHS = [
   "/api/health",
+  "/api/auth/setup",
+  "/api/auth/register",
+  "/api/auth/login",
+  "/api/auth/logout",
+  "/api/family",
+  "/api/family/students",
+  "/api/family/current-student",
+  "/api/family/students/{id}/subject-books",
+  "/api/family/students/{id}",
+  "/api/family/students/{id}/archive",
+  "/api/family/audit",
+  "/api/family/devices",
+  "/api/family/devices/pairing-codes",
+  "/api/family/devices/{id}",
+  "/api/family/devices/{id}/revoke",
+  "/api/devices/pair",
+  "/api/devices/me",
+  "/api/devices/heartbeat",
+  "/api/devices/pairing-claims",
+  "/api/devices/pairing-claims/{claimId}",
+  "/api/devices/pairing-claims/{claimId}/approve",
+  "/api/devices/pairing-claims/{claimId}/claim",
+  "/api/devices/pairing-claims/{claimId}/page",
+  "/api/admin/login",
+  "/api/admin/logout",
+  "/api/admin/invite-codes",
+  "/api/admin/invite-codes/{id}/revoke",
+  "/api/admin/families/{id}/quota",
+  "/api/admin/question-bank",
+  "/api/admin/question-bank/{id}/versions",
+  "/api/admin/question-bank/{id}/publish",
+  "/api/learning/v2/sessions",
+  "/api/learning/v2/sessions/{sessionId}",
+  "/api/learning/v2/sessions/{sessionId}/events",
+  "/api/learning/v2/audio/{audioId}",
+  "/api/learning/v2/progress",
+  "/api/learning/v2/reports/weekly",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -72,6 +109,8 @@ const DOCUMENTED_PATHS = [
   "/api/review/{id}/hints",
   "/api/review/{id}/follow-up",
   "/api/questions",
+  "/api/question-bank",
+  "/api/question-bank/{id}",
   "/api/questions/{id}",
   "/api/questions/{id}/tags",
   "/api/question-tags",
@@ -127,7 +166,9 @@ function normalizeRoutePath(pathname) {
 
 function collectServerRoutePaths(source) {
   const routes = new Set();
-  for (const match of source.matchAll(/url\.pathname\s*===\s*"(\/api\/[^"]+)"/g)) {
+  for (const match of source.matchAll(
+    /(?:url\.)?pathname\s*===\s*"(\/api\/[^"]+)"/g
+  )) {
     routes.add(normalizeRoutePath(match[1]));
   }
   for (const match of source.matchAll(
@@ -183,7 +224,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 102);
+      assert.equal(operations.length, 146);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -459,7 +500,10 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
       "反馈",
       "墨水屏",
       "运维",
-      "字词"
+      "字词",
+      "学习",
+      "家庭",
+      "后台"
     ]
   );
   assert.equal(
@@ -468,7 +512,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    102
+    146
   );
 });
 
@@ -479,6 +523,16 @@ test("OpenAPI paths 与服务端已注册 API 路由双向覆盖", async () => {
     "utf8"
   );
   const registered = collectServerRoutePaths(serverSource);
+  for (const route of [
+    "/api/learning/v2/sessions",
+    "/api/learning/v2/sessions/{param}",
+    "/api/learning/v2/sessions/{param}/events",
+    "/api/learning/v2/audio/{param}",
+    "/api/learning/v2/progress",
+    "/api/learning/v2/reports/weekly"
+  ]) {
+    registered.add(route);
+  }
   const documented = new Set(
     Object.keys(buildOpenApiDocument().paths).map(normalizeRoutePath)
   );

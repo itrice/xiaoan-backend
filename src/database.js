@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { diagnoseMistake } from "./agent.js";
@@ -72,6 +72,178 @@ import {
 
 const nowIso = () => new Date().toISOString();
 const toolWriteLeaseStorage = new AsyncLocalStorage();
+const tenantContextStorage = new AsyncLocalStorage();
+const FAMILY_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_FAMILIES = 5;
+const DEFAULT_CHILD_QUOTA = 2;
+const DEFAULT_DEVICE_QUOTA = 10;
+
+function hashFamilySessionToken(token) {
+  return createHash("sha256").update(String(token || "")).digest("hex");
+}
+
+function hashInviteCode(code) {
+  return createHash("sha256").update(String(code || "").trim()).digest("hex");
+}
+
+function normalizeDevicePairingCode(code) {
+  return String(code || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function hashDevicePairingCode(code) {
+  return createHash("sha256")
+    .update(normalizeDevicePairingCode(code))
+    .digest("hex");
+}
+
+function hashDeviceToken(token) {
+  return createHash("sha256").update(String(token || "")).digest("hex");
+}
+
+function mapFamilyRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    name: row.name,
+    status: row.status,
+    timezone: row.timezone,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapFamilyUserRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    loginName: row.login_name,
+    role: row.role,
+    status: row.status,
+    lastLoginAt: row.last_login_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapFamilyQuotaRow(row) {
+  if (!row) return null;
+  return {
+    familyId: Number(row.family_id),
+    maxChildren: Number(row.max_children),
+    maxDevices: Number(row.max_devices),
+    updatedByType: row.updated_by_type,
+    updatedById: row.updated_by_id === null ? null : Number(row.updated_by_id),
+    updatedAt: row.updated_at
+  };
+}
+
+function mapInviteCodeRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    createdByAdmin: Number(row.created_by_admin),
+    maxUses: Number(row.max_uses),
+    usedCount: Number(row.used_count),
+    expiresAt: row.expires_at,
+    status: row.status,
+    usedByFamilyId:
+      row.used_by_family_id === null ? null : Number(row.used_by_family_id),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapDeviceRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    publicId: row.public_id,
+    name: row.name,
+    kind: row.kind,
+    boundStudentId: Number(row.bound_student_id),
+    status: row.status,
+    pairedAt: row.paired_at,
+    lastSeenAt: row.last_seen_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    revokedAt: row.revoked_at || null
+  };
+}
+
+function mapDevicePairingCodeRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    studentId: Number(row.student_id),
+    codeHash: row.code_hash,
+    status: row.status,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at || null,
+    usedDeviceId:
+      row.used_device_id === null ? null : Number(row.used_device_id),
+    createdByUserId: Number(row.created_by_user_id),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapDevicePairingClaimRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    pollSecretHash: row.poll_secret_hash,
+    name: row.name,
+    kind: row.kind,
+    status: row.status,
+    familyId: row.family_id === null ? null : Number(row.family_id),
+    studentId: row.student_id === null ? null : Number(row.student_id),
+    approvedByUserId:
+      row.approved_by_user_id === null
+        ? null
+        : Number(row.approved_by_user_id),
+    approvedAt: row.approved_at || null,
+    claimedAt: row.claimed_at || null,
+    claimedDeviceId:
+      row.claimed_device_id === null
+        ? null
+        : Number(row.claimed_device_id),
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapPlatformAdminRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    loginName: row.login_name,
+    role: row.role,
+    status: row.status,
+    lastLoginAt: row.last_login_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function mapAuditEventRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    familyId: Number(row.family_id),
+    actorType: row.actor_type,
+    actorId: row.actor_id === null ? null : Number(row.actor_id),
+    action: row.action,
+    targetType: row.target_type,
+    targetId: row.target_id === null ? null : Number(row.target_id),
+    before: parseJsonObject(row.before_json),
+    after: parseJsonObject(row.after_json),
+    createdAt: row.created_at
+  };
+}
 
 function normalizeAttemptOutcome(outcome, isCorrect) {
   if (outcome === "correct") return "correct";
@@ -87,6 +259,26 @@ function safeRatio(numerator, denominator) {
 
 export function runWithToolWriteLease(lease, callback) {
   return toolWriteLeaseStorage.run(lease, callback);
+}
+
+export function runWithTenantContext(context, callback) {
+  return tenantContextStorage.run(context || null, callback);
+}
+
+export function getCurrentTenantContext() {
+  return tenantContextStorage.getStore() || null;
+}
+
+function resolveDeviceStudentScope(context = getCurrentTenantContext()) {
+  if (context?.source !== "device_token") {
+    return { restricted: false, studentId: null };
+  }
+  const studentId = Number(context.studentId);
+  return {
+    restricted: true,
+    studentId:
+      Number.isInteger(studentId) && studentId > 0 ? studentId : null
+  };
 }
 
 function assertToolWriteAllowed() {
@@ -116,6 +308,53 @@ function parseJsonObject(text) {
   } catch {
     return {};
   }
+}
+
+function hasMeaningfulText(value) {
+  if (typeof value === "string") return Boolean(value.trim());
+  if (value && typeof value === "object") {
+    return ["name", "title", "url", "publisher", "description", "value"].some(
+      (key) => hasMeaningfulText(value[key])
+    );
+  }
+  return false;
+}
+
+function normalizeQuestionSourceInfo({ content, source, copyright, license } = {}) {
+  return {
+    source:
+      source ??
+      content?.source ??
+      content?.sourceInfo ??
+      content?.citation ??
+      null,
+    copyright:
+      copyright ??
+      content?.copyright ??
+      content?.copyrightNotice ??
+      null,
+    license: license ?? content?.license ?? content?.licenseInfo ?? null
+  };
+}
+
+function assertPublicQuestionPublishable(sourceInfo = {}, content = {}) {
+  const normalized = normalizeQuestionSourceInfo({ content, ...sourceInfo });
+  if (!hasMeaningfulText(normalized.source)) {
+    const error = new Error("公共题发布前必须填写来源");
+    error.status = 400;
+    error.code = "PUBLIC_QUESTION_SOURCE_REQUIRED";
+    throw error;
+  }
+  if (
+    !hasMeaningfulText(normalized.copyright) &&
+    !hasMeaningfulText(normalized.license)
+  ) {
+    const error = new Error("公共题发布前必须填写版权或授权说明");
+    error.status = 400;
+    error.code = "PUBLIC_QUESTION_COPYRIGHT_REQUIRED";
+    throw error;
+  }
+  return normalized;
 }
 
 function buildMistakeDiagnosis(input) {
@@ -1051,30 +1290,2127 @@ export class LearningRepository {
     return getSchemaVersion(this.db);
   }
 
-  getStudent(studentId = null) {
-    const row = studentId
-      ? this.db
+  getFamily(familyId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, name, status, timezone, created_at, updated_at
+         FROM families WHERE id = ?`
+      )
+      .get(Number(familyId));
+    return mapFamilyRow(row);
+  }
+
+  getDefaultFamily() {
+    const row = this.db
+      .prepare(
+        `SELECT id, name, status, timezone, created_at, updated_at
+         FROM families
+         WHERE status = 'active'
+         ORDER BY id
+         LIMIT 1`
+      )
+      .get();
+    return mapFamilyRow(row);
+  }
+
+  questionBankVisibilityClause(context = getCurrentTenantContext()) {
+    if (!context) {
+      return { clause: "1 = 1", parameters: [] };
+    }
+    if (context.source === "platform_admin") {
+      return { clause: "q.scope = 'public'", parameters: [] };
+    }
+    return {
+      clause: "(q.scope = 'public' OR q.owner_family_id = ?)",
+      parameters: [Number(context.familyId)]
+    };
+  }
+
+  createQuestionBankQuestion({
+    scope = "family",
+    ownerFamilyId = null,
+    subject,
+    grade = null,
+    content,
+    textbookAlignments = [],
+    contentTags = [],
+    createdByType = "parent",
+    createdById = null,
+    status = null,
+    source = null,
+    copyright = null,
+    license = null
+  } = {}) {
+    const context = getCurrentTenantContext();
+    const normalizedScope = String(scope);
+    if (!["public", "family"].includes(normalizedScope)) {
+      throw new Error("题目作用域无效");
+    }
+    if (!content || typeof content !== "object" || Array.isArray(content)) {
+      throw new Error("题目内容必须是对象");
+    }
+    if (
+      normalizedScope === "public" &&
+      !["admin", "platform_admin"].includes(createdByType)
+    ) {
+      throw new Error("只有平台管理员可以创建公共题");
+    }
+    let familyId = null;
+    if (normalizedScope === "family") {
+      familyId = ownerFamilyId ?? context?.familyId ?? this.getDefaultFamily()?.id;
+      if (!familyId) throw new Error("家庭题必须指定所属家庭");
+      if (
+        context &&
+        context.source !== "platform_admin" &&
+        Number(context.familyId) !== Number(familyId)
+      ) {
+        throw new Error("不能为其他家庭创建题目");
+      }
+    }
+    const parsedSubject = parseQuestionSubject(subject);
+    const isPublic = normalizedScope === "public";
+    const requestedStatus =
+      status === null || status === undefined
+        ? isPublic
+          ? "draft"
+          : "published"
+        : String(status);
+    if (!["draft", "reviewing", "published"].includes(requestedStatus)) {
+      throw new Error("题目状态无效");
+    }
+    if (isPublic && requestedStatus === "published") {
+      const error = new Error("公共题必须先保存草稿或送审，不能创建即发布");
+      error.status = 400;
+      error.code = "PUBLIC_QUESTION_REVIEW_REQUIRED";
+      throw error;
+    }
+    const sourceInfo = normalizeQuestionSourceInfo({
+      content,
+      source,
+      copyright,
+      license
+    });
+    const timestamp = nowIso();
+    const contentJson = JSON.stringify(content);
+    const contentHash = createHash("sha256").update(contentJson).digest("hex");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const question = this.db
+        .prepare(
+          `INSERT INTO questions (
+            scope, owner_family_id, status, current_version_id,
+            origin_question_id, origin_version_id, subject, grade,
+            textbook_alignments_json, content_tags_json,
+            created_by_type, created_by_id, created_at, updated_at
+          ) VALUES (?, ?, 'draft', NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          normalizedScope,
+          familyId,
+          parsedSubject,
+          grade === null ? null : Number(grade),
+          JSON.stringify(textbookAlignments || []),
+          JSON.stringify(contentTags || []),
+          createdByType,
+          createdById,
+          timestamp,
+          timestamp
+        );
+      const questionId = Number(question.lastInsertRowid);
+      const version = this.db
+        .prepare(
+          `INSERT INTO question_versions (
+            question_id, version_no, content_json, content_hash, source_json,
+            published_at,
+            published_by_type, published_by_id, created_at
+          ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          questionId,
+          contentJson,
+          contentHash,
+          JSON.stringify(sourceInfo),
+          timestamp,
+          createdByType,
+          createdById,
+          timestamp
+        );
+      const versionId = Number(version.lastInsertRowid);
+      this.db
+        .prepare(
+          `UPDATE questions
+           SET status = ?, current_version_id = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(requestedStatus, versionId, timestamp, questionId);
+      this.db.exec("COMMIT");
+      return this.getQuestionBankQuestion(questionId, { includeContent: true });
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  addQuestionBankVersion(
+    questionId,
+    {
+      content,
+      publishedByType = "parent",
+      publishedById = null,
+      status = null,
+      source = null,
+      copyright = null,
+      license = null
+    } = {}
+  ) {
+    const question = this.getQuestionBankQuestion(questionId, {
+      includeContent: false
+    });
+    if (!question) throw new Error("题目不存在或无权访问");
+    if (
+      question.scope === "public" &&
+      !["admin", "platform_admin"].includes(publishedByType)
+    ) {
+      throw new Error("只有平台管理员可以修改公共题");
+    }
+    if (!content || typeof content !== "object" || Array.isArray(content)) {
+      throw new Error("题目内容必须是对象");
+    }
+    const isPublic = question.scope === "public";
+    const requestedStatus =
+      status === null || status === undefined
+        ? isPublic
+          ? "draft"
+          : "published"
+        : String(status);
+    if (!["draft", "reviewing", "published"].includes(requestedStatus)) {
+      throw new Error("题目状态无效");
+    }
+    const sourceInfo = normalizeQuestionSourceInfo({
+      content,
+      source,
+      copyright,
+      license
+    });
+    if (isPublic && requestedStatus === "published") {
+      assertPublicQuestionPublishable(sourceInfo, content);
+    }
+    const timestamp = nowIso();
+    const contentJson = JSON.stringify(content);
+    const contentHash = createHash("sha256").update(contentJson).digest("hex");
+    const next = this.db
+      .prepare(
+        "SELECT COALESCE(MAX(version_no), 0) + 1 AS versionNo FROM question_versions WHERE question_id = ?"
+      )
+      .get(question.id).versionNo;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const version = this.db
+        .prepare(
+          `INSERT INTO question_versions (
+            question_id, version_no, content_json, content_hash, source_json,
+            published_at,
+            published_by_type, published_by_id, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          question.id,
+          next,
+          contentJson,
+          contentHash,
+          JSON.stringify(sourceInfo),
+          timestamp,
+          publishedByType,
+          publishedById,
+          timestamp
+        );
+      const versionId = Number(version.lastInsertRowid);
+      const shouldPublish =
+        !isPublic || requestedStatus === "published";
+      const isUnpublishedQuestion =
+        question.status === "draft" || question.status === "reviewing";
+      if (shouldPublish || isUnpublishedQuestion) {
+        this.db
           .prepare(
-            `SELECT id, name, grade, textbook_id, textbook_selected_at
-             FROM students WHERE id = ?`
+            `UPDATE questions
+             SET status = ?, current_version_id = ?, updated_at = ?
+             WHERE id = ?`
           )
-          .get(studentId)
-      : this.db
+          .run(
+            requestedStatus === "published" ? "published" : requestedStatus,
+            versionId,
+            timestamp,
+            question.id
+          );
+      } else {
+        this.db
+          .prepare("UPDATE questions SET updated_at = ? WHERE id = ?")
+          .run(timestamp, question.id);
+      }
+      this.db.exec("COMMIT");
+      return this.getQuestionBankQuestion(question.id, { includeContent: true });
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getQuestionBankQuestion(questionId, { includeContent = true } = {}) {
+    const row = this.db
+      .prepare(
+        `SELECT q.*, v.version_no, v.content_json, v.content_hash, v.source_json,
+                v.published_at, v.published_by_type, v.published_by_id
+         FROM questions q
+         LEFT JOIN question_versions v ON v.id = q.current_version_id
+         WHERE q.id = ?`
+      )
+      .get(Number(questionId));
+    if (!row) return null;
+    const context = getCurrentTenantContext();
+    if (context) {
+      if (context.source === "platform_admin") {
+        if (row.scope !== "public") return null;
+      } else {
+        if (row.scope === "public" && row.status !== "published") return null;
+        if (
+          row.scope === "family" &&
+          Number(row.owner_family_id) !== Number(context.familyId)
+        ) {
+          return null;
+        }
+      }
+    }
+    const question = {
+      id: Number(row.id),
+      scope: row.scope,
+      ownerFamilyId:
+        row.owner_family_id === null ? null : Number(row.owner_family_id),
+      status: row.status,
+      currentVersionId:
+        row.current_version_id === null ? null : Number(row.current_version_id),
+      originQuestionId:
+        row.origin_question_id === null ? null : Number(row.origin_question_id),
+      originVersionId:
+        row.origin_version_id === null ? null : Number(row.origin_version_id),
+      subject: row.subject,
+      grade: row.grade === null ? null : Number(row.grade),
+      textbookAlignments: parseJson(row.textbook_alignments_json),
+      contentTags: parseJson(row.content_tags_json),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+    if (includeContent) {
+      question.currentVersion = row.version_no
+        ? {
+            id: question.currentVersionId,
+            versionNo: Number(row.version_no),
+            content: parseJsonObject(row.content_json),
+            source: parseJsonObject(row.source_json),
+            contentHash: row.content_hash,
+            publishedAt: row.published_at,
+            publishedByType: row.published_by_type,
+            publishedById:
+              row.published_by_id === null ? null : Number(row.published_by_id)
+          }
+        : null;
+    }
+    return question;
+  }
+
+  publishQuestionBankQuestion(
+    questionId,
+    { publishedByType = "admin", publishedById = null } = {}
+  ) {
+    const question = this.getQuestionBankQuestion(questionId, {
+      includeContent: true
+    });
+    if (!question) throw new Error("题目不存在或无权访问");
+    if (question.scope !== "public") {
+      throw new Error("只有公共题需要平台审核发布");
+    }
+    const latest = this.db
+      .prepare(
+        `SELECT id, content_json, source_json
+         FROM question_versions
+         WHERE question_id = ?
+         ORDER BY version_no DESC LIMIT 1`
+      )
+      .get(question.id);
+    if (!latest) throw new Error("题目版本不存在");
+    assertPublicQuestionPublishable(
+      parseJsonObject(latest.source_json),
+      parseJsonObject(latest.content_json)
+    );
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE questions
+         SET status = 'published', current_version_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(Number(latest.id), timestamp, question.id);
+    return this.getQuestionBankQuestion(question.id, { includeContent: true });
+  }
+
+  listQuestionBankQuestions({
+    scope = null,
+    subject = null,
+    grade = null,
+    studentId = null,
+    textbookId = null,
+    includeRetired = false
+  } = {}) {
+    const context = getCurrentTenantContext();
+    const visibility = this.questionBankVisibilityClause(context);
+    const clauses = [visibility.clause];
+    const parameters = [...visibility.parameters];
+    if (context && context.source !== "platform_admin") {
+      clauses.push(
+        "((q.scope = 'public' AND q.status = 'published') OR (q.scope = 'family' AND q.owner_family_id = ? AND q.status != 'retired'))"
+      );
+      parameters.push(Number(context.familyId));
+    } else if (!includeRetired) {
+      clauses.push("q.status != 'retired'");
+    }
+    if (scope) {
+      clauses.push("q.scope = ?");
+      parameters.push(String(scope));
+    }
+    if (subject) {
+      clauses.push("q.subject = ?");
+      parameters.push(parseQuestionSubject(subject));
+    }
+    if (grade !== null && grade !== undefined && grade !== "") {
+      clauses.push("q.grade = ?");
+      parameters.push(Number(grade));
+    }
+    const scopedStudent =
+      studentId === null || studentId === undefined
+        ? null
+        : this.getStudent(studentId);
+    const effectiveTextbookId =
+      textbookId ?? scopedStudent?.textbookId ?? null;
+    if (effectiveTextbookId) {
+      clauses.push(
+        `(
+          COALESCE(json_array_length(q.textbook_alignments_json), 0) = 0
+          OR EXISTS (
+            SELECT 1 FROM json_each(q.textbook_alignments_json) AS alignment
+            WHERE json_extract(alignment.value, '$.textbookId') = ?
+          )
+        )`
+      );
+      parameters.push(Number(effectiveTextbookId));
+    }
+    if (scopedStudent && grade === null && grade !== undefined) {
+      clauses.push("(q.grade IS NULL OR q.grade = ?)");
+      parameters.push(Number(scopedStudent.grade));
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT q.*, v.version_no
+         FROM questions q
+         LEFT JOIN question_versions v ON v.id = q.current_version_id
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY
+           CASE WHEN q.scope = 'family' THEN 0 ELSE 1 END,
+           q.updated_at DESC, q.id DESC`
+      )
+      .all(...parameters);
+    return rows.map((row) => ({
+      id: Number(row.id),
+      scope: row.scope,
+      ownerFamilyId:
+        row.owner_family_id === null ? null : Number(row.owner_family_id),
+      status: row.status,
+      currentVersionId:
+        row.current_version_id === null ? null : Number(row.current_version_id),
+      currentVersionNo: row.version_no ? Number(row.version_no) : null,
+      subject: row.subject,
+      grade: row.grade === null ? null : Number(row.grade),
+      textbookAlignments: parseJson(row.textbook_alignments_json),
+      contentTags: parseJson(row.content_tags_json),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }));
+  }
+
+  copyPublicQuestionToFamily(questionId, { createdById = null } = {}) {
+    const source = this.getQuestionBankQuestion(questionId, {
+      includeContent: true
+    });
+    if (!source || source.scope !== "public") {
+      throw new Error("公共题不存在或无权访问");
+    }
+    if (source.status !== "published") {
+      throw new Error("只能复制已发布的公共题");
+    }
+    const familyId = getCurrentTenantContext()?.familyId;
+    if (!familyId) throw new Error("复制公共题需要家庭上下文");
+    const result = this.createQuestionBankQuestion({
+      scope: "family",
+      ownerFamilyId: familyId,
+      subject: source.subject,
+      grade: source.grade,
+      content: source.currentVersion?.content || {},
+      textbookAlignments: source.textbookAlignments,
+      contentTags: source.contentTags,
+      createdByType: "parent",
+      createdById
+    });
+    this.db
+      .prepare(
+        `UPDATE questions
+         SET origin_question_id = ?, origin_version_id = ?
+         WHERE id = ?`
+      )
+      .run(source.id, source.currentVersionId, result.id);
+    return this.getQuestionBankQuestion(result.id, { includeContent: true });
+  }
+
+  listStudentQuestionItems(studentId = null) {
+    const student = this.getStudent(studentId);
+    if (!student) return [];
+    return this.db
+      .prepare(
+        `SELECT i.*, q.scope, q.owner_family_id, q.subject, q.grade,
+                q.status AS question_status, v.version_no
+         FROM student_question_items i
+         JOIN questions q ON q.id = i.question_id
+         JOIN question_versions v ON v.id = i.question_version_id
+         WHERE i.student_id = ? AND i.family_id = ?
+         ORDER BY i.added_at DESC, i.id DESC`
+      )
+      .all(student.id, student.familyId)
+      .map((row) => ({
+        id: Number(row.id),
+        familyId: Number(row.family_id),
+        studentId: Number(row.student_id),
+        questionId: Number(row.question_id),
+        questionVersionId: Number(row.question_version_id),
+        scope: row.scope,
+        ownerFamilyId:
+          row.owner_family_id === null ? null : Number(row.owner_family_id),
+        subject: row.subject,
+        grade: row.grade === null ? null : Number(row.grade),
+        questionStatus: row.question_status,
+        versionNo: Number(row.version_no),
+        categoryTags: parseJson(row.category_tags_json),
+        status: row.status,
+        mastery: row.mastery === null ? null : Number(row.mastery),
+        addedAt: row.added_at,
+        updatedAt: row.updated_at
+      }));
+  }
+
+  addStudentQuestionItem({
+    questionId,
+    studentId = null,
+    categoryTags = [],
+    status = "new"
+  } = {}) {
+    const student = this.getStudent(studentId);
+    if (!student) throw new Error("孩子不存在或无权访问");
+    const question = this.getQuestionBankQuestion(questionId, {
+      includeContent: false
+    });
+    if (!question) throw new Error("题目不存在或无权访问");
+    const timestamp = nowIso();
+    const existing = this.db
+      .prepare(
+        "SELECT id FROM student_question_items WHERE student_id = ? AND question_id = ?"
+      )
+      .get(student.id, question.id);
+    if (existing) return Number(existing.id);
+    const result = this.db
+      .prepare(
+        `INSERT INTO student_question_items (
+          family_id, student_id, question_id, question_version_id,
+          category_tags_json, status, mastery, added_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+      )
+      .run(
+        student.familyId,
+        student.id,
+        question.id,
+        question.currentVersionId,
+        JSON.stringify(categoryTags || []),
+        status,
+        timestamp,
+        timestamp
+      );
+    return Number(result.lastInsertRowid);
+  }
+
+  updateFamily({ familyId, name } = {}) {
+    const before = this.getFamily(familyId);
+    if (!before) throw new Error("家庭不存在");
+    const normalizedName = String(name || "").trim();
+    if (!normalizedName) throw new Error("请填写家庭名称");
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE families SET name = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(normalizedName, timestamp, before.id);
+    return { before, after: this.getFamily(before.id) };
+  }
+
+  createFamily({ name, timezone = "Asia/Shanghai" } = {}) {
+    const normalizedName = String(name || "").trim();
+    if (!normalizedName) throw new Error("请填写家庭名称");
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO families (name, status, timezone, created_at, updated_at)
+         VALUES (?, 'active', ?, ?, ?)`
+      )
+      .run(normalizedName, String(timezone || "Asia/Shanghai"), timestamp, timestamp);
+    const familyId = Number(result.lastInsertRowid);
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO family_quotas (
+          family_id, max_children, max_devices, updated_by_type,
+          updated_by_id, updated_at
+        ) VALUES (?, ?, ?, 'system', NULL, ?)`
+      )
+      .run(familyId, DEFAULT_CHILD_QUOTA, DEFAULT_DEVICE_QUOTA, timestamp);
+    return this.getFamily(familyId);
+  }
+
+  getFamilyUser(userId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, family_id, login_name, role, status, last_login_at,
+                created_at, updated_at
+         FROM family_users WHERE id = ?`
+      )
+      .get(Number(userId));
+    return mapFamilyUserRow(row);
+  }
+
+  createFamilyUser({
+    familyId,
+    loginName,
+    passwordHash,
+    role = "owner",
+    status = "active"
+  } = {}) {
+    const family = this.getFamily(familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const normalizedLoginName = String(loginName || "").trim();
+    if (!normalizedLoginName) throw new Error("请填写家长登录名");
+    const normalizedPasswordHash = String(passwordHash || "").trim();
+    if (normalizedPasswordHash.length < 20) {
+      throw new Error("家长密码哈希格式无效");
+    }
+    const normalizedRole = String(role || "owner");
+    if (normalizedRole !== "owner") throw new Error("首期只支持家庭所有者账号");
+    const normalizedStatus = String(status || "active");
+    if (!["active", "disabled"].includes(normalizedStatus)) {
+      throw new Error("家长账号状态无效");
+    }
+
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO family_users (
+          family_id, login_name, password_hash, role, status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        family.id,
+        normalizedLoginName,
+        normalizedPasswordHash,
+        normalizedRole,
+        normalizedStatus,
+        timestamp,
+        timestamp
+      );
+    return this.getFamilyUser(Number(result.lastInsertRowid));
+  }
+
+  createFamilySession({
+    familyId,
+    userId,
+    currentStudentId = null,
+    ttlMs = FAMILY_SESSION_TTL_MS
+  } = {}) {
+    const user = this.getFamilyUser(userId);
+    if (!user || user.familyId !== Number(familyId) || user.status !== "active") {
+      throw new Error("家长账号不存在或不属于该家庭");
+    }
+    const family = this.getFamily(user.familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const duration = Number(ttlMs);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("会话有效期无效");
+    }
+
+    let initialStudentId = null;
+    if (currentStudentId !== null && currentStudentId !== undefined) {
+      const student = this.getStudent(currentStudentId, {
+        familyId: user.familyId
+      });
+      if (!student || student.status !== "active") {
+        throw new Error("当前孩子不存在、已归档或不属于该家庭");
+      }
+      initialStudentId = student.id;
+    } else {
+      const firstActive = this.db
+        .prepare(
+          `SELECT id FROM students
+           WHERE family_id = ? AND status = 'active'
+           ORDER BY id LIMIT 1`
+        )
+        .get(user.familyId);
+      initialStudentId = firstActive ? Number(firstActive.id) : null;
+    }
+
+    const token = randomBytes(32).toString("base64url");
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + duration);
+    this.db
+      .prepare(
+        `INSERT INTO family_sessions (
+          family_id, user_id, token_hash, created_at, expires_at,
+          current_student_id
+        ) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        user.familyId,
+        user.id,
+        hashFamilySessionToken(token),
+        createdAt.toISOString(),
+        expiresAt.toISOString(),
+        initialStudentId
+      );
+
+    return {
+      token,
+      session: this.resolveFamilySession(token)
+    };
+  }
+
+  resolveFamilySession(token) {
+    const normalizedToken = String(token || "").trim();
+    if (!normalizedToken) return null;
+    const row = this.db
+      .prepare(
+        `SELECT s.id, s.family_id, s.user_id, s.expires_at, s.revoked_at,
+                s.created_at, s.last_seen_at,
+                s.current_student_id,
+                u.role, u.status AS user_status,
+                f.status AS family_status
+         FROM family_sessions s
+         JOIN family_users u ON u.id = s.user_id
+         JOIN families f ON f.id = s.family_id
+         WHERE s.token_hash = ?`
+      )
+      .get(hashFamilySessionToken(normalizedToken));
+    if (!row || row.revoked_at) return null;
+    if (row.user_status !== "active" || row.family_status !== "active") {
+      return null;
+    }
+    const now = nowIso();
+    if (String(row.expires_at) <= now) return null;
+
+    let currentStudentId = null;
+    if (row.current_student_id) {
+      const current = this.db
+        .prepare(
+          `SELECT id FROM students
+           WHERE id = ? AND family_id = ? AND status = 'active'`
+        )
+        .get(row.current_student_id, row.family_id);
+      if (current) {
+        currentStudentId = Number(current.id);
+      } else {
+        this.db
           .prepare(
-            `SELECT id, name, grade, textbook_id, textbook_selected_at
-             FROM students ORDER BY id LIMIT 1`
+            "UPDATE family_sessions SET current_student_id = NULL WHERE id = ?"
           )
-          .get();
+          .run(row.id);
+      }
+    }
+    if (!currentStudentId) {
+      const firstActive = this.db
+        .prepare(
+          `SELECT id FROM students
+           WHERE family_id = ? AND status = 'active'
+           ORDER BY id LIMIT 1`
+        )
+        .get(row.family_id);
+      if (firstActive) {
+        currentStudentId = Number(firstActive.id);
+        this.db
+          .prepare(
+            "UPDATE family_sessions SET current_student_id = ? WHERE id = ?"
+          )
+          .run(currentStudentId, row.id);
+      }
+    }
+    this.db
+      .prepare("UPDATE family_sessions SET last_seen_at = ? WHERE id = ?")
+      .run(now, row.id);
+    return {
+      id: Number(row.id),
+      familyId: Number(row.family_id),
+      userId: Number(row.user_id),
+      role: row.role,
+      currentStudentId,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      lastSeenAt: now
+    };
+  }
+
+  revokeFamilySession(token) {
+    const normalizedToken = String(token || "").trim();
+    if (!normalizedToken) return false;
+    const result = this.db
+      .prepare(
+        `UPDATE family_sessions
+         SET revoked_at = ?
+         WHERE token_hash = ? AND revoked_at IS NULL`
+      )
+      .run(nowIso(), hashFamilySessionToken(normalizedToken));
+    return Number(result.changes) > 0;
+  }
+
+  setFamilySessionCurrentStudent({
+    familyId,
+    sessionId,
+    studentId
+  } = {}) {
+    const session = this.db
+      .prepare(
+        `SELECT id, family_id, current_student_id, revoked_at, expires_at
+         FROM family_sessions WHERE id = ? AND family_id = ?`
+      )
+      .get(Number(sessionId), Number(familyId));
+    if (!session || session.revoked_at) {
+      throw new Error("家长会话无效或已失效");
+    }
+    if (String(session.expires_at) <= nowIso()) {
+      throw new Error("家长会话已过期");
+    }
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      throw new Error("当前孩子不存在、已归档或不属于该家庭");
+    }
+    const before = session.current_student_id
+      ? this.getStudent(session.current_student_id, { familyId })
+      : null;
+    this.db
+      .prepare(
+        "UPDATE family_sessions SET current_student_id = ? WHERE id = ?"
+      )
+      .run(student.id, session.id);
+    return { before, after: student };
+  }
+
+  createDevicePairingCode({
+    familyId,
+    studentId,
+    codeHash,
+    expiresAt,
+    createdByUserId
+  } = {}) {
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      throw new LearningValidationError(
+        "DEVICE_STUDENT_NOT_FOUND",
+        "绑定孩子不存在或已归档"
+      );
+    }
+    if (!String(codeHash || "").trim()) {
+      throw new LearningValidationError(
+        "PAIRING_CODE_INVALID",
+        "配对码无效"
+      );
+    }
+    if (!String(expiresAt || "").trim()) {
+      throw new LearningValidationError(
+        "PAIRING_CODE_EXPIRY_REQUIRED",
+        "配对码必须有有效期"
+      );
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO device_pairing_codes (
+          family_id, student_id, code_hash, status, expires_at,
+          created_by_user_id, created_at, updated_at
+        ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?)`
+      )
+      .run(
+        Number(familyId),
+        Number(studentId),
+        String(codeHash),
+        String(expiresAt),
+        Number(createdByUserId),
+        timestamp,
+        timestamp
+      );
+    return this.getDevicePairingCodeByHash(codeHash);
+  }
+
+  getDevicePairingCodeByHash(codeHash) {
+    return mapDevicePairingCodeRow(
+      this.db
+        .prepare(
+          `SELECT * FROM device_pairing_codes WHERE code_hash = ?`
+        )
+        .get(String(codeHash || ""))
+    );
+  }
+
+  countActiveDevices(familyId) {
+    return Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM devices
+           WHERE family_id = ? AND status = 'active' AND revoked_at IS NULL`
+        )
+        .get(Number(familyId)).count
+    );
+  }
+
+  redeemDevicePairingCode({
+    codeHash,
+    publicId,
+    name,
+    kind,
+    tokenHash
+  } = {}) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const code = this.getDevicePairingCodeByHash(codeHash);
+      if (!code) {
+        throw new LearningValidationError(
+          "PAIRING_CODE_NOT_FOUND",
+          "配对码不存在"
+        );
+      }
+      if (code.status !== "active" || code.usedAt) {
+        const error = new LearningValidationError(
+          "PAIRING_CODE_USED",
+          "配对码已使用"
+        );
+        error.status = 409;
+        throw error;
+      }
+      if (String(code.expiresAt) <= nowIso()) {
+        const error = new LearningValidationError(
+          "PAIRING_CODE_EXPIRED",
+          "配对码已过期"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const student = this.getStudent(code.studentId, {
+        familyId: code.familyId
+      });
+      if (!student || student.status !== "active") {
+        throw new LearningValidationError(
+          "DEVICE_STUDENT_NOT_FOUND",
+          "绑定孩子不存在或已归档"
+        );
+      }
+      const quotaRow = this.db
+        .prepare(
+          "SELECT max_devices FROM family_quotas WHERE family_id = ?"
+        )
+        .get(code.familyId);
+      const maxDevices = Number(quotaRow?.max_devices || DEFAULT_DEVICE_QUOTA);
+      if (this.countActiveDevices(code.familyId) >= maxDevices) {
+        const error = new LearningValidationError(
+          "DEVICE_QUOTA_REACHED",
+          "家庭设备数量已达到上限"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const timestamp = nowIso();
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO devices (
+            family_id, public_id, name, kind, bound_student_id, status,
+            token_hash, paired_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+        )
+        .run(
+          code.familyId,
+          String(publicId),
+          String(name || "").slice(0, 100),
+          kind,
+          code.studentId,
+          String(tokenHash),
+          timestamp,
+          timestamp,
+          timestamp
+        );
+      const deviceId = Number(inserted.lastInsertRowid);
+      this.db
+        .prepare(
+          `UPDATE device_pairing_codes
+           SET status = 'used', used_at = ?, used_device_id = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(timestamp, deviceId, timestamp, code.id);
+      this.db.exec("COMMIT");
+      return {
+        code,
+        device: this.getDevice(deviceId, code.familyId),
+        student
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  createDevicePairingClaim({
+    id,
+    pollSecretHash,
+    name,
+    kind,
+    expiresAt
+  } = {}) {
+    const claimId = String(id || "").trim();
+    const secretHash = String(pollSecretHash || "").trim();
+    if (!claimId || !secretHash) {
+      throw new LearningValidationError(
+        "DEVICE_CLAIM_INVALID",
+        "设备绑定申请无效"
+      );
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE device_pairing_claims
+         SET status = 'expired', updated_at = ?
+         WHERE status IN ('pending', 'approved') AND expires_at <= ?`
+      )
+      .run(timestamp, timestamp);
+    this.db
+      .prepare(
+        `INSERT INTO device_pairing_claims (
+          id, poll_secret_hash, name, kind, status, expires_at,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`
+      )
+      .run(
+        claimId,
+        secretHash,
+        String(name || "").slice(0, 100),
+        kind,
+        String(expiresAt),
+        timestamp,
+        timestamp
+      );
+    return this.getDevicePairingClaim(claimId);
+  }
+
+  getDevicePairingClaim(claimId) {
+    const id = String(claimId || "").trim();
+    if (!id) return null;
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE device_pairing_claims
+         SET status = 'expired', updated_at = ?
+         WHERE id = ? AND status IN ('pending', 'approved')
+           AND expires_at <= ?`
+      )
+      .run(timestamp, id, timestamp);
+    return mapDevicePairingClaimRow(
+      this.db
+        .prepare("SELECT * FROM device_pairing_claims WHERE id = ?")
+        .get(id)
+    );
+  }
+
+  approveDevicePairingClaim({
+    claimId,
+    familyId,
+    studentId,
+    approvedByUserId
+  } = {}) {
+    const claim = this.getDevicePairingClaim(claimId);
+    if (!claim) {
+      throw new LearningValidationError(
+        "DEVICE_CLAIM_NOT_FOUND",
+        "绑定二维码不存在或已失效"
+      );
+    }
+    if (claim.status === "expired") {
+      const error = new LearningValidationError(
+        "DEVICE_CLAIM_EXPIRED",
+        "绑定二维码已过期，请在设备上重新生成"
+      );
+      error.status = 410;
+      throw error;
+    }
+    if (claim.status !== "pending") {
+      const error = new LearningValidationError(
+        "DEVICE_CLAIM_UNAVAILABLE",
+        "绑定申请已处理，不能重复确认"
+      );
+      error.status = 409;
+      throw error;
+    }
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      const error = new LearningValidationError(
+        "DEVICE_STUDENT_NOT_FOUND",
+        "绑定孩子不存在、已归档或不属于当前家庭"
+      );
+      error.status = 404;
+      throw error;
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE device_pairing_claims
+         SET status = 'approved', family_id = ?, student_id = ?,
+             approved_by_user_id = ?, approved_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'pending'`
+      )
+      .run(
+        Number(familyId),
+        Number(studentId),
+        Number(approvedByUserId),
+        timestamp,
+        timestamp,
+        claim.id
+      );
+    return {
+      claim: this.getDevicePairingClaim(claim.id),
+      student
+    };
+  }
+
+  claimDevicePairingClaim({
+    claimId,
+    pollSecretHash,
+    publicId,
+    tokenHash
+  } = {}) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const claim = this.getDevicePairingClaim(claimId);
+      if (!claim) {
+        throw new LearningValidationError(
+          "DEVICE_CLAIM_NOT_FOUND",
+          "绑定申请不存在"
+        );
+      }
+      if (claim.pollSecretHash !== String(pollSecretHash || "")) {
+        const error = new LearningValidationError(
+          "DEVICE_CLAIM_SECRET_INVALID",
+          "设备绑定凭据无效"
+        );
+        error.status = 403;
+        throw error;
+      }
+      if (claim.status === "pending") {
+        this.db.exec("COMMIT");
+        return { pending: true, claim };
+      }
+      if (claim.status === "expired") {
+        const error = new LearningValidationError(
+          "DEVICE_CLAIM_EXPIRED",
+          "绑定二维码已过期"
+        );
+        error.status = 410;
+        throw error;
+      }
+      if (claim.status !== "approved" || !claim.familyId || !claim.studentId) {
+        const error = new LearningValidationError(
+          "DEVICE_CLAIM_USED",
+          "绑定申请已经领取"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const quotaRow = this.db
+        .prepare(
+          "SELECT max_devices FROM family_quotas WHERE family_id = ?"
+        )
+        .get(claim.familyId);
+      const maxDevices = Number(quotaRow?.max_devices || DEFAULT_DEVICE_QUOTA);
+      if (this.countActiveDevices(claim.familyId) >= maxDevices) {
+        const error = new LearningValidationError(
+          "DEVICE_QUOTA_REACHED",
+          "家庭设备数量已达到上限"
+        );
+        error.status = 409;
+        throw error;
+      }
+      const timestamp = nowIso();
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO devices (
+            family_id, public_id, name, kind, bound_student_id, status,
+            token_hash, paired_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`
+        )
+        .run(
+          claim.familyId,
+          String(publicId),
+          claim.name,
+          claim.kind,
+          claim.studentId,
+          String(tokenHash),
+          timestamp,
+          timestamp,
+          timestamp
+        );
+      const deviceId = Number(inserted.lastInsertRowid);
+      this.db
+        .prepare(
+          `UPDATE device_pairing_claims
+           SET status = 'claimed', claimed_at = ?, claimed_device_id = ?,
+               updated_at = ?
+           WHERE id = ? AND status = 'approved'`
+        )
+        .run(timestamp, deviceId, timestamp, claim.id);
+      const student = this.getStudent(claim.studentId, {
+        familyId: claim.familyId
+      });
+      this.db.exec("COMMIT");
+      return {
+        pending: false,
+        claim: this.getDevicePairingClaim(claim.id),
+        device: this.getDevice(deviceId, claim.familyId),
+        student
+      };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getDevice(deviceId, familyId = null) {
+    const row = this.db
+      .prepare(
+        `SELECT d.*, s.name AS student_name, s.grade AS student_grade
+         FROM devices d
+         JOIN students s ON s.id = d.bound_student_id
+         WHERE d.id = ? AND (? IS NULL OR d.family_id = ?)`
+      )
+      .get(Number(deviceId), familyId, familyId);
+    if (!row) return null;
+    return {
+      ...mapDeviceRow(row),
+      studentName: row.student_name,
+      studentGrade: Number(row.student_grade)
+    };
+  }
+
+  listFamilyDevices(familyId) {
+    return this.db
+      .prepare(
+        `SELECT d.*, s.name AS student_name, s.grade AS student_grade
+         FROM devices d
+         JOIN students s ON s.id = d.bound_student_id
+         WHERE d.family_id = ?
+         ORDER BY d.status, d.id`
+      )
+      .all(Number(familyId))
+      .map((row) => ({
+        ...mapDeviceRow(row),
+        studentName: row.student_name,
+        studentGrade: Number(row.student_grade)
+      }));
+  }
+
+  updateDeviceBinding({
+    deviceId,
+    familyId,
+    studentId
+  } = {}) {
+    const device = this.getDevice(deviceId, familyId);
+    if (!device) {
+      throw new LearningValidationError(
+        "DEVICE_NOT_FOUND",
+        "设备不存在"
+      );
+    }
+    const student = this.getStudent(studentId, { familyId });
+    if (!student || student.status !== "active") {
+      throw new LearningValidationError(
+        "DEVICE_STUDENT_NOT_FOUND",
+        "绑定孩子不存在或已归档"
+      );
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE devices
+         SET bound_student_id = ?, updated_at = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(Number(studentId), timestamp, Number(deviceId), Number(familyId));
+    return {
+      before: device,
+      after: this.getDevice(deviceId, familyId),
+      student
+    };
+  }
+
+  revokeDevice({ deviceId, familyId } = {}) {
+    const device = this.getDevice(deviceId, familyId);
+    if (!device) {
+      throw new LearningValidationError(
+        "DEVICE_NOT_FOUND",
+        "设备不存在"
+      );
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE devices
+         SET status = 'revoked', revoked_at = ?, updated_at = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(timestamp, timestamp, Number(deviceId), Number(familyId));
+    return { before: device, after: this.getDevice(deviceId, familyId) };
+  }
+
+  resolveDeviceToken(token) {
+    const normalized = String(token || "").trim();
+    if (!normalized) return null;
+    const row = this.db
+      .prepare(
+        `SELECT d.*, s.family_id AS student_family_id,
+                s.status AS student_status, s.name AS student_name,
+                s.grade AS student_grade, f.status AS family_status
+         FROM devices d
+         JOIN students s ON s.id = d.bound_student_id
+         JOIN families f ON f.id = d.family_id
+         WHERE d.token_hash = ?`
+      )
+      .get(hashDeviceToken(normalized));
+    if (!row) return null;
+    if (
+      row.status !== "active" ||
+      row.revoked_at ||
+      row.family_status !== "active" ||
+      row.student_status !== "active" ||
+      Number(row.student_family_id) !== Number(row.family_id)
+    ) {
+      return null;
+    }
+    return {
+      ...mapDeviceRow(row),
+      studentName: row.student_name,
+      studentGrade: Number(row.student_grade)
+    };
+  }
+
+  touchDevice(deviceId) {
+    const timestamp = nowIso();
+    this.db
+      .prepare("UPDATE devices SET last_seen_at = ?, updated_at = ? WHERE id = ?")
+      .run(timestamp, timestamp, Number(deviceId));
+    return this.getDevice(deviceId);
+  }
+
+  listFamilyStudents(familyId) {
+    return this.listFamilyStudentsWithOptions(familyId);
+  }
+
+  listFamilyStudentsWithOptions(familyId, { includeArchived = false } = {}) {
+    return this.db
+      .prepare(
+        `SELECT id, family_id, name, grade, status, textbook_id,
+                textbook_selected_at
+         FROM students
+         WHERE family_id = ?
+           AND (? = 1 OR status = 'active')
+         ORDER BY id`
+      )
+      .all(Number(familyId), includeArchived ? 1 : 0)
+      .map((row) => ({
+        id: Number(row.id),
+        familyId: Number(row.family_id),
+        name: row.name,
+        grade: row.grade,
+        status: row.status,
+        textbookId: row.textbook_id || null,
+        textbookSelectedAt: row.textbook_selected_at || null
+      }));
+  }
+
+  getFamilyQuota(familyId) {
+    const row = this.db
+      .prepare(
+        `SELECT family_id, max_children, max_devices, updated_by_type,
+                updated_by_id, updated_at
+         FROM family_quotas WHERE family_id = ?`
+      )
+      .get(Number(familyId));
+    return mapFamilyQuotaRow(row);
+  }
+
+  setFamilyQuota({
+    familyId,
+    maxChildren,
+    updatedByType = "system",
+    updatedById = null
+  } = {}) {
+    const value = Number(maxChildren);
+    if (!Number.isInteger(value) || value <= 0) {
+      throw new Error("孩子配额必须是正整数");
+    }
+    const family = this.getFamily(familyId);
+    if (!family) throw new Error("家庭不存在");
+    const timestamp = nowIso();
+    const before = this.getFamilyQuota(family.id);
+    this.db
+      .prepare(
+        `INSERT INTO family_quotas (
+          family_id, max_children, max_devices, updated_by_type,
+          updated_by_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(family_id) DO UPDATE SET
+          max_children = excluded.max_children,
+          max_devices = excluded.max_devices,
+          updated_by_type = excluded.updated_by_type,
+          updated_by_id = excluded.updated_by_id,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        family.id,
+        value,
+        before?.maxDevices || DEFAULT_DEVICE_QUOTA,
+        updatedByType,
+        updatedById,
+        timestamp
+      );
+    return { before, after: this.getFamilyQuota(family.id) };
+  }
+
+  createFamilyStudent({ familyId, name, grade } = {}) {
+    const family = this.getFamily(familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const normalizedName = String(name || "").trim();
+    if (!normalizedName) throw new Error("请填写孩子姓名");
+    const normalizedGrade = Number(grade);
+    if (!Number.isInteger(normalizedGrade) || normalizedGrade < 1 || normalizedGrade > 12) {
+      throw new Error("孩子年级必须是 1～12 的整数");
+    }
+    const quota = this.getFamilyQuota(family.id);
+    const activeCount = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM students
+         WHERE family_id = ? AND status = 'active'`
+      )
+      .get(family.id).count;
+    if (quota && Number(activeCount) >= quota.maxChildren) {
+      throw new Error(`孩子数量已达到家庭配额 ${quota.maxChildren}`);
+    }
+    const result = this.db
+      .prepare(
+        `INSERT INTO students (family_id, name, grade, created_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(family.id, normalizedName, normalizedGrade, nowIso());
+    return this.getStudent(Number(result.lastInsertRowid), { familyId: family.id });
+  }
+
+  updateFamilyStudent({
+    familyId,
+    studentId,
+    name,
+    grade,
+    status
+  } = {}) {
+    const family = this.getFamily(familyId);
+    if (!family || family.status !== "active") {
+      throw new Error("家庭不存在或已停用");
+    }
+    const before = this.getStudent(studentId, { familyId: family.id });
+    if (!before) throw new Error("没有找到这个孩子");
+
+    const nextName = name === undefined ? before.name : String(name || "").trim();
+    if (!nextName) throw new Error("请填写孩子姓名");
+    const nextGrade = grade === undefined ? before.grade : Number(grade);
+    if (!Number.isInteger(nextGrade) || nextGrade < 1 || nextGrade > 12) {
+      throw new Error("孩子年级必须是 1～12 的整数");
+    }
+    const nextStatus =
+      status === undefined ? before.status || "active" : String(status);
+    if (!["active", "archived"].includes(nextStatus)) {
+      throw new Error("孩子状态无效");
+    }
+    if (before.status === "archived" && nextStatus === "active") {
+      const quota = this.getFamilyQuota(family.id);
+      const activeCount = this.db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM students
+           WHERE family_id = ? AND status = 'active'`
+        )
+        .get(family.id).count;
+      if (quota && Number(activeCount) >= quota.maxChildren) {
+        throw new Error(`孩子数量已达到家庭配额 ${quota.maxChildren}`);
+      }
+    }
+
+    this.db
+      .prepare(
+        `UPDATE students
+         SET name = ?, grade = ?, status = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(nextName, nextGrade, nextStatus, Number(studentId), family.id);
+    return {
+      before,
+      after: this.getStudent(studentId, { familyId: family.id })
+    };
+  }
+
+  archiveFamilyStudent({ familyId, studentId } = {}) {
+    return this.updateFamilyStudent({
+      familyId,
+      studentId,
+      status: "archived"
+    });
+  }
+
+  assignStudentInitialMathTextbook({
+    familyId,
+    studentId,
+    textbookId,
+    confirmCrossGrade = false,
+    gradeChangeReason = ""
+  } = {}) {
+    const before = this.getStudent(studentId, { familyId });
+    if (!before || before.status !== "active") {
+      throw new Error("没有找到这个孩子");
+    }
+    if (before.textbookId) {
+      throw new Error("孩子已有数学教材，请使用教材切换预演与执行流程");
+    }
+    const textbook = this.getTextbook(textbookId);
+    if (!textbook || textbook.subject !== "math") {
+      throw new Error("所选数学教材不存在或学科不匹配");
+    }
+    if (!textbook.selectable) {
+      throw new Error("所选数学教材已下架");
+    }
+    const crossGrade =
+      Number(textbook.grade) !== Number(before.grade);
+    if (crossGrade && !confirmCrossGrade) {
+      throw new Error("所选教材与孩子当前年级不一致，需要二次确认");
+    }
+    const reason = String(gradeChangeReason || "").trim();
+    if (crossGrade && (reason.length < 2 || reason.length > 200)) {
+      throw new Error("跨年级选择教材需要填写 2～200 字的原因");
+    }
+    const existingMistakes = this.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM mistakes WHERE student_id = ? AND subject = 'math'"
+      )
+      .get(before.id).count;
+    if (Number(existingMistakes) > 0) {
+      throw new Error("孩子已有数学错题，请使用教材切换预演与执行流程");
+    }
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        `UPDATE students
+         SET textbook_id = ?, textbook_selected_at = ?
+         WHERE id = ? AND family_id = ?`
+      )
+      .run(textbook.id, timestamp, before.id, Number(familyId));
+    return {
+      before,
+      after: this.getStudent(before.id, { familyId }),
+      gradeChange: {
+        fromGrade: before.grade,
+        targetGrade: textbook.grade,
+        crossGrade,
+        reason: crossGrade ? reason : ""
+      }
+    };
+  }
+
+  getFamilyUserCredentialsByLogin(loginName) {
+    const row = this.db
+      .prepare(
+        `SELECT id, family_id, login_name, password_hash, role, status,
+                last_login_at, created_at, updated_at
+         FROM family_users
+         WHERE login_name = ? COLLATE NOCASE`
+      )
+      .get(String(loginName || "").trim());
+    if (!row) return null;
+    return {
+      ...mapFamilyUserRow(row),
+      passwordHash: row.password_hash
+    };
+  }
+
+  markFamilyUserLogin(userId, at = nowIso()) {
+    this.db
+      .prepare(
+        "UPDATE family_users SET last_login_at = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(at, at, Number(userId));
+    return this.getFamilyUser(userId);
+  }
+
+  initializeDefaultFamilyOwner({ loginName, passwordHash } = {}) {
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const userCount = this.db
+        .prepare("SELECT COUNT(*) AS count FROM family_users")
+        .get().count;
+      if (Number(userCount) > 0) {
+        throw new Error("默认家庭所有者已经初始化");
+      }
+      const family = this.getDefaultFamily();
+      if (!family) throw new Error("默认家庭不存在");
+      const user = this.createFamilyUser({
+        familyId: family.id,
+        loginName,
+        passwordHash
+      });
+      this.insertAuditEvent({
+        familyId: family.id,
+        actorType: "system",
+        actorId: null,
+        action: "family.owner_initialized",
+        targetType: "family_user",
+        targetId: user.id,
+        before: {},
+        after: { loginName: user.loginName, role: user.role }
+      });
+      this.db.exec("COMMIT");
+      return { family, user };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  validateInviteCode(code, at = nowIso()) {
+    const normalizedCode = String(code || "").trim();
+    if (!normalizedCode) {
+      return { valid: false, reason: "INVITE_CODE_REQUIRED", invite: null };
+    }
+    const row = this.db
+      .prepare(
+        `SELECT * FROM family_invite_codes WHERE code_hash = ?`
+      )
+      .get(hashInviteCode(normalizedCode));
+    if (!row) {
+      return { valid: false, reason: "INVITE_CODE_NOT_FOUND", invite: null };
+    }
+    const invite = mapInviteCodeRow(row);
+    if (invite.status === "exhausted") {
+      return { valid: false, reason: "INVITE_CODE_EXHAUSTED", invite };
+    }
+    if (invite.status !== "active") {
+      return { valid: false, reason: "INVITE_CODE_INACTIVE", invite };
+    }
+    if (String(invite.expiresAt) <= at) {
+      return { valid: false, reason: "INVITE_CODE_EXPIRED", invite };
+    }
+    if (invite.usedCount >= invite.maxUses) {
+      return { valid: false, reason: "INVITE_CODE_EXHAUSTED", invite };
+    }
+    return { valid: true, reason: null, invite };
+  }
+
+  registerFamilyWithInvite({
+    inviteCode,
+    familyName,
+    loginName,
+    passwordHash,
+    childName,
+    childGrade
+  } = {}) {
+    const timestamp = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const validation = this.validateInviteCode(inviteCode, timestamp);
+      if (!validation.valid) {
+        throw new Error(validation.reason);
+      }
+      const activeFamilies = this.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM families WHERE status = 'active'"
+        )
+        .get().count;
+      if (Number(activeFamilies) >= MAX_FAMILIES) {
+        throw new Error("FAMILY_LIMIT_REACHED");
+      }
+
+      const family = this.createFamily({ name: familyName });
+      const user = this.createFamilyUser({
+        familyId: family.id,
+        loginName,
+        passwordHash
+      });
+      const child = this.createFamilyStudent({
+        familyId: family.id,
+        name: childName || "孩子",
+        grade: childGrade ?? 6
+      });
+
+      const usedCount = validation.invite.usedCount + 1;
+      this.db
+        .prepare(
+          `UPDATE family_invite_codes
+           SET used_count = ?, used_by_family_id = ?,
+               status = CASE WHEN ? >= max_uses THEN 'exhausted' ELSE status END,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          usedCount,
+          family.id,
+          usedCount,
+          timestamp,
+          validation.invite.id
+        );
+      this.insertPlatformAuditEvent({
+        adminId: validation.invite.createdByAdmin,
+        action: "invite_code.used",
+        targetType: "family",
+        targetId: family.id,
+        before: {
+          usedCount: validation.invite.usedCount
+        },
+        after: { usedCount, status: usedCount >= validation.invite.maxUses ? "exhausted" : "active" },
+        createdAt: timestamp
+      });
+      this.insertAuditEvent({
+        familyId: family.id,
+        actorType: "parent",
+        actorId: user.id,
+        action: "family.created",
+        targetType: "family",
+        targetId: family.id,
+        before: {},
+        after: { name: family.name, childId: child.id },
+        createdAt: timestamp
+      });
+      this.db.exec("COMMIT");
+      return { family, user, child, invite: validation.invite };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  createPlatformAdmin({
+    loginName,
+    passwordHash,
+    role = "admin"
+  } = {}) {
+    const normalizedLoginName = String(loginName || "").trim();
+    if (!normalizedLoginName) throw new Error("请填写管理员登录名");
+    const normalizedPasswordHash = String(passwordHash || "").trim();
+    if (normalizedPasswordHash.length < 20) {
+      throw new Error("管理员密码哈希格式无效");
+    }
+    const normalizedRole = String(role || "admin");
+    if (!["admin", "reviewer", "ops"].includes(normalizedRole)) {
+      throw new Error("管理员角色无效");
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `INSERT INTO platform_admins (
+          login_name, password_hash, role, status, created_at, updated_at
+        ) VALUES (?, ?, ?, 'active', ?, ?)`
+      )
+      .run(
+        normalizedLoginName,
+        normalizedPasswordHash,
+        normalizedRole,
+        timestamp,
+        timestamp
+      );
+    return this.getPlatformAdmin(Number(result.lastInsertRowid));
+  }
+
+  ensurePlatformAdmin({ loginName, passwordHash, role = "admin" } = {}) {
+    const existing = this.getPlatformAdminCredentialsByLogin(loginName);
+    if (existing) return this.getPlatformAdmin(existing.id);
+    return this.createPlatformAdmin({ loginName, passwordHash, role });
+  }
+
+  getPlatformAdmin(adminId) {
+    const row = this.db
+      .prepare(
+        `SELECT id, login_name, role, status, last_login_at, created_at,
+                updated_at
+         FROM platform_admins WHERE id = ?`
+      )
+      .get(Number(adminId));
+    return mapPlatformAdminRow(row);
+  }
+
+  getPlatformAdminCredentialsByLogin(loginName) {
+    const row = this.db
+      .prepare(
+        `SELECT id, login_name, password_hash, role, status, last_login_at,
+                created_at, updated_at
+         FROM platform_admins
+         WHERE login_name = ? COLLATE NOCASE`
+      )
+      .get(String(loginName || "").trim());
+    if (!row) return null;
+    return {
+      ...mapPlatformAdminRow(row),
+      passwordHash: row.password_hash
+    };
+  }
+
+  markPlatformAdminLogin(adminId, at = nowIso()) {
+    this.db
+      .prepare(
+        "UPDATE platform_admins SET last_login_at = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(at, at, Number(adminId));
+    return this.getPlatformAdmin(adminId);
+  }
+
+  createPlatformSession({ adminId, ttlMs = FAMILY_SESSION_TTL_MS } = {}) {
+    const admin = this.getPlatformAdmin(adminId);
+    if (!admin || admin.status !== "active") {
+      throw new Error("管理员账号不存在或已停用");
+    }
+    const duration = Number(ttlMs);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("会话有效期无效");
+    }
+    const token = randomBytes(32).toString("base64url");
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + duration);
+    this.db
+      .prepare(
+        `INSERT INTO platform_sessions (
+          admin_id, token_hash, created_at, expires_at
+        ) VALUES (?, ?, ?, ?)`
+      )
+      .run(
+        admin.id,
+        hashFamilySessionToken(token),
+        createdAt.toISOString(),
+        expiresAt.toISOString()
+      );
+    return { token, session: this.resolvePlatformSession(token) };
+  }
+
+  resolvePlatformSession(token) {
+    const normalizedToken = String(token || "").trim();
+    if (!normalizedToken) return null;
+    const row = this.db
+      .prepare(
+        `SELECT s.id, s.admin_id, s.created_at, s.expires_at, s.revoked_at,
+                a.role, a.status AS admin_status
+         FROM platform_sessions s
+         JOIN platform_admins a ON a.id = s.admin_id
+         WHERE s.token_hash = ?`
+      )
+      .get(hashFamilySessionToken(normalizedToken));
+    if (!row || row.revoked_at || row.admin_status !== "active") return null;
+    const now = nowIso();
+    if (String(row.expires_at) <= now) return null;
+    this.db
+      .prepare("UPDATE platform_sessions SET last_seen_at = ? WHERE id = ?")
+      .run(now, row.id);
+    return {
+      id: Number(row.id),
+      adminId: Number(row.admin_id),
+      role: row.role,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      lastSeenAt: now
+    };
+  }
+
+  revokePlatformSession(token) {
+    const normalizedToken = String(token || "").trim();
+    if (!normalizedToken) return false;
+    const result = this.db
+      .prepare(
+        `UPDATE platform_sessions
+         SET revoked_at = ?
+         WHERE token_hash = ? AND revoked_at IS NULL`
+      )
+      .run(nowIso(), hashFamilySessionToken(normalizedToken));
+    return Number(result.changes) > 0;
+  }
+
+  createInviteCode({
+    adminId,
+    maxUses = 1,
+    expiresAt,
+    ttlDays = 7
+  } = {}) {
+    const admin = this.getPlatformAdmin(adminId);
+    if (!admin || admin.role !== "admin" || admin.status !== "active") {
+      throw new Error("只有启用的管理员可以创建邀请码");
+    }
+    const normalizedMaxUses = Number(maxUses);
+    if (!Number.isInteger(normalizedMaxUses) || normalizedMaxUses <= 0) {
+      throw new Error("邀请码最大使用次数必须是正整数");
+    }
+    const timestamp = nowIso();
+    const expiry = expiresAt
+      ? new Date(expiresAt).toISOString()
+      : new Date(Date.now() + Number(ttlDays) * 24 * 60 * 60 * 1000).toISOString();
+    if (String(expiry) <= timestamp) throw new Error("邀请码有效期必须晚于当前时间");
+    const code = randomBytes(18).toString("base64url");
+    const result = this.db
+      .prepare(
+        `INSERT INTO family_invite_codes (
+          code_hash, created_by_admin, max_uses, used_count, expires_at,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, 0, ?, 'active', ?, ?)`
+      )
+      .run(
+        hashInviteCode(code),
+        admin.id,
+        normalizedMaxUses,
+        expiry,
+        timestamp,
+        timestamp
+      );
+    const invite = mapInviteCodeRow(
+      this.db
+        .prepare("SELECT * FROM family_invite_codes WHERE id = ?")
+        .get(Number(result.lastInsertRowid))
+    );
+    this.insertPlatformAuditEvent({
+      adminId: admin.id,
+      action: "invite_code.created",
+      targetType: "family_invite_code",
+      targetId: invite.id,
+      before: {},
+      after: {
+        maxUses: invite.maxUses,
+        expiresAt: invite.expiresAt
+      },
+      createdAt: timestamp
+    });
+    return { code, invite };
+  }
+
+  listInviteCodes({ limit = 50 } = {}) {
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 100));
+    return this.db
+      .prepare(
+        `SELECT * FROM family_invite_codes
+         ORDER BY id DESC LIMIT ?`
+      )
+      .all(safeLimit)
+      .map(mapInviteCodeRow);
+  }
+
+  revokeInviteCode(id, { adminId } = {}) {
+    const invite = mapInviteCodeRow(
+      this.db
+        .prepare("SELECT * FROM family_invite_codes WHERE id = ?")
+        .get(Number(id))
+    );
+    if (!invite) return false;
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE family_invite_codes
+         SET status = 'revoked', updated_at = ?
+         WHERE id = ? AND status = 'active'`
+      )
+      .run(timestamp, invite.id);
+    if (Number(result.changes) > 0) {
+      this.insertPlatformAuditEvent({
+        adminId,
+        action: "invite_code.revoked",
+        targetType: "family_invite_code",
+        targetId: invite.id,
+        before: { status: invite.status },
+        after: { status: "revoked" },
+        createdAt: timestamp
+      });
+    }
+    return Number(result.changes) > 0;
+  }
+
+  insertAuditEvent({
+    familyId,
+    actorType = "system",
+    actorId = null,
+    action,
+    targetType,
+    targetId = null,
+    before = {},
+    after = {},
+    createdAt = nowIso()
+  } = {}) {
+    this.db
+      .prepare(
+        `INSERT INTO audit_events (
+          family_id, actor_type, actor_id, action, target_type, target_id,
+          before_json, after_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        Number(familyId),
+        actorType,
+        actorId,
+        action,
+        targetType,
+        targetId,
+        JSON.stringify(before || {}),
+        JSON.stringify(after || {}),
+        createdAt
+      );
+  }
+
+  listAuditEvents(familyId, { limit = 50 } = {}) {
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    return this.db
+      .prepare(
+        `SELECT * FROM audit_events
+         WHERE family_id = ?
+         ORDER BY id DESC LIMIT ?`
+      )
+      .all(Number(familyId), safeLimit)
+      .map(mapAuditEventRow);
+  }
+
+  insertPlatformAuditEvent({
+    adminId = null,
+    action,
+    targetType,
+    targetId = null,
+    before = {},
+    after = {},
+    createdAt = nowIso()
+  } = {}) {
+    this.db
+      .prepare(
+        `INSERT INTO platform_audit_events (
+          admin_id, action, target_type, target_id, before_json, after_json,
+          created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        adminId,
+        action,
+        targetType,
+        targetId,
+        JSON.stringify(before || {}),
+        JSON.stringify(after || {}),
+        createdAt
+      );
+  }
+
+  getStudent(studentId = null, context = null) {
+    const effectiveContext = context || getCurrentTenantContext();
+    const familyId = effectiveContext?.familyId
+      ? Number(effectiveContext.familyId)
+      : null;
+    const contextStudentId = Number.isInteger(
+      Number(effectiveContext?.studentId)
+    )
+      ? Number(effectiveContext.studentId)
+      : null;
+    const deviceStudentId =
+      effectiveContext?.source === "device_token" ? contextStudentId : null;
+    if (
+      deviceStudentId &&
+      studentId !== null &&
+      Number(studentId) !== deviceStudentId
+    ) {
+      return null;
+    }
+    const scopedStudentId = studentId ?? contextStudentId;
+    let row;
+    if (scopedStudentId && familyId) {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, status, textbook_id,
+                  textbook_selected_at
+           FROM students WHERE id = ? AND family_id = ?`
+        )
+        .get(scopedStudentId, familyId);
+    } else if (scopedStudentId) {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, status, textbook_id,
+                  textbook_selected_at
+           FROM students WHERE id = ?`
+        )
+        .get(scopedStudentId);
+    } else if (familyId) {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, status, textbook_id,
+                  textbook_selected_at
+           FROM students
+           WHERE family_id = ? AND status = 'active'
+           ORDER BY id LIMIT 1`
+        )
+        .get(familyId);
+    } else {
+      row = this.db
+        .prepare(
+          `SELECT id, family_id, name, grade, status, textbook_id,
+                  textbook_selected_at
+           FROM students WHERE status = 'active' ORDER BY id LIMIT 1`
+        )
+        .get();
+    }
     if (!row) return null;
     const textbook = this.getTextbook(row.textbook_id);
     return {
       id: row.id,
+      familyId: row.family_id ? Number(row.family_id) : null,
       name: row.name,
       grade: row.grade,
+      status: row.status || "active",
       textbookId: row.textbook_id,
       textbookSelectedAt: row.textbook_selected_at,
       textbook
     };
+  }
+
+  tenantStudentScopeClause(alias, student) {
+    if (student) {
+      return {
+        clause: `${alias}.student_id = ?`,
+        parameters: [student.id]
+      };
+    }
+    const context = getCurrentTenantContext();
+    if (context?.familyId) {
+      return {
+        clause: `${alias}.student_id IN (
+          SELECT id FROM students WHERE family_id = ?
+        )`,
+        parameters: [Number(context.familyId)]
+      };
+    }
+    return { clause: null, parameters: [] };
   }
 
   getKnowledgePoints() {
@@ -1109,15 +3445,30 @@ export class LearningRepository {
 
   insertAttachment(input) {
     const timestamp = input.createdAt || nowIso();
+    let familyId =
+      input.familyId ?? getCurrentTenantContext()?.familyId ?? null;
+    if (!familyId && input.mistakeId) {
+      const owner = this.db
+        .prepare(
+          `SELECT s.family_id
+           FROM mistakes m
+           JOIN students s ON s.id = m.student_id
+           WHERE m.id = ?`
+        )
+        .get(input.mistakeId);
+      familyId = owner?.family_id ?? null;
+    }
+    if (!familyId) familyId = this.getDefaultFamily()?.id ?? null;
     const result = this.db
       .prepare(
         `INSERT INTO attachments (
-          mistake_id, kind, storage_key, mime_type, byte_size, width, height,
-          sha256, original_name, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          mistake_id, family_id, kind, storage_key, mime_type, byte_size,
+          width, height, sha256, original_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.mistakeId ?? null,
+        familyId,
         input.kind || "question",
         input.storageKey,
         input.mimeType,
@@ -1132,9 +3483,39 @@ export class LearningRepository {
   }
 
   getAttachment(id, { includeStorageKey = false } = {}) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
-      .prepare(`${ATTACHMENT_SELECT} WHERE a.id = ?`)
-      .get(id);
+      .prepare(
+        `${ATTACHMENT_SELECT}
+         LEFT JOIN mistakes m ON m.id = a.mistake_id
+         LEFT JOIN students s ON s.id = m.student_id
+         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)
+           AND (
+             ? IS NULL
+             OR (m.id IS NOT NULL AND s.id = ?)
+             OR (
+               a.mistake_id IS NULL
+               AND EXISTS (
+                 SELECT 1
+                 FROM question_scan_images qsi
+                 JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+                 WHERE qsi.attachment_id = a.id
+                   AND qst.student_id = ?
+               )
+             )
+           )`
+      )
+      .get(
+        id,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     if (!includeStorageKey) return mapAttachment(row);
     return {
@@ -1328,15 +3709,16 @@ export class LearningRepository {
   }
 
   deleteUnboundAttachment(id) {
+    const familyId = getCurrentTenantContext()?.familyId ?? null;
     const row = this.db
       .prepare(
         `SELECT a.id, a.mistake_id, a.storage_key,
                 c.storage_key AS crop_storage_key
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
-         WHERE a.id = ?`
+         WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)`
       )
-      .get(id);
+      .get(id, familyId, familyId);
     if (!row) return { deleted: false, missing: true, bound: false };
     if (row.mistake_id !== null) {
       return { deleted: false, missing: false, bound: true };
@@ -1354,13 +3736,19 @@ export class LearningRepository {
   validateAttachmentSelection(attachmentIds, { mistakeId = null } = {}) {
     const ids = normalizeAttachmentIds(attachmentIds);
     const find = this.db.prepare(
-      "SELECT id, mistake_id, byte_size, storage_key FROM attachments WHERE id = ?"
+      "SELECT id, mistake_id, family_id, byte_size, storage_key FROM attachments WHERE id = ?"
     );
+    const contextFamilyId = getCurrentTenantContext()?.familyId ?? null;
     const rows = [];
     let totalBytes = 0;
     for (const id of ids) {
       const row = find.get(id);
-      if (!row) {
+      if (
+        !row ||
+        (contextFamilyId !== null &&
+          row.family_id !== null &&
+          Number(row.family_id) !== Number(contextFamilyId))
+      ) {
         throw new LearningValidationError(
           "ATTACHMENT_NOT_FOUND",
           "题目图片不存在或已失效，请重新上传"
@@ -2705,6 +5093,8 @@ export class LearningRepository {
     const previewToken = createHash("sha256")
       .update(stableJson(previewCore))
       .digest("hex");
+    const crossGrade =
+      Number(targetTextbook.grade) !== Number(student.grade);
     return {
       previewToken,
       alreadyCurrent: fromTextbook.id === targetTextbook.id,
@@ -2716,6 +5106,15 @@ export class LearningRepository {
       },
       fromTextbook,
       targetTextbook,
+      gradeChange: {
+        fromGrade: student.grade,
+        targetGrade: targetTextbook.grade,
+        fromSemester: fromTextbook.semester,
+        targetSemester: targetTextbook.semester,
+        crossGrade,
+        requiresConfirmation: crossGrade,
+        reasonRequired: crossGrade
+      },
       mappingTable,
       targetPoints,
       newTargetPoints,
@@ -2749,6 +5148,8 @@ export class LearningRepository {
     previewToken,
     mappingChoices = {},
     confirmUnmapped = false,
+    confirmCrossGrade = false,
+    gradeChangeReason = "",
     idempotencyKey,
     actor = "",
     confirmer = ""
@@ -2815,6 +5216,23 @@ export class LearningRepository {
         "预演结果已过期，请重新预演后再确认",
         409
       );
+    }
+    if (preview.gradeChange.crossGrade) {
+      if (!confirmCrossGrade) {
+        throw curriculumValidationError(
+          "CROSS_GRADE_CONFIRMATION_REQUIRED",
+          "目标教材与孩子当前年级不一致，需要二次确认后才能切换",
+          409
+        );
+      }
+      const reason = String(gradeChangeReason || "").trim();
+      if (reason.length < 2 || reason.length > 200) {
+        throw curriculumValidationError(
+          "GRADE_CHANGE_REASON_REQUIRED",
+          "跨年级切换需要填写 2～200 字的原因",
+          400
+        );
+      }
     }
 
     const targetById = new Map(
@@ -2963,6 +5381,15 @@ export class LearningRepository {
           masteryEvidence: preview.summary.masteryEvidence,
           activeReviews: preview.summary.activeReviews
         }
+      },
+      gradeChange: {
+        fromGrade: preview.gradeChange.fromGrade,
+        targetGrade: preview.gradeChange.targetGrade,
+        crossGrade: preview.gradeChange.crossGrade,
+        confirmed: preview.gradeChange.crossGrade ? true : false,
+        reason: preview.gradeChange.crossGrade
+          ? String(gradeChangeReason || "").trim()
+          : ""
       },
       items: resolvedItems,
       rollbackPlan
@@ -4052,6 +6479,22 @@ export class LearningRepository {
         timestamp
       );
     const mistakeId = Number(result.lastInsertRowid);
+    this.linkMistakeToQuestionLayer({
+      mistakeId,
+      student,
+      subject,
+      question,
+      studentAnswer,
+      correctAnswer,
+      analysis,
+      solutionSteps,
+      parts,
+      diagnosis,
+      curriculum,
+      questionType,
+      calculationLayout,
+      timestamp
+    });
     this.insertMistakeParts(
       mistakeId,
       parts,
@@ -4089,6 +6532,121 @@ export class LearningRepository {
     return { mistakeId, timestamp };
   }
 
+  linkMistakeToQuestionLayer({
+    mistakeId,
+    student,
+    subject,
+    question,
+    studentAnswer,
+    correctAnswer,
+    analysis,
+    solutionSteps,
+    parts,
+    diagnosis,
+    curriculum,
+    questionType,
+    calculationLayout,
+    timestamp
+  }) {
+    const familyId = Number(student.familyId);
+    if (!familyId) throw new Error("孩子没有所属家庭，无法建立题目记录");
+    const content = {
+      question,
+      studentAnswer,
+      correctAnswer,
+      analysis,
+      solutionSteps,
+      parts,
+      knowledgePoint: curriculum.knowledgePoint,
+      errorType: diagnosis.errorType,
+      hint: diagnosis.hint,
+      methodSteps: diagnosis.methodSteps,
+      commonErrors: diagnosis.commonErrors,
+      diagnosis: diagnosis.diagnosis,
+      questionType,
+      calculationLayout,
+      subject,
+      textbookId: curriculum.textbookId,
+      curriculumPointId: curriculum.curriculumPointId,
+      legacyMistakeId: mistakeId
+    };
+    const contentJson = JSON.stringify(content);
+    const contentHash = createHash("sha256").update(contentJson).digest("hex");
+    const context = getCurrentTenantContext();
+    const createdByType =
+      context?.source === "parent_session" ? "parent" : "system";
+    const createdById = context?.userId ?? null;
+    const questionRecord = this.db
+      .prepare(
+        `INSERT INTO questions (
+          scope, owner_family_id, status, current_version_id,
+          origin_question_id, origin_version_id, subject, grade,
+          textbook_alignments_json, content_tags_json,
+          created_by_type, created_by_id, created_at, updated_at
+        ) VALUES ('family', ?, 'draft', NULL, NULL, NULL, ?, ?, ?, '[]', ?, ?, ?, ?)`
+      )
+      .run(
+        familyId,
+        subject,
+        student.grade ?? null,
+        JSON.stringify(
+          curriculum.textbookId
+            ? [{ textbookId: Number(curriculum.textbookId) }]
+            : []
+        ),
+        createdByType,
+        createdById,
+        timestamp,
+        timestamp
+      );
+    const questionId = Number(questionRecord.lastInsertRowid);
+    const version = this.db
+      .prepare(
+        `INSERT INTO question_versions (
+          question_id, version_no, content_json, content_hash, published_at,
+          published_by_type, published_by_id, created_at
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        questionId,
+        contentJson,
+        contentHash,
+        timestamp,
+        createdByType,
+        createdById,
+        timestamp
+      );
+    const versionId = Number(version.lastInsertRowid);
+    this.db
+      .prepare(
+        `UPDATE questions
+         SET status = 'published', current_version_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(versionId, timestamp, questionId);
+    this.db
+      .prepare(
+        "UPDATE mistakes SET question_id = ?, question_version_id = ? WHERE id = ?"
+      )
+      .run(questionId, versionId, mistakeId);
+    this.db
+      .prepare(
+        `INSERT INTO student_question_items (
+          family_id, student_id, question_id, question_version_id,
+          category_tags_json, status, mastery, added_at, updated_at
+        ) VALUES (?, ?, ?, ?, '[]', 'new', NULL, ?, ?)`
+      )
+      .run(
+        familyId,
+        student.id,
+        questionId,
+        versionId,
+        timestamp,
+        timestamp
+      );
+    return { questionId, versionId };
+  }
+
   createMistake(input) {
     assertToolWriteAllowed();
     const prepared = this.prepareMistakeCreation(input);
@@ -4104,14 +6662,26 @@ export class LearningRepository {
   }
 
   getMistake(id, { includeSolution = false } = {}) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT m.*, COALESCE(k.name, m.knowledge_point) AS knowledge_point
          FROM mistakes m
+         JOIN students s ON s.id = m.student_id
          LEFT JOIN knowledge_points k ON k.name = m.knowledge_point
-         WHERE m.id = ?`
+         WHERE m.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(id);
+      .get(
+        id,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     const mistake = mapMistake(row, { includeSolution });
     if (mistake) {
       mistake.parts = this.getMistakeParts(id, { includeSolution });
@@ -4992,12 +7562,14 @@ export class LearningRepository {
         "首期只支持单页单图，多图请分别扫描"
       );
     }
+    const familyId = getCurrentTenantContext()?.familyId ?? null;
     const attachments = this.db
       .prepare(
         `SELECT id, mistake_id, mime_type FROM attachments
-         WHERE id IN (${ids.map(() => "?").join(",")})`
+         WHERE id IN (${ids.map(() => "?").join(",")})
+           AND (? IS NULL OR family_id = ?)`
       )
-      .all(...ids);
+      .all(...ids, familyId, familyId);
     if (attachments.length !== ids.length) {
       throw new LearningValidationError(
         "ATTACHMENT_NOT_FOUND",
@@ -5285,13 +7857,19 @@ export class LearningRepository {
   findQuestionScanByIdempotencyKey(idempotencyKey) {
     const key = String(idempotencyKey || "").trim();
     if (!key) return null;
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const student = familyId ? this.getStudent() : null;
+    if (familyId && !student) return null;
     const row = this.db
       .prepare(
         `SELECT id, request_fingerprint
          FROM question_scan_tasks
-         WHERE idempotency_key = ?`
+         WHERE idempotency_key = ?
+           AND (? IS NULL OR student_id = ?)`
       )
-      .get(key);
+      .get(key, student?.id ?? null, student?.id ?? null);
     if (!row) return null;
     return {
       id: row.id,
@@ -5301,13 +7879,27 @@ export class LearningRepository {
   }
 
   getQuestionScanWorkItem(scanId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
-        `SELECT id, status, stage, progress_json
-         FROM question_scan_tasks
-         WHERE id = ?`
+        `SELECT qst.id, qst.student_id, s.family_id, qst.status,
+                qst.stage, qst.progress_json
+         FROM question_scan_tasks qst
+         JOIN students s ON s.id = qst.student_id
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
       )
-      .get(Number(scanId));
+      .get(
+        Number(scanId),
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     const progress = parseJsonObject(row.progress_json);
     const analysisCandidateIds = [
@@ -5322,6 +7914,8 @@ export class LearningRepository {
     ];
     return {
       id: row.id,
+      studentId: Number(row.student_id),
+      familyId: Number(row.family_id),
       status: row.status,
       stage: row.stage,
       operation:
@@ -5333,6 +7927,7 @@ export class LearningRepository {
   }
 
   queueQuestionAnalysisTask(scanId, candidateIds) {
+    this.assertQuestionScanAccess(scanId);
     const id = Number(scanId);
     const ids = [
       ...new Set(
@@ -5352,13 +7947,18 @@ export class LearningRepository {
     const timestamp = nowIso();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const context = getCurrentTenantContext();
+      const familyId = context?.familyId ?? null;
       const row = this.db
         .prepare(
           `SELECT status, stage, progress_json
            FROM question_scan_tasks
-           WHERE id = ?`
+           WHERE id = ?
+             AND (? IS NULL OR student_id IN (
+               SELECT id FROM students WHERE family_id = ?
+             ))`
         )
-        .get(id);
+        .get(id, familyId, familyId);
       if (!row) {
         throw new LearningValidationError(
           "SCAN_NOT_FOUND",
@@ -5447,17 +8047,31 @@ export class LearningRepository {
   }
 
   findActiveQuestionScanForAttachment(attachmentId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
       .prepare(
         `SELECT qst.id
          FROM question_scan_images qsi
          JOIN question_scan_tasks qst ON qst.id = qsi.scan_task_id
+         JOIN students s ON s.id = qst.student_id
          WHERE qsi.attachment_id = ?
            AND qst.status IN ('queued', 'processing')
+           AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)
          ORDER BY qst.id DESC
          LIMIT 1`
       )
-      .get(Number(attachmentId));
+      .get(
+        Number(attachmentId),
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     return row ? this.getQuestionScan(row.id) : null;
   }
 
@@ -5666,12 +8280,21 @@ export class LearningRepository {
   }
 
   cancelQuestionScanTask(scanId) {
+    this.assertQuestionScanAccess(scanId);
     const timestamp = nowIso();
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const context = getCurrentTenantContext();
+      const familyId = context?.familyId ?? null;
       const row = this.db
-        .prepare("SELECT status FROM question_scan_tasks WHERE id = ?")
-        .get(Number(scanId));
+        .prepare(
+          `SELECT status FROM question_scan_tasks
+           WHERE id = ?
+             AND (? IS NULL OR student_id IN (
+               SELECT id FROM students WHERE family_id = ?
+             ))`
+        )
+        .get(Number(scanId), familyId, familyId);
       if (!row) {
         throw new LearningValidationError(
           "SCAN_NOT_FOUND",
@@ -6050,9 +8673,26 @@ export class LearningRepository {
   }
 
   getQuestionScan(scanId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const row = this.db
-      .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
-      .get(scanId);
+      .prepare(
+        `SELECT qst.*
+         FROM question_scan_tasks qst
+         JOIN students s ON s.id = qst.student_id
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
+      )
+      .get(
+        scanId,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!row) return null;
     const expired = Date.parse(row.expires_at) <= Date.now();
     const effectiveStatus =
@@ -6208,6 +8848,19 @@ export class LearningRepository {
       updatedAt: row.updated_at,
       expiresAt: row.expires_at
     };
+  }
+
+  assertQuestionScanAccess(scanId) {
+    const scan = this.getQuestionScan(scanId);
+    if (!scan) {
+      const error = new LearningValidationError(
+        "SCAN_NOT_FOUND",
+        "没有找到这次扫描任务"
+      );
+      error.status = 404;
+      throw error;
+    }
+    return scan;
   }
 
   updateQuestionScanSelection(scanId, { action, candidateId } = {}) {
@@ -6726,6 +9379,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, reviewedBy = "student" } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const scanTask = this.db
       .prepare("SELECT status, expires_at FROM question_scan_tasks WHERE id = ?")
       .get(Number(scanId));
@@ -6877,6 +9531,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, reviewedBy = "student", reviewStatus }
   ) {
+    this.assertQuestionScanAccess(scanId);
     const scanTask = this.db
       .prepare("SELECT expires_at FROM question_scan_tasks WHERE id = ?")
       .get(Number(scanId));
@@ -6954,12 +9609,22 @@ export class LearningRepository {
   }
 
   getQuestionScanImportBatch(idempotencyKey) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const student = familyId ? this.getStudent() : null;
+    if (familyId && !student) return null;
     const row = this.db
       .prepare(
         `SELECT * FROM question_scan_import_batches
-         WHERE idempotency_key = ?`
+         WHERE idempotency_key = ?
+           AND (? IS NULL OR student_id = ?)`
       )
-      .get(String(idempotencyKey || ""));
+      .get(
+        String(idempotencyKey || ""),
+        student?.id ?? null,
+        student?.id ?? null
+      );
     if (!row) return null;
     return {
       id: row.id,
@@ -7002,16 +9667,27 @@ export class LearningRepository {
       return existing;
     }
     const timestamp = nowIso();
+    const student = this.getStudent();
+    const familyId = student?.familyId ?? null;
+    if (!student || !familyId) {
+      throw new LearningValidationError(
+        "TENANT_CONTEXT_REQUIRED",
+        "导入批次需要孩子和家庭上下文"
+      );
+    }
     try {
       const result = this.db
         .prepare(
           `INSERT INTO question_scan_import_batches (
-            scan_task_id, idempotency_key, request_json, response_json,
-            status, created_at, updated_at, completed_at
-          ) VALUES (?, ?, ?, '{}', 'in_progress', ?, ?, NULL)`
+            scan_task_id, family_id, student_id, idempotency_key,
+            request_json, response_json, status, created_at, updated_at,
+            completed_at
+          ) VALUES (?, ?, ?, ?, ?, '{}', 'in_progress', ?, ?, NULL)`
         )
         .run(
           Number(scanId),
+          familyId,
+          student.id,
           String(idempotencyKey),
           JSON.stringify(request),
           timestamp,
@@ -7105,6 +9781,7 @@ export class LearningRepository {
       region = { x: 0, y: 0, width: 1, height: 1 }
     } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const scan = this.db
       .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
       .get(Number(scanId));
@@ -7247,6 +9924,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, regions = [], reviewedBy = "student" } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const current = this.db
       .prepare(
         `SELECT * FROM question_scan_candidates
@@ -7386,6 +10064,7 @@ export class LearningRepository {
     candidateId,
     { expectedVersion, candidateIds = [], reviewedBy = "student" } = {}
   ) {
+    this.assertQuestionScanAccess(scanId);
     const ids = [
       Number(candidateId),
       ...new Set(
@@ -7526,9 +10205,26 @@ export class LearningRepository {
   }
 
   getQuestionScanImageContext(scanId, candidateId) {
+    const context = getCurrentTenantContext();
+    const familyId = context?.familyId ?? null;
+    if (context && !familyId) return null;
+    const deviceScope = resolveDeviceStudentScope(context);
+    if (deviceScope.restricted && !deviceScope.studentId) return null;
     const task = this.db
-      .prepare("SELECT * FROM question_scan_tasks WHERE id = ?")
-      .get(scanId);
+      .prepare(
+        `SELECT qst.id
+         FROM question_scan_tasks qst
+         JOIN students s ON s.id = qst.student_id
+         WHERE qst.id = ? AND (? IS NULL OR s.family_id = ?)
+           AND (? IS NULL OR s.id = ?)`
+      )
+      .get(
+        scanId,
+        familyId,
+        familyId,
+        deviceScope.studentId,
+        deviceScope.studentId
+      );
     if (!task) return null;
     const primary = this.db
       .prepare(
@@ -8433,6 +11129,8 @@ export class LearningRepository {
 
   deleteMistake(id) {
     assertToolWriteAllowed();
+    const existing = this.getMistake(id);
+    if (!existing) return false;
     const storageKeys = this.db
       .prepare(
         `SELECT a.storage_key, c.storage_key AS crop_storage_key
@@ -9208,7 +11906,102 @@ export class LearningRepository {
     };
   }
 
-  deleteAllLearningData() {
+  deleteFamilyLearningData(familyId) {
+    const normalizedFamilyId = Number(familyId);
+    if (!Number.isInteger(normalizedFamilyId) || normalizedFamilyId <= 0) {
+      throw new LearningValidationError(
+        "FAMILY_ID_REQUIRED",
+        "缺少有效的家庭编号"
+      );
+    }
+    const runRows = this.db
+      .prepare(
+        `SELECT DISTINCT agent_run_id
+         FROM (
+           SELECT d.agent_run_id
+           FROM diagnoses d
+           JOIN mistakes m ON m.id = d.mistake_id
+           JOIN students s ON s.id = m.student_id
+           WHERE s.family_id = ? AND d.agent_run_id IS NOT NULL
+           UNION ALL
+           SELECT a.agent_run_id
+           FROM attempts a
+           JOIN mistakes m ON m.id = a.mistake_id
+           JOIN students s ON s.id = m.student_id
+           WHERE s.family_id = ? AND a.agent_run_id IS NOT NULL
+           UNION ALL
+           SELECT h.agent_run_id
+           FROM hint_events h
+           JOIN mistakes m ON m.id = h.mistake_id
+           JOIN students s ON s.id = m.student_id
+           WHERE s.family_id = ? AND h.agent_run_id IS NOT NULL
+         )`
+      )
+      .all(normalizedFamilyId, normalizedFamilyId, normalizedFamilyId)
+      .map((row) => Number(row.agent_run_id));
+    const storageKeys = this.db
+      .prepare(
+        `SELECT a.storage_key
+         FROM attachments a
+         WHERE a.family_id = ?
+         UNION ALL
+         SELECT c.storage_key
+         FROM attachment_crops c
+         JOIN attachments a ON a.id = c.attachment_id
+         WHERE a.family_id = ?`
+      )
+      .all(normalizedFamilyId, normalizedFamilyId)
+      .map((row) => row.storage_key);
+    const familyStudentClause =
+      "student_id IN (SELECT id FROM students WHERE family_id = ?)";
+    const cleanup = [
+      ["student_question_items", "family_id = ?", [normalizedFamilyId]],
+      ["question_scan_tasks", familyStudentClause, [normalizedFamilyId]],
+      ["question_groups", familyStudentClause, [normalizedFamilyId]],
+      ["mistake_drafts", familyStudentClause, [normalizedFamilyId]],
+      ["mistakes", familyStudentClause, [normalizedFamilyId]],
+      ["attachments", "family_id = ?", [normalizedFamilyId]]
+    ];
+    const runPlaceholders = runRows.map(() => "?").join(",");
+    if (runRows.length) {
+      cleanup.push(
+        ["tool_calls", `run_id IN (${runPlaceholders})`, runRows],
+        ["llm_calls", `run_id IN (${runPlaceholders})`, runRows],
+        ["agent_runs", `id IN (${runPlaceholders})`, runRows]
+      );
+    }
+    const deleted = {
+      tool_calls: 0,
+      llm_calls: 0,
+      agent_runs: 0
+    };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [table, where, parameters] of cleanup) {
+        deleted[table] = Number(
+          this.db
+            .prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${where}`)
+            .get(...parameters).count || 0
+        );
+        this.db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...parameters);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.removeAttachmentFiles(storageKeys);
+    return {
+      familyId: normalizedFamilyId,
+      deleted,
+      total: Object.values(deleted).reduce((sum, value) => sum + value, 0)
+    };
+  }
+
+  deleteAllLearningData({ familyId = getCurrentTenantContext()?.familyId ?? null } = {}) {
+    if (familyId !== null && familyId !== undefined) {
+      return this.deleteFamilyLearningData(familyId);
+    }
     const tables = [
       "question_scan_import_items",
       "question_scan_import_batches",
@@ -9576,15 +12369,16 @@ export class LearningRepository {
     studentId = null
   }) {
     const student = this.getStudent(studentId);
+    const studentScope = this.tenantStudentScopeClause("m", student);
     const mistakeClauses = [
       "m.created_at >= ?",
       "m.created_at <= ?",
       "m.subject = 'math'"
     ];
     const mistakeParameters = [from, to];
-    if (student) {
-      mistakeClauses.push("m.student_id = ?");
-      mistakeParameters.push(student.id);
+    if (studentScope.clause) {
+      mistakeClauses.push(studentScope.clause);
+      mistakeParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       mistakeClauses.push("m.knowledge_point = ?");
@@ -9610,9 +12404,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const attemptParameters = [from, to];
-    if (student) {
-      attemptClauses.push("m.student_id = ?");
-      attemptParameters.push(student.id);
+    if (studentScope.clause) {
+      attemptClauses.push(studentScope.clause);
+      attemptParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       attemptClauses.push("m.knowledge_point = ?");
@@ -9633,9 +12427,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const hintParameters = [from, to];
-    if (student) {
-      hintClauses.push("m.student_id = ?");
-      hintParameters.push(student.id);
+    if (studentScope.clause) {
+      hintClauses.push(studentScope.clause);
+      hintParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       hintClauses.push("m.knowledge_point = ?");
@@ -9660,9 +12454,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const evidenceParameters = [from, to];
-    if (student) {
-      evidenceClauses.push("m.student_id = ?");
-      evidenceParameters.push(student.id);
+    if (studentScope.clause) {
+      evidenceClauses.push(studentScope.clause);
+      evidenceParameters.push(...studentScope.parameters);
     }
     if (knowledgePoint) {
       evidenceClauses.push("m.knowledge_point = ?");
@@ -9699,9 +12493,9 @@ export class LearningRepository {
       "m.subject = 'math'"
     ];
     const legacyParameters = [];
-    if (student) {
-      legacyClauses.push("m.student_id = ?");
-      legacyParameters.push(student.id);
+    if (studentScope.clause) {
+      legacyClauses.push(studentScope.clause);
+      legacyParameters.push(...studentScope.parameters);
     }
     const legacyEvidence = Number(
       this.db
@@ -9879,8 +12673,9 @@ export class LearningRepository {
 
   countDueReviews({ at = nowIso(), studentId = null } = {}) {
     const student = this.getStudent(studentId);
-    const clause = student ? " AND m.student_id = ?" : "";
-    const parameters = student ? [at, student.id] : [at];
+    const scope = this.tenantStudentScopeClause("m", student);
+    const clause = scope.clause ? ` AND ${scope.clause}` : "";
+    const parameters = [at, ...scope.parameters];
     return Number(
       this.db
         .prepare(
@@ -10115,11 +12910,10 @@ export class LearningRepository {
   buildFeedbackCalendar({ month, studentId = null }) {
     const bounds = shanghaiMonthBounds(month);
     const student = this.getStudent(studentId);
+    const scope = this.tenantStudentScopeClause("m", student);
     const studentClause =
-      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
-    const parameters = student
-      ? [bounds.from, bounds.to, student.id]
-      : [bounds.from, bounds.to];
+      " AND m.subject = 'math'" + (scope.clause ? ` AND ${scope.clause}` : "");
+    const parameters = [bounds.from, bounds.to, ...scope.parameters];
     const attemptRows = this.db
       .prepare(
         `SELECT date(a.created_at, '+8 hours') AS day,
@@ -10217,11 +13011,10 @@ export class LearningRepository {
   buildFeedbackDay({ date, studentId = null }) {
     const bounds = shanghaiDayBounds(date);
     const student = this.getStudent(studentId);
+    const scope = this.tenantStudentScopeClause("m", student);
     const studentClause =
-      " AND m.subject = 'math'" + (student ? " AND m.student_id = ?" : "");
-    const parameters = student
-      ? [bounds.from, bounds.to, student.id]
-      : [bounds.from, bounds.to];
+      " AND m.subject = 'math'" + (scope.clause ? ` AND ${scope.clause}` : "");
+    const parameters = [bounds.from, bounds.to, ...scope.parameters];
     const rows = this.db
       .prepare(
         `SELECT a.mistake_id,

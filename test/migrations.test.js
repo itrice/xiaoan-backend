@@ -19,7 +19,11 @@ function withTemporaryDirectory(callback) {
   try {
     return callback(directory);
   } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
+    try {
+      fs.rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Windows 上未关闭的 SQLite 句柄会阻止清理；保留原始断言错误。
+    }
   }
 }
 
@@ -71,15 +75,62 @@ function createLegacyDatabase(filePath) {
     "需要先计算涨价部分",
     "2026-01-02T00:00:00.000Z"
   );
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mistake_id INTEGER REFERENCES mistakes(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('question', 'part', 'draft', 'answer')),
+      storage_key TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+      width INTEGER NOT NULL CHECK (width > 0),
+      height INTEGER NOT NULL CHECK (height > 0),
+      sha256 TEXT NOT NULL,
+      original_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+  `);
+  const insertAttachment = db.prepare(
+    `INSERT INTO attachments (
+      mistake_id, kind, storage_key, mime_type, byte_size, width, height,
+      sha256, original_name, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  insertAttachment.run(
+    1,
+    "question",
+    "legacy-bound.jpg",
+    "image/jpeg",
+    4,
+    2,
+    2,
+    "a".repeat(64),
+    "旧题图.jpg",
+    "2026-01-02T00:00:00.000Z"
+  );
+  insertAttachment.run(
+    null,
+    "draft",
+    "legacy-draft.jpg",
+    "image/jpeg",
+    3,
+    2,
+    2,
+    "b".repeat(64),
+    "旧草稿图.jpg",
+    "2026-01-02T00:00:00.000Z"
+  );
   db.close();
 }
 
 test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   const repository = new LearningRepository();
 
-  assert.equal(repository.getSchemaVersion(), 26);
+  assert.equal(repository.getSchemaVersion(), 38);
   assert.equal(repository.lastBackupPath, null);
   assert.equal(repository.getStudent().name, "六年级同学");
+  assert.equal(repository.getDefaultFamily().name, "我的家庭");
+  assert.equal(repository.getStudent().familyId, repository.getDefaultFamily().id);
   assert.equal(repository.getKnowledgePoints().length, 12);
 
   const migrations = repository.db
@@ -115,7 +166,19 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
       "question_multisubject_subject",
       "question_intake_ocr_agent",
       "question_scan_async",
-      "question_basic_types_and_groups"
+      "question_basic_types_and_groups",
+      "multi_family_tenant_foundation",
+      "family_auth_management",
+      "m11_acceptance_fixes",
+      "m11_import_idempotency_scope",
+      "m11_device_binding",
+      "m11_child_context",
+      "m1_learning_core",
+      "m1_learning_pages",
+      "m2_companion_memories",
+      "zh_dictation_groups",
+      "m1_math_flow_and_device_claims",
+      "m1_result_pages"
     ]
   );
   assert.equal(migrations[0].checksum.length, 64);
@@ -142,9 +205,23 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   assert.equal(migrations[21].checksum.length, 64);
   assert.equal(migrations[22].checksum.length, 64);
   assert.equal(migrations[23].checksum.length, 64);
+  assert.equal(migrations[24].checksum.length, 64);
+  assert.equal(migrations[25].checksum.length, 64);
+  assert.equal(migrations[26].checksum.length, 64);
+  assert.equal(migrations[27].checksum.length, 64);
+  assert.equal(migrations[28].checksum.length, 64);
+  assert.equal(migrations[29].checksum.length, 64);
+  assert.equal(migrations[30].checksum.length, 64);
+  assert.equal(migrations[31].checksum.length, 64);
+  assert.equal(migrations[32].checksum.length, 64);
+  assert.equal(migrations[33].checksum.length, 64);
+  assert.equal(migrations[34].checksum.length, 64);
+  assert.equal(migrations[35].checksum.length, 64);
+  assert.equal(migrations[36].checksum.length, 64);
+  assert.equal(migrations[37].checksum.length, 64);
   assert.equal(
     Number(repository.db.prepare("PRAGMA user_version").get().user_version),
-    26
+    38
   );
 
   for (const table of [
@@ -165,7 +242,8 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
     "knowledge_chunks",
     "knowledge_reviews",
     "attachment_crops",
-    "vocab_training_plans"
+    "vocab_training_plans",
+    "learning_page_grants"
   ]) {
     assert.ok(
       repository.db
@@ -238,9 +316,11 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     createLegacyDatabase(databasePath);
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 26);
+    assert.equal(repository.getSchemaVersion(), 38);
     assert.ok(repository.lastBackupPath);
     assert.equal(fs.existsSync(repository.lastBackupPath), true);
+    assert.equal(repository.getDefaultFamily().name, "我的家庭");
+    assert.equal(repository.getStudent().familyId, repository.getDefaultFamily().id);
     assert.equal(fs.existsSync(`${repository.lastBackupPath}-wal`), false);
     assert.equal(fs.existsSync(`${repository.lastBackupPath}-shm`), false);
 
@@ -287,15 +367,79 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     repository.close();
     const reopened = new LearningRepository(databasePath);
     assert.equal(reopened.lastBackupPath, null);
-    assert.equal(reopened.getSchemaVersion(), 26);
+    assert.equal(reopened.getSchemaVersion(), 38);
     assert.equal(reopened.listMistakes().length, 1);
     assert.equal(
       reopened.db
         .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
         .get().count,
-      26
+      38
     );
-    reopened.close();
+
+    try {
+      const defaultFamilyId = reopened.getDefaultFamily().id;
+    const attachments = reopened.db
+      .prepare("SELECT id, mistake_id, family_id FROM attachments ORDER BY id")
+      .all();
+    assert.equal(attachments.length, 2);
+    assert.equal(
+      attachments.filter((item) => item.family_id === defaultFamilyId).length,
+      2
+    );
+    assert.equal(
+      attachments.find((item) => item.mistake_id !== null)?.mistake_id,
+      1
+    );
+
+    const questions = reopened.db
+      .prepare(
+        `SELECT id, scope, owner_family_id, status, current_version_id
+         FROM questions ORDER BY id`
+      )
+      .all();
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0].scope, "family");
+    assert.equal(questions[0].owner_family_id, defaultFamilyId);
+    assert.equal(questions[0].status, "published");
+    assert.ok(questions[0].current_version_id);
+
+    const versions = reopened.db
+      .prepare(
+        `SELECT question_id, version_no, content_json, source_json
+         FROM question_versions ORDER BY version_no`
+      )
+      .all();
+    assert.equal(versions.length, 1);
+    assert.equal(versions[0].question_id, questions[0].id);
+    assert.equal(versions[0].version_no, 1);
+    assert.match(versions[0].content_json, /涨价 20%/);
+    assert.equal(versions[0].source_json, "{}");
+
+    const items = reopened.db
+      .prepare(
+        `SELECT family_id, student_id, question_id, question_version_id
+         FROM student_question_items`
+      )
+      .all();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].family_id, defaultFamilyId);
+    assert.equal(items[0].student_id, reopened.getStudent().id);
+    assert.equal(items[0].question_id, questions[0].id);
+    assert.equal(items[0].question_version_id, questions[0].current_version_id);
+
+      const mistakeLink = reopened.db
+        .prepare(
+          "SELECT question_id, question_version_id FROM mistakes WHERE id = 1"
+        )
+        .get();
+      assert.equal(mistakeLink.question_id, questions[0].id);
+      assert.equal(
+        mistakeLink.question_version_id,
+        questions[0].current_version_id
+      );
+    } finally {
+      reopened.close();
+    }
   });
 });
 
@@ -306,8 +450,8 @@ test("已有 v1 数据库可以增量升级到最新版本", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 1);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 38);
+  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
   assert.equal(
     db
       .prepare(
@@ -326,8 +470,8 @@ test("已有 v2 数据库可以增量升级到最新数据模型", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 2);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 38);
+  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
   const toolColumns = new Set(
     db
       .prepare('PRAGMA table_info("tool_calls")')
@@ -353,8 +497,8 @@ test("已有 v3 数据库可以增量升级到最新数据模型", () => {
   assert.equal(getSchemaVersion(db), 3);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 38);
+  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
   const mistakeColumns = new Set(
     db
       .prepare('PRAGMA table_info("mistakes")')
@@ -379,8 +523,8 @@ test("已有 v4 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 4);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 38);
+  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
   assert.equal(
     db
       .prepare(
@@ -398,8 +542,8 @@ test("已有 v5 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 5);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 38);
+  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
   assert.equal(
     db
       .prepare(
@@ -425,8 +569,8 @@ test("已有 v6 数据库可以增量升级到 v9 掌握证据模型", () => {
   assert.equal(getSchemaVersion(db), 6);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
-  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]);
+  assert.equal(result.toVersion, 38);
+  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
   assert.equal(
     db
       .prepare(
@@ -529,7 +673,7 @@ test("v7 零作答旧题升级后补齐掌握证据且不重复回填", () => {
   );
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 26);
+  assert.equal(result.toVersion, 38);
   const zeroEvidence = db
     .prepare(
       `SELECT evidence_type, attempt_id, previous_status, next_status
@@ -617,4 +761,102 @@ test("检测已执行迁移被修改和未知的未来版本", () => {
     /高于当前程序支持的版本/
   );
   futureDb.close();
+});
+
+test("v30 回填旧导入批次的家庭与孩子归属，并按孩子隔离幂等键", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON;");
+  migrateDatabase(db, { migrations: SCHEMA_MIGRATIONS.slice(0, 29) });
+
+  const timestamp = "2026-12-14T00:00:00.000Z";
+  const familyA = Number(
+    db
+      .prepare(
+        `INSERT INTO families (name, status, timezone, created_at, updated_at)
+         VALUES ('回填家庭 A', 'active', 'Asia/Shanghai', ?, ?)`
+      )
+      .run(timestamp, timestamp).lastInsertRowid
+  );
+  const familyB = Number(
+    db
+      .prepare(
+        `INSERT INTO families (name, status, timezone, created_at, updated_at)
+         VALUES ('回填家庭 B', 'active', 'Asia/Shanghai', ?, ?)`
+      )
+      .run(timestamp, timestamp).lastInsertRowid
+  );
+  const studentA = Number(
+    db
+      .prepare(
+        `INSERT INTO students (name, grade, created_at, family_id)
+         VALUES ('回填孩子 A', 5, ?, ?)`
+      )
+      .run(timestamp, familyA).lastInsertRowid
+  );
+  const studentB = Number(
+    db
+      .prepare(
+        `INSERT INTO students (name, grade, created_at, family_id)
+         VALUES ('回填孩子 B', 6, ?, ?)`
+      )
+      .run(timestamp, familyB).lastInsertRowid
+  );
+  const scanA = Number(
+    db
+      .prepare(
+        `INSERT INTO question_scan_tasks (
+          student_id, subject, status, stage, created_at, updated_at,
+          expires_at
+        ) VALUES (?, 'math', 'ready', 'complete', ?, ?, ?)`
+      )
+      .run(studentA, timestamp, timestamp, "2027-01-01T00:00:00.000Z")
+      .lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO question_scan_import_batches (
+      scan_task_id, idempotency_key, request_json, response_json, status,
+      created_at, updated_at, completed_at
+    ) VALUES (?, 'legacy-import-key', '{"candidateIds":[1]}', '{}',
+      'in_progress', ?, ?, NULL)`
+  ).run(scanA, timestamp, timestamp);
+
+  const result = migrateDatabase(db);
+  assert.equal(result.toVersion, 38);
+  const batch = db
+    .prepare(
+      `SELECT family_id, student_id FROM question_scan_import_batches
+       WHERE idempotency_key = 'legacy-import-key'`
+    )
+    .get();
+  assert.equal(batch.family_id, familyA);
+  assert.equal(batch.student_id, studentA);
+
+  const scanB = Number(
+    db
+      .prepare(
+        `INSERT INTO question_scan_tasks (
+          student_id, subject, status, stage, created_at, updated_at,
+          expires_at
+        ) VALUES (?, 'math', 'ready', 'complete', ?, ?, ?)`
+      )
+      .run(studentB, timestamp, timestamp, "2027-01-01T00:00:00.000Z")
+      .lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO question_scan_import_batches (
+      scan_task_id, family_id, student_id, idempotency_key, request_json,
+      response_json, status, created_at, updated_at, completed_at
+    ) VALUES (?, ?, ?, 'legacy-import-key', '{"candidateIds":[2]}', '{}',
+      'in_progress', ?, ?, NULL)`
+  ).run(scanB, familyB, studentB, timestamp, timestamp);
+  assert.equal(
+    db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM question_scan_import_batches
+         WHERE idempotency_key = 'legacy-import-key'`
+      )
+      .get().count,
+    2
+  );
+  db.close();
 });
