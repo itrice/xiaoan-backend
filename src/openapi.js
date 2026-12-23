@@ -3677,6 +3677,79 @@ const learningSessionSchema = {
     task: {
       anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }]
     },
+    dictationPlan: {
+      anyOf: [
+        {
+          type: "object",
+          required: [
+            "date",
+            "limits",
+            "available",
+            "planned",
+            "deferred"
+          ],
+          properties: {
+            date: { type: "string", format: "date" },
+            textbookId: anyOfNullable({ type: "integer", minimum: 1 }),
+            textbookName: anyOfNullable({ type: "string" }),
+            limits: {
+              type: "object",
+              required: [
+                "count",
+                "dailyLimit",
+                "dailyUsedBefore",
+                "dailyRemainingBefore",
+                "dailyRemainingAfter",
+                "timeBudgetSeconds"
+              ],
+              properties: {
+                count: { type: "integer", minimum: 5, maximum: 100 },
+                dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
+                dailyUsedBefore: { type: "integer", minimum: 0 },
+                dailyRemainingBefore: { type: "integer", minimum: 0 },
+                dailyRemainingAfter: { type: "integer", minimum: 0 },
+                timeBudgetSeconds: {
+                  type: "integer",
+                  minimum: 300,
+                  maximum: 1800
+                }
+              },
+              additionalProperties: true
+            },
+            available: {
+              type: "object",
+              required: ["dueReview", "recentErrors", "newWords"],
+              additionalProperties: true
+            },
+            planned: {
+              type: "object",
+              required: [
+                "dueReview",
+                "recentErrors",
+                "newWords",
+                "total"
+              ],
+              additionalProperties: true
+            },
+            deferred: {
+              type: "object",
+              required: ["dueReview", "recentErrors", "newWords"],
+              additionalProperties: true
+            },
+            timing: {
+              type: "object",
+              required: [
+                "elapsedActiveSeconds",
+                "remainingSeconds"
+              ],
+              additionalProperties: true
+            }
+          },
+          additionalProperties: true
+        },
+        { type: "null" }
+      ]
+    },
     allowedActions: { type: "array", items: { type: "string" } },
     completed: { type: "boolean" },
     result: { type: "object", additionalProperties: true }
@@ -3827,7 +3900,8 @@ const paths = {
     post: {
       tags: ["学习"],
       summary: "创建学习会话",
-      description: "由后端根据登录家庭与当前孩子的到期内容和教材选择会话；请求体不能指定租户或孩子。",
+      description:
+        "由后端根据登录家庭、当前孩子、到期内容、近期错词、家长训练计划和教材选择会话；听写按每日数量与活跃时间双限额生成计划快照，请求体不能指定租户或孩子。",
       operationId: "createLearningSession",
       parameters: [familySessionHeader],
       requestBody: requestBody({
@@ -3836,6 +3910,12 @@ const paths = {
         properties: {
           kind: { type: "string", enum: ["math", "dictation"] },
           subject: { type: "string", enum: ["math", "chinese", "english"] },
+          timeBudgetSeconds: {
+            type: "integer",
+            minimum: 300,
+            maximum: 1800,
+            default: 900
+          },
           requestId: { type: "string", minLength: 1, maxLength: 200 }
         },
         additionalProperties: false
@@ -3880,7 +3960,18 @@ const paths = {
           eventId: { type: "string", minLength: 1, maxLength: 200 },
           kind: {
             type: "string",
-            enum: ["request_hint", "reveal_answer", "submit_answer", "pause", "resume", "end_session"]
+            enum: [
+              "request_hint",
+              "reveal_answer",
+              "submit_answer",
+              "request_audio_replay",
+              "pause",
+              "resume",
+              "next_item",
+              "previous_item",
+              "complete_session",
+              "end_session"
+            ]
           },
           payload: { type: "object", additionalProperties: true }
         },
@@ -8029,7 +8120,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.28.0"
+  version = "0.29.0"
 } = {}) {
   return {
     openapi: "3.1.0",

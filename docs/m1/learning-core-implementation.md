@@ -1,7 +1,7 @@
 # M1 学习核心实现说明
 
-> 状态：P0 数学闭环、P1 家长端与扫码动态绑定已实现，待部署与真机复验
-> 日期：2026-12-20
+> 状态：P0 数学闭环、P1 家长端、扫码动态绑定、平台管理与完整听写计划已实现，待最终部署与真机复验
+> 日期：2026-12-18
 > 分支：`codex/m1-learning-core`
 > 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
@@ -34,6 +34,7 @@
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
 | `test/learning-core-http.test.js` | 家庭会话、内部 Agent 契约、设备绑定、幂等和音频授权 |
+| `test/learning-dictation-plan.test.js` | 听写选题顺序、每日配额、训练计划、暂停恢复、时间限额与慢速音频拒绝 |
 | `test/eink-learning-page.test.js` | 学习页面排版、帧长度、极性和超页拒绝 |
 
 旧政策测试保留在 `test/learning-policy.test.js`，没有因新增测试而删除历史回归覆盖。
@@ -69,7 +70,7 @@ v36 新增：
 
 v37 新增：
 
-- `learning_sessions.focus_json` 保存本次最小知识缺口、选择原因和修补轮次；
+- `learning_sessions.focus_json` 保存数学最小知识缺口、选择原因和修补轮次；听写会话同时保存计划快照、当日配额、计划组成、活跃时间累计和自动完成原因，无需新增第二套表；
 - `learning_tasks.learning_phase` 区分 `diagnostic / repair / independent / transfer / retention`，`knowledge_point` 绑定当前知识点；
 - 数学题目从同一知识点的题目库确定性选题：诊断、修补、独立练习使用同一题，变式任务必须选择同知识点的**不同题**；没有第二道题时明确标记暂不能生成变式，不把原题换标签伪装成变式；
 - 前置关系从现有知识卡 `prerequisites_json` 读取，在到期、掌握阶段相同的候选中优先选择上游前置缺口；
@@ -102,9 +103,14 @@ v37 新增：
 - 语文 `typed` 可能受输入法联想影响，默认仍标记为 `self_reported`，不得伪装成纸笔独立证据；
 - `trusted_review` 仅允许家长会话提交，视为对纸笔听写的可信复核；Agent/设备服务不能自行提交可信复核；
 - 错词会生成 `dictation_repair` 任务和新的不透明音频授权；
+- 订正任务紧跟当前错词插入，后续待做项顺延一位；同一单元内同一个词条的多个来源只计一次；
 - 听写队列复用现有 `vocab_items`、教材词书和标准音频目录，不新增第二套词书数据；
 - 相同教材相同单元的词语包含某生字时，该生字不单独出题；未覆盖生字使用 occurrence 上固定组词，不由模型临时组词；
-- 当前听写会话单次上限为 12 条并优先到期学习轨道、旧到期词、未复习词；完整训练计划配额与自定义播放模式将在后续与现有 `vocab/schedule.js` 统一迁移，不能在 UI 中声称已经完全替代旧计划算法。
+- 听写队列顺序固定为“多次错词的到期复习 → 其他到期复习 → 近期未修复错词 → 家长计划或未学过的新词”；
+- `vocab_settings.daily_limit` 控制同一自然日（Asia/Shanghai）内不同有效词条的总上限；同一天多个会话共享已用配额，错词订正、重复提交和同一词条再次出现不重复占名额；
+- 有已保存训练计划时，新词数取“计划剩余日均新词数”与“当日剩余配额”的较小值；无计划时从当前有效教材的未学过词补充；
+- 单会话同时受数量和活跃时间双限额。暂停停止计时，恢复继续；计划、当前任务、累计活跃时间和完成状态持久化在 SQLite，进程重启后可从后端恢复；达到时间上限时先保存本轮已提交证据，再跳过剩余任务并自动完成；
+- 慢速音频不在当前 M1 范围：不进入 `allowedActions`，直接请求返回 `422 LEARNING_AUDIO_RATE_UNSUPPORTED`；`GET ...?rate=slow` 同样明确拒绝，不能把正常音频伪装成慢速。
 
 ## 4. 浏览器学习接口
 
@@ -126,6 +132,7 @@ GET  /api/learning/v2/reports/weekly?to=<ISO time>
 - `task`：当前任务和 `presentation`；
 - `allowedActions`；
 - `result`（仅在提交事件响应中）：是否独立、置信度、阶段/间隔变化和反馈。
+- `dictationPlan`（仅听写会话）：日期、教材/词书、数量与时间限额、可用/已计划/顺延数量、活跃时间进度和自动完成原因；不包含答案或原文；
 - 数学会话另有 `mathFlow`：当前阶段、最小缺口与原因、已执行步骤和下一复习安排。
 
 浏览器请求体目前使用领域字段：
@@ -231,7 +238,7 @@ GET  /internal/v1/learning/pages/{page_id}
 | `request_hint` | `request_hint` |
 | `reveal_answer` | `reveal_answer` |
 | `submit_result` / `submit_answer` | `submit_answer` |
-| `request_audio_replay` | `request_audio_replay` |
+| `request_audio_replay` | `request_audio_replay`（仅 `rate=normal`） |
 
 提交载荷：
 
@@ -311,9 +318,9 @@ If-None-Match: "<last-etag>"   # 可选
 
 - 变式目前要求同一知识点至少存在两道题；没有第二题时不会生成伪变式，需要家长继续录入题目；
 - 跨知识点迁移题和更高难度的变式生成策略；
-- `vocab_settings.daily_limit` 上限以外的完整训练计划/新词配额算法；当前听写会话采用 12 条以内的简化快照；
+- 跨设备同时打开多个听写会话的配额预留仲裁；当前每日配额按已提交的有效词条扣除，正常顺序恢复/继续学习不会超额；
 - 图片型数学题、答案反馈页和更多题型的自定义页面排版；当前无安全文字题面的图片题不签发页面，需后续复用照片路径补齐；本轮未开放的页面类型必须返回明确错误或省略 `page_id`；
-- 慢速音频生成与可信家长复核的独立浏览器 UI；
+- 可信家长复核的独立浏览器 UI；慢速音频按 ADR-0005 不在本轮 M1 范围；
 - 真实固件编译、烧录后的扫码配对、心跳、断网复连、P95 延迟和极端内存测试；本机开发环境没有 ESP-IDF，需在已安装 ESP-IDF 的机器完成。
 
 ## 7. 迁移、回滚与上线
@@ -340,6 +347,6 @@ If-None-Match: "<last-etag>"   # 可选
 1. Agent 只从会话响应的 `presentation.page_id` 获取页面，经当前设备身份代理 `GET /internal/v1/learning/pages/{page_id}`，校验 48,000 字节/未压缩/ETag，并把 304 原样透传；禁止把 URL 或旧 `/api/eink/*` 暴露给设备；
 2. Agent 修正“已绑定连接中的 `resume_session` 被重新绑定逻辑截获”的问题，确保暂停后能通过设备事件恢复；
 3. Agent 固件按本文字段实现 `submit_result` 载荷与事件 ACK，页面变更后使用新 `page_id`，遇到 `409/410` 重新获取会话而不是复用旧屏幕；
-4. 补图片题/答案反馈页及慢速音频（如确需 M1 验收）；未实现前保持省略或明确拒绝；
+4. 补图片题/答案反馈页；慢速音频按 ADR-0005 明确拒绝，不在本轮补做；
 5. `xiaoan-web` 接入家庭会话的新学习 API，删除对旧接口的复制式掌握判断；
 6. 在临时 SQLite 备份库和模拟家庭上做真实 Agent、后端、假设备/真设备 E2E，再考虑部署切流。

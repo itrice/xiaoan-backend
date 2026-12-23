@@ -209,7 +209,21 @@ function toProtocolSession(domainView, context = null, pageService = null) {
     is_last_task: domainView.isLastTask === true,
     allowed_actions: protocolActions(domainView),
     presentation,
-    speech: protocolSpeech(domainView)
+    speech: protocolSpeech(domainView),
+    ...(domainView.dictationPlan
+      ? {
+          dictation_plan: {
+            date: domainView.dictationPlan.date,
+            textbook_id: domainView.dictationPlan.textbookId,
+            textbook_name: domainView.dictationPlan.textbookName,
+            limits: domainView.dictationPlan.limits,
+            available: domainView.dictationPlan.available,
+            planned: domainView.dictationPlan.planned,
+            deferred: domainView.dictationPlan.deferred,
+            timing: domainView.dictationPlan.timing
+          }
+        }
+      : {})
   };
 }
 

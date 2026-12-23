@@ -670,6 +670,26 @@ export function createVocabStore(db) {
     };
   }
 
+  function plannedBookWords(studentId, subject, textbookId) {
+    const rawWords = subjectBookWords(studentId, subject, textbookId);
+    if (subject !== "chinese") return rawWords;
+    const occurrenceRowsForBook = loadChineseOccurrenceRows(db, textbookId);
+    const plan = planChineseDictationRows(occurrenceRowsForBook);
+    return rawWords.flatMap((candidate) => {
+      const classification = plan.byOccurrenceId.get(
+        Number(candidate.row.occurrence_id)
+      );
+      if (classification?.dictationSkipped) return [];
+      return [
+        {
+          ...candidate,
+          row: { ...candidate.row, ...(classification || {}) },
+          dictation: classification || null
+        }
+      ];
+    });
+  }
+
   function trainingPlanData({
     studentId,
     subject = "english",
@@ -689,27 +709,21 @@ export function createVocabStore(db) {
       );
     }
 
-    const rawWords = subjectBookWords(studentId, subject, textbookId);
-    let words = rawWords;
-    if (subject === "chinese") {
-      const occurrenceRowsForBook = loadChineseOccurrenceRows(db, textbookId);
-      const plan = planChineseDictationRows(occurrenceRowsForBook);
-      words = rawWords.flatMap((candidate) => {
-        const classification = plan.byOccurrenceId.get(
-          Number(candidate.row.occurrence_id)
-        );
-        if (classification?.dictationSkipped) return [];
-        return [
-          {
-            ...candidate,
-            row: { ...candidate.row, ...(classification || {}) },
-            dictation: classification || null
-          }
-        ];
-      });
-    }
+    const words = plannedBookWords(studentId, subject, textbookId);
     const allItems = words.map(({ item }) => item).filter(Boolean);
-    const learnedIds = learnedItemIds(studentId, subject);
+    const oldLearnedIds = learnedItemIds(studentId, subject);
+    const newEvidenceItemIds = new Set(
+      db
+        .prepare(
+          `SELECT DISTINCT content_id
+           FROM learning_evidence
+           WHERE student_id = ? AND subject = ?
+             AND content_type = 'vocabulary'`
+        )
+        .all(studentId, subject)
+        .map((row) => Number(row.content_id))
+    );
+    const learnedIds = new Set([...oldLearnedIds, ...newEvidenceItemIds]);
     const newItems = words.filter(
       ({ item }) =>
         !item || (item.status === "active" && !learnedIds.has(item.id))
@@ -739,14 +753,45 @@ export function createVocabStore(db) {
          GROUP BY i.id`
       )
       .all(studentId, subject);
-    const newWordsCompletedToday = firstReviews.filter(
-      (row) =>
-        attributedIds.has(row.id) &&
+    const firstReviewById = new Map(
+      firstReviews.map((row) => [Number(row.id), row.first_reviewed_at])
+    );
+    const completedNewIds = new Set();
+    for (const row of firstReviews) {
+      if (
+        attributedIds.has(Number(row.id)) &&
         row.first_reviewed_at >= bounds.start &&
         row.first_reviewed_at < bounds.end
-    ).length;
+      ) {
+        completedNewIds.add(Number(row.id));
+      }
+    }
+    const newEvidenceToday = db
+      .prepare(
+        `SELECT DISTINCT content_id
+         FROM learning_evidence
+         WHERE student_id = ? AND subject = ?
+           AND content_type = 'vocabulary'
+           AND received_at >= ? AND received_at < ?`
+      )
+      .all(studentId, subject, bounds.start, bounds.end);
+    for (const row of newEvidenceToday) {
+      const id = Number(row.content_id);
+      const firstReview = firstReviewById.get(id) || null;
+      if (
+        attributedIds.has(id) &&
+        (!firstReview ||
+          (firstReview >= bounds.start && firstReview < bounds.end))
+      ) {
+        completedNewIds.add(id);
+      }
+    }
+    const newWordsCompletedToday = completedNewIds.size;
     const dailyNewTarget = savedPlan
-      ? Math.ceil((newItems.length + newWordsCompletedToday) / daysRemaining)
+      ? Math.min(
+          settings.dailyLimit,
+          Math.ceil((newItems.length + newWordsCompletedToday) / daysRemaining)
+        )
       : 0;
     const todayNewCount = Math.max(
       0,
@@ -758,7 +803,7 @@ export function createVocabStore(db) {
         (item) =>
           attributedIds.has(item.id) &&
           item.status === "active" &&
-          learnedIds.has(item.id) &&
+          oldLearnedIds.has(item.id) &&
           item.dueAt &&
           item.dueAt <= todayKey
       )
@@ -837,6 +882,34 @@ export function createVocabStore(db) {
       todayKey
     });
     return plan;
+  }
+
+  function listDictationItems({
+    studentId,
+    subject,
+    textbookId = null,
+    limit = null
+  }) {
+    const resolvedTextbookId =
+      textbookId || resolveTextbook(studentId, subject).textbookId || null;
+    if (!resolvedTextbookId) {
+      return listItems({ studentId, subject });
+    }
+    const items = plannedBookWords(
+      studentId,
+      subject,
+      resolvedTextbookId
+    ).map(({ row, item, location }) =>
+      mapBookWord({
+        subject,
+        row,
+        item,
+        location
+      })
+    );
+    if (limit === null || limit === undefined) return items;
+    const safeLimit = Math.max(1, Math.min(100, Number(limit) || 100));
+    return items.slice(0, safeLimit);
   }
 
   function saveTrainingPlan({
@@ -2552,6 +2625,7 @@ export function createVocabStore(db) {
     updateSettings,
     getTrainingPlan,
     saveTrainingPlan,
+    listDictationItems,
     listTextbooks,
     listItems,
     getItem,

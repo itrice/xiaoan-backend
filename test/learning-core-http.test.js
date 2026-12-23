@@ -211,6 +211,11 @@ test("浏览器学习接口使用家庭会话、幂等事件和不透明音频�
     const audioId = created.payload.task.presentation.audioId;
     assert.match(audioId, /^aud_/);
     assert.equal(Object.hasOwn(created.payload.task.presentation, "answer"), false);
+    assert.equal(
+      created.payload.dictationPlan.limits.timeBudgetSeconds,
+      600
+    );
+    assert.equal(created.payload.dictationPlan.planned.total, 1);
 
     const audio = await rawFetch(
       `${baseUrl}/api/learning/v2/audio/${audioId}?format=mp3`,
@@ -491,6 +496,12 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(dictation.response.status, 201);
     const audioId = dictation.payload.presentation.audio_id;
     assert.match(audioId, /^aud_/);
+    assert.equal(dictation.payload.dictation_plan.limits.count, 25);
+    assert.equal(dictation.payload.dictation_plan.planned.total, 2);
+    assert.equal(
+      dictation.payload.allowed_actions.includes("request_slow_audio"),
+      false
+    );
     assert.equal(
       dictation.payload.allowed_actions.includes("request_audio_replay"),
       true
