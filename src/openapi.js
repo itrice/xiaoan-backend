@@ -2833,6 +2833,33 @@ const vocabItemSchema = {
     lapses: { type: "integer", minimum: 0 },
     sourceOccurrenceId: anyOfNullable({ type: "integer", minimum: 1 }),
     occurrencePinyin: anyOfNullable({ type: "string" }),
+    occurrenceDictationWord: anyOfNullable({ type: "string" }),
+    occurrenceDictationPinyin: anyOfNullable({ type: "string" }),
+    word: {
+      type: "string",
+      description: "展示用词条；语文固定组词听写时为“字（组词）”格式。"
+    },
+    targetTerm: {
+      type: "string",
+      description: "被听写的原始生字或词条；固定组词听写时仍指向原字。"
+    },
+    dictationTarget: anyOfNullable({ type: "string" }),
+    dictationWord: anyOfNullable({
+      type: "string",
+      description: "语文单字固定组词；其他词条为 null。"
+    }),
+    dictationPinyin: anyOfNullable({
+      type: "string",
+      description: "固定组词拼音；其他词条为 null。"
+    }),
+    dictationDisplay: anyOfNullable({
+      type: "string",
+      description: "展示标签；固定组词形式为“力（力量）”。"
+    }),
+    dictationGrouped: {
+      type: "boolean",
+      description: "是否使用固定组词代替原生字听写。"
+    },
     unitId: anyOfNullable({ type: "integer", minimum: 1 }),
     unitName: anyOfNullable({ type: "string" }),
     lessonId: anyOfNullable({ type: "integer", minimum: 1 }),
@@ -6320,7 +6347,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "查询字词条目",
       description:
-        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目，用于“复习已学”。",
+        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目，用于“复习已学”。语文 scope=textbook 时应用同一教材同一单元的固定组词规则：已被单元词语覆盖的生字不再单独返回，未覆盖生字返回 dictationDisplay（如“力（力量）”）和对应固定组词拼音。",
       operationId: "listVocabItems",
       parameters: [
         {
