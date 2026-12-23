@@ -14,7 +14,8 @@ const PAGE_TYPES = new Set([
   "math_question",
   "math_hint",
   "math_retry",
-  "dictation_prompt"
+  "dictation_prompt",
+  "dictation_complete"
 ]);
 
 export class LearningPageError extends Error {
@@ -126,29 +127,47 @@ function buildPageSpec(domainView) {
     return null;
   }
   const chinese = session.subject === "chinese";
-  const hint = String(presentation.hint || "").trim();
   const cue = presentation.dictationCue;
   const cueText = String(cue?.text || "").trim();
-  const cueLabel = cue?.type === "pinyin" ? "拼音" : "中文释义";
-  const instruction = chinese
-    ? "请听语音，在纸上写出对应的词语。"
-    : "请听语音，在纸上写出对应的单词。";
-  const bodyLines = [];
-  if (cueText) {
-    bodyLines.push(`${cueLabel}：${cueText}`);
-  }
-  if (hint && (!cueText || !hint.includes(cueText))) {
-    bodyLines.push(`提示：${hint}`);
-  }
-  bodyLines.push(instruction);
   return {
     ...common,
     pageType: "dictation_prompt",
     renderModel: {
+      variant: "dictation_cue",
       headerLeft: chinese ? "语文 · 词语听写" : "英语 · 单词听写",
       headerRight: common.headerRight,
-      body: bodyLines.join("\n\n"),
-      footer: "听不清可语音请求重听；写完后在网页或手机核对"
+      body: cueText || "（缺少听写提示）"
+    }
+  };
+}
+
+function buildCompletionPageSpec(domainView) {
+  const session = domainView?.session;
+  if (
+    !session ||
+    session.kind !== "dictation" ||
+    session.status !== "completed"
+  ) {
+    return null;
+  }
+  const answers = Array.isArray(domainView?.dictationResult?.answers)
+    ? domainView.dictationResult.answers
+        .map((value) => String(value || "").trim())
+        .filter(Boolean)
+        .slice(0, 24)
+    : [];
+  if (!answers.length) return null;
+  return {
+    pageType: "dictation_complete",
+    stateKey: "complete",
+    renderModel: {
+      variant: "dictation_answers",
+      headerLeft:
+        session.subject === "chinese"
+          ? "语文词语听写 · 已完成"
+          : "英语单词听写 · 已完成",
+      headerRight: `共 ${answers.length} 项`,
+      answers
     }
   };
 }
@@ -156,6 +175,9 @@ function buildPageSpec(domainView) {
 function expireGrantRows(db, nowIso) {
   db.prepare(
     "DELETE FROM learning_page_grants WHERE expires_at <= ?"
+  ).run(nowIso);
+  db.prepare(
+    "DELETE FROM learning_result_page_grants WHERE expires_at <= ?"
   ).run(nowIso);
 }
 
@@ -321,6 +343,96 @@ export function createLearningPageService({
     return pageId;
   }
 
+  function issueResultForSession(context, domainView) {
+    const scope = requireDeviceContext(context);
+    const spec = buildCompletionPageSpec(domainView);
+    if (!spec) return null;
+    const sessionId = String(domainView.session.id);
+    const session = db
+      .prepare(
+        `SELECT s.id, s.family_id, s.student_id, s.kind, s.status,
+                s.expires_at
+         FROM learning_sessions s
+         JOIN devices d
+           ON d.id = ? AND d.family_id = s.family_id
+          AND d.bound_student_id = s.student_id AND d.status = 'active'
+         WHERE s.id = ? AND s.family_id = ? AND s.student_id = ?`
+      )
+      .get(
+        scope.deviceId,
+        sessionId,
+        scope.familyId,
+        scope.studentId
+      );
+    if (
+      !session ||
+      session.kind !== "dictation" ||
+      session.status !== "completed"
+    ) {
+      return null;
+    }
+
+    const issuedAt = now();
+    const nowIso = issuedAt.toISOString();
+    const sessionExpiry = Date.parse(session.expires_at);
+    const expiresAt = new Date(
+      Math.min(
+        issuedAt.getTime() + PAGE_GRANT_TTL_MS,
+        Number.isFinite(sessionExpiry) ? sessionExpiry : 0
+      )
+    );
+    if (expiresAt.getTime() <= issuedAt.getTime()) return null;
+
+    expireGrantRows(db, nowIso);
+    const payloadJson = JSON.stringify(spec.renderModel);
+    const existing = db
+      .prepare(
+        `SELECT page_id, render_payload_json, render_layout_version
+         FROM learning_result_page_grants
+         WHERE session_id = ? AND page_type = ?`
+      )
+      .get(sessionId, spec.pageType);
+    if (existing) {
+      if (
+        existing.render_payload_json !== payloadJson ||
+        existing.render_layout_version !== EINK_LEARNING_LAYOUT_VERSION
+      ) {
+        db.prepare(
+          `UPDATE learning_result_page_grants
+           SET render_payload_json = ?, render_layout_version = ?, expires_at = ?
+           WHERE page_id = ?`
+        ).run(
+          payloadJson,
+          EINK_LEARNING_LAYOUT_VERSION,
+          expiresAt.toISOString(),
+          existing.page_id
+        );
+        cache.delete(existing.page_id);
+      }
+      return existing.page_id;
+    }
+
+    const pageId = idFactory();
+    db.prepare(
+      `INSERT INTO learning_result_page_grants (
+        page_id, family_id, student_id, device_id, session_id, page_type,
+        render_layout_version, render_payload_json, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      pageId,
+      scope.familyId,
+      scope.studentId,
+      scope.deviceId,
+      sessionId,
+      spec.pageType,
+      EINK_LEARNING_LAYOUT_VERSION,
+      payloadJson,
+      nowIso,
+      expiresAt.toISOString()
+    );
+    return pageId;
+  }
+
   function pageTypeMatchesCurrent(grant, current) {
     if (current.kind === "dictation") {
       return (
@@ -339,7 +451,8 @@ export function createLearningPageService({
 
   function authorizePage(context, pageId) {
     const scope = requireDeviceContext(context);
-    const row = db
+    const pageKey = String(pageId || "");
+    let row = db
       .prepare(
         `SELECT g.page_id, g.family_id, g.student_id, g.device_id,
                 g.session_id, g.task_id, g.page_type, g.state_key,
@@ -363,11 +476,38 @@ export function createLearningPageService({
            AND g.device_id = ?`
       )
       .get(
-        String(pageId || ""),
+        pageKey,
         scope.familyId,
         scope.studentId,
         scope.deviceId
       );
+    let resultGrant = false;
+    if (!row) {
+      row = db
+        .prepare(
+          `SELECT g.page_id, g.family_id, g.student_id, g.device_id,
+                  g.session_id, g.page_type, g.render_layout_version,
+                  g.render_payload_json, g.created_at, g.expires_at,
+                  s.kind, s.subject, s.status AS session_status,
+                  s.expires_at AS session_expires_at,
+                  d.status AS device_status, d.bound_student_id
+           FROM learning_result_page_grants g
+           JOIN learning_sessions s
+             ON s.id = g.session_id AND s.family_id = g.family_id
+            AND s.student_id = g.student_id
+           JOIN devices d
+             ON d.id = g.device_id AND d.family_id = g.family_id
+           WHERE g.page_id = ? AND g.family_id = ? AND g.student_id = ?
+             AND g.device_id = ?`
+        )
+        .get(
+          pageKey,
+          scope.familyId,
+          scope.studentId,
+          scope.deviceId
+        );
+      resultGrant = Boolean(row);
+    }
     if (!row) {
       fail(404, "LEARNING_PAGE_NOT_FOUND", "学习页面不存在或无权访问");
     }
@@ -379,7 +519,20 @@ export function createLearningPageService({
     ) {
       fail(410, "LEARNING_PAGE_EXPIRED", "学习页面授权已过期");
     }
-    if (
+    if (resultGrant && (
+      row.page_type !== "dictation_complete" ||
+      row.kind !== "dictation" ||
+      row.session_status !== "completed" ||
+      row.device_status !== "active" ||
+      Number(row.bound_student_id) !== scope.studentId
+    )) {
+      fail(
+        409,
+        "LEARNING_PAGE_STALE",
+        "听写核对页已经失效"
+      );
+    }
+    if (!resultGrant && (
       !ACTIVE_SESSION_STATUSES.has(row.session_status) ||
       row.current_task_id !== row.task_id ||
       !ACTIVE_TASK_STATUSES.has(row.task_status) ||
@@ -392,7 +545,7 @@ export function createLearningPageService({
         answer_revealed: row.current_answer_revealed,
         hint_level: row.current_hint_level
       })
-    ) {
+    )) {
       fail(
         409,
         "LEARNING_PAGE_STALE",
@@ -414,7 +567,7 @@ export function createLearningPageService({
       studentId: Number(row.student_id),
       deviceId: Number(row.device_id),
       sessionId: row.session_id,
-      taskId: row.task_id,
+      taskId: resultGrant ? null : row.task_id,
       pageType: row.page_type,
       layoutVersion: row.render_layout_version,
       renderModel,
@@ -467,6 +620,7 @@ export function createLearningPageService({
 
   return {
     issueForSession,
+    issueResultForSession,
     authorizePage,
     getPage
   };

@@ -3620,6 +3620,39 @@ const M1_LEARNING_PAGES_CHECKSUM_SOURCE = JSON.stringify({
   payload: "safe_server_snapshot"
 });
 
+const M1_RESULT_PAGES_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_result_page_grants (
+    page_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    device_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    page_type TEXT NOT NULL CHECK (page_type IN ('dictation_complete')),
+    render_layout_version TEXT NOT NULL,
+    render_payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    UNIQUE(session_id, page_type),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_result_page_grants_owner
+  ON learning_result_page_grants(family_id, student_id, device_id, session_id);
+
+  CREATE INDEX IF NOT EXISTS idx_learning_result_page_grants_response
+  ON learning_result_page_grants(family_id, student_id, device_id, expires_at)
+`;
+
+const M1_RESULT_PAGES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_RESULT_PAGES_SCHEMA_SQL,
+  grant: "tenant_student_device_session_scoped",
+  pageId: "opaque_random",
+  payload: "dictation_answer_snapshot"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4426,6 +4459,25 @@ export const SCHEMA_MIGRATIONS = [
         "status",
         "family_id",
         "student_id",
+        "expires_at"
+      ]);
+    }
+  },
+  {
+    version: 38,
+    name: "m1_result_pages",
+    checksumSource: M1_RESULT_PAGES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_RESULT_PAGES_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_result_page_grants", [
+        "page_id",
+        "family_id",
+        "student_id",
+        "device_id",
+        "session_id",
+        "page_type",
+        "render_layout_version",
+        "render_payload_json",
         "expires_at"
       ]);
     }

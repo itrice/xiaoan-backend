@@ -12,10 +12,11 @@ import {
   clean,
   layoutTextPage,
   measure,
-  truncateWithEllipsis
+  truncateWithEllipsis,
+  wrapText
 } from "./text-layout.js";
 
-export const EINK_LEARNING_LAYOUT_VERSION = "eink-learning-v2";
+export const EINK_LEARNING_LAYOUT_VERSION = "eink-learning-v3";
 
 const HEADER = Object.freeze({ leftX: 24, rightX: 776, baseline: 42 });
 const DIVIDER_Y = 64;
@@ -24,6 +25,19 @@ const HEADER_GAP = 24;
 const HEADER_LEFT_SIZE = 26;
 const HEADER_RIGHT_SIZE = 24;
 const FOOTER_SIZE = 18;
+const DICTATION_CUE = Object.freeze({
+  size: 56,
+  lineHeight: 72,
+  maxLines: 3,
+  maxWidth: 704,
+  centerY: 270
+});
+const DICTATION_ANSWERS = Object.freeze({
+  maxItems: 24,
+  rowsPerColumn: 12,
+  size: 27,
+  maxWidth: 318
+});
 
 export class EinkLearningPageError extends Error {
   constructor(
@@ -76,47 +90,131 @@ function headerElements(model) {
   return elements;
 }
 
-export function buildLearningPageSvg(model) {
-  const bodyText = clean(model.body);
-  if (!bodyText) {
-    throw new EinkLearningPageError("学习页面没有可显示的安全内容");
-  }
-  const layout = layoutTextPage(bodyText, {
-    width: BODY.width,
-    height: BODY.height
-  });
-  if (!layout.fits) {
-    throw new EinkLearningPageError("内容超出墨水屏单页可读范围", {
+function dictationCueElements(model) {
+  const lines = wrapText(
+    clean(model.body),
+    DICTATION_CUE.maxWidth,
+    DICTATION_CUE.size
+  );
+  if (lines.length > DICTATION_CUE.maxLines) {
+    throw new EinkLearningPageError("听写提示超过固定字号的三行上限", {
       code: "LEARNING_PAGE_TEXT_TOO_LONG"
     });
   }
-
-  const firstBaseline = BODY.y + layout.fontSize * 1.05;
-  const body = layout.lines.map((line, lineIndex) =>
+  const middleBaseline = DICTATION_CUE.centerY + DICTATION_CUE.size * 0.35;
+  const firstBaseline =
+    middleBaseline - ((lines.length - 1) * DICTATION_CUE.lineHeight) / 2;
+  return lines.map((line, index) =>
     textElement({
-      x: BODY.x,
-      y: firstBaseline + lineIndex * layout.lineHeight,
+      x: EINK_WIDTH / 2,
+      y: Math.round(firstBaseline + index * DICTATION_CUE.lineHeight),
       text: line,
-      size: layout.fontSize
+      size: DICTATION_CUE.size,
+      weight: 700,
+      anchor: "middle"
     })
   );
-  const footerText = truncateWithEllipsis(
-    clean(model.footer) || "按设备语音提示继续学习",
-    BODY.width,
-    FOOTER_SIZE
-  );
-  return svgDocument([
+}
+
+function dictationAnswerElements(model) {
+  const answers = Array.isArray(model.answers)
+    ? model.answers.map(clean).filter(Boolean)
+    : [];
+  if (
+    answers.length === 0 ||
+    answers.length > DICTATION_ANSWERS.maxItems
+  ) {
+    throw new EinkLearningPageError("听写核对页必须包含 1～24 项答案", {
+      code: "LEARNING_PAGE_TEXT_TOO_LONG"
+    });
+  }
+  return [
+    '<rect x="404" y="82" width="1" height="350"/>',
+    ...answers.map((answer, index) => {
+      if (
+        measure(answer, DICTATION_ANSWERS.size, 700) >
+        DICTATION_ANSWERS.maxWidth
+      ) {
+        throw new EinkLearningPageError("听写答案超出单栏可读宽度", {
+          code: "LEARNING_PAGE_TEXT_TOO_LONG"
+        });
+      }
+      const column = Math.floor(index / DICTATION_ANSWERS.rowsPerColumn);
+      const row = index % DICTATION_ANSWERS.rowsPerColumn;
+      const start = column === 0 ? 28 : 426;
+      const y = 98 + row * 30;
+      return [
+        textElement({
+          x: start,
+          y,
+          text: `${index + 1}.`,
+          size: 18
+        }),
+        textElement({
+          x: column === 0 ? 60 : 458,
+          y,
+          text: answer,
+          size: DICTATION_ANSWERS.size,
+          weight: 700
+        })
+      ];
+    }).flat()
+  ];
+}
+
+export function buildLearningPageSvg(model) {
+  const variant = String(model.variant || "").trim();
+  let body;
+  let footerText = "";
+  if (variant === "dictation_cue") {
+    body = dictationCueElements(model);
+  } else if (variant === "dictation_answers") {
+    body = dictationAnswerElements(model);
+  } else {
+    const bodyText = clean(model.body);
+    if (!bodyText) {
+      throw new EinkLearningPageError("学习页面没有可显示的安全内容");
+    }
+    const layout = layoutTextPage(bodyText, {
+      width: BODY.width,
+      height: BODY.height
+    });
+    if (!layout.fits) {
+      throw new EinkLearningPageError("内容超出墨水屏单页可读范围", {
+        code: "LEARNING_PAGE_TEXT_TOO_LONG"
+      });
+    }
+
+    const firstBaseline = BODY.y + layout.fontSize * 1.05;
+    body = layout.lines.map((line, lineIndex) =>
+      textElement({
+        x: BODY.x,
+        y: firstBaseline + lineIndex * layout.lineHeight,
+        text: line,
+        size: layout.fontSize
+      })
+    );
+    footerText = truncateWithEllipsis(
+      clean(model.footer) || "按设备语音提示继续学习",
+      BODY.width,
+      FOOTER_SIZE
+    );
+  }
+  const elements = [
     `<rect width="${EINK_WIDTH}" height="${EINK_HEIGHT}" fill="white"/>`,
     ...headerElements(model),
     `<rect x="0" y="${DIVIDER_Y}" width="${EINK_WIDTH}" height="2" fill="black"/>`,
-    ...body,
-    textElement({
+    ...body
+  ];
+  if (footerText) {
+    elements.push(textElement({
       x: BODY.x,
       y: FOOTER_BASELINE,
       text: footerText,
       size: FOOTER_SIZE
-    })
-  ]);
+    }));
+  }
+  return svgDocument(elements);
 }
 
 export async function renderEinkLearningPage(model) {
