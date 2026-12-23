@@ -181,6 +181,7 @@ GET  /internal/v1/learning/pages/{page_id}
   "kind": "dictation",
   "subject": "english",
   "state": "awaiting_response",
+  "is_last_task": false,
   "allowed_actions": [
     "request_audio_replay",
     "request_hint",
@@ -198,6 +199,12 @@ GET  /internal/v1/learning/pages/{page_id}
   "speech": "先听一遍，再把听到的单词或词语写下来。"
 }
 ```
+
+`is_last_task` 由学习引擎按当前学习进度计算。数学会话只有在当前任务处于
+`transfer`（真实变式）或 `retention`（延迟保持）阶段时为 `true`；诊断、修补和
+独立重做阶段仍可能继续追加任务，不会提前标记为最后一道题。终端侧只能在
+`is_last_task=true` 时把“下一题”解释为可能结束当前作业，并必须经过用户确认，
+不能自行判定掌握或跳过作答。
 
 事件必须同时提供 `Idempotency-Key` 与 `event_id` 且二者一致：
 

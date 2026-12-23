@@ -97,6 +97,7 @@ test("数学按诊断、修补、独立、真实变式、延迟保持完成闭�
     assert.equal(created.task.presentation.question, "3/4 + 1/4 等于多少？");
     assert.equal(created.mathFlow.focus.selectedGap, "分数乘除法");
     assert.ok(created.mathFlow.focus.reason);
+    assert.equal(created.isLastTask, false);
 
     const diagnosis = submit(
       fixture,
@@ -106,6 +107,7 @@ test("数学按诊断、修补、独立、真实变式、延迟保持完成闭�
     );
     assert.equal(diagnosis.task.phase, "repair");
     assert.equal(diagnosis.result.nextStage, "GUIDED");
+    assert.equal(diagnosis.isLastTask, false);
 
     const repaired = submit(
       fixture,
@@ -114,6 +116,7 @@ test("数学按诊断、修补、独立、真实变式、延迟保持完成闭�
       "1"
     );
     assert.equal(repaired.task.phase, "independent");
+    assert.equal(repaired.isLastTask, false);
 
     const independent = submit(
       fixture,
@@ -124,6 +127,7 @@ test("数学按诊断、修补、独立、真实变式、延迟保持完成闭�
     assert.equal(independent.task.phase, "transfer");
     assert.equal(independent.task.taskKind, "math_transfer");
     assert.equal(independent.task.presentation.question, "5/8 + 3/8 等于多少？");
+    assert.equal(independent.isLastTask, true);
 
     const transferred = submit(
       fixture,
@@ -132,6 +136,7 @@ test("数学按诊断、修补、独立、真实变式、延迟保持完成闭�
       "1"
     );
     assert.equal(transferred.completed, true);
+    assert.equal(transferred.isLastTask, false);
     assert.equal(transferred.result.nextStage, "TRANSFER");
     assert.ok(transferred.result.nextReviewAt);
 
@@ -157,6 +162,7 @@ test("数学按诊断、修补、独立、真实变式、延迟保持完成闭�
     assert.equal(retention.task.phase, "retention");
     assert.equal(retention.task.taskKind, "math_retention");
     assert.equal(retention.task.presentation.question, "5/8 + 3/8 等于多少？");
+    assert.equal(retention.isLastTask, true);
 
     const retained = submit(
       fixture,

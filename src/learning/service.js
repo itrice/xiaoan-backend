@@ -45,6 +45,7 @@ const MATH_PHASES = new Set([
   "transfer",
   "retention"
 ]);
+const MATH_FINAL_PHASES = new Set(["transfer", "retention"]);
 
 export class LearningCoreError extends Error {
   constructor(message, { status = 400, code = "LEARNING_CORE_ERROR" } = {}) {
@@ -1202,6 +1203,7 @@ export function createLearningService({
         progress,
         task: null,
         ...(mathFlow ? { mathFlow } : {}),
+        isLastTask: false,
         allowedActions: [],
         completed: session.status === "completed"
       };
@@ -1212,6 +1214,11 @@ export function createLearningService({
     const hasPreviousDictationTask =
       session.kind === "dictation" &&
       Boolean(previousTask(session.id, session.currentTaskId));
+    const isLastTask =
+      session.kind === "dictation"
+        ? !hasNextDictationTask
+        : session.kind === "math" &&
+          MATH_FINAL_PHASES.has(task.learningPhase);
     const allowedActions =
       session.status === "paused"
         ? ["resume", "end_session"]
@@ -1241,6 +1248,7 @@ export function createLearningService({
       progress,
       task: buildTaskPresentation(session, task),
       ...(mathFlow ? { mathFlow } : {}),
+      isLastTask,
       allowedActions,
       completed: session.status === "completed"
     };
