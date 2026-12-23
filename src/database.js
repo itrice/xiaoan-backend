@@ -177,6 +177,7 @@ function mapDeviceRow(row) {
     kind: row.kind,
     boundStudentId: Number(row.bound_student_id),
     status: row.status,
+    cacheEpoch: Number(row.cache_epoch ?? 1),
     pairedAt: row.paired_at,
     lastSeenAt: row.last_seen_at || null,
     createdAt: row.created_at,
@@ -2651,10 +2652,20 @@ export class LearningRepository {
     this.db
       .prepare(
         `UPDATE devices
-         SET bound_student_id = ?, updated_at = ?
+         SET cache_epoch = CASE
+               WHEN bound_student_id IS NOT ? THEN cache_epoch + 1
+               ELSE cache_epoch
+             END,
+             bound_student_id = ?, updated_at = ?
          WHERE id = ? AND family_id = ?`
       )
-      .run(Number(studentId), timestamp, Number(deviceId), Number(familyId));
+      .run(
+        Number(studentId),
+        Number(studentId),
+        timestamp,
+        Number(deviceId),
+        Number(familyId)
+      );
     return {
       before: device,
       after: this.getDevice(deviceId, familyId),
@@ -2674,7 +2685,11 @@ export class LearningRepository {
     this.db
       .prepare(
         `UPDATE devices
-         SET status = 'revoked', revoked_at = ?, updated_at = ?
+         SET cache_epoch = CASE
+               WHEN status <> 'revoked' THEN cache_epoch + 1
+               ELSE cache_epoch
+             END,
+             status = 'revoked', revoked_at = ?, updated_at = ?
          WHERE id = ? AND family_id = ?`
       )
       .run(timestamp, timestamp, Number(deviceId), Number(familyId));
@@ -12161,6 +12176,13 @@ export class LearningRepository {
         );
         this.db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...parameters);
       }
+      this.db
+        .prepare(
+          `UPDATE devices
+           SET cache_epoch = cache_epoch + 1, updated_at = ?
+           WHERE family_id = ?`
+        )
+        .run(nowIso(), normalizedFamilyId);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");

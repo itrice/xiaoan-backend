@@ -3675,6 +3675,16 @@ const PLATFORM_FEATURE_FLAGS_CHECKSUM_SOURCE = JSON.stringify({
   coreFlagsMutable: false
 });
 
+const DEVICE_CACHE_EPOCH_SCHEMA_SQL = `
+  ALTER TABLE devices
+    ADD COLUMN cache_epoch INTEGER NOT NULL DEFAULT 1;
+`;
+
+const DEVICE_CACHE_EPOCH_CHECKSUM_SOURCE = JSON.stringify({
+  schema: DEVICE_CACHE_EPOCH_SCHEMA_SQL,
+  invalidation: ["rebind", "revoke", "family_learning_data_delete"]
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4516,6 +4526,15 @@ export const SCHEMA_MIGRATIONS = [
         "updated_by_admin_id",
         "updated_at"
       ]);
+    }
+  },
+  {
+    version: 40,
+    name: "device_cache_epoch",
+    checksumSource: DEVICE_CACHE_EPOCH_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(DEVICE_CACHE_EPOCH_SCHEMA_SQL);
+      assertRequiredColumns(db, "devices", ["cache_epoch"]);
     }
   }
 ];

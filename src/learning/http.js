@@ -531,6 +531,9 @@ export function createLearningHttpHandlers({
         ETag: page.etag,
         "X-Etag": page.etag,
         "X-Layout-Version": page.layoutVersion,
+        "X-Page-Type": page.pageType,
+        "X-Page-Expires-At": page.expiresAt,
+        "X-Cache-Epoch": String(page.cacheEpoch),
         "Cache-Control": "private, no-cache, no-transform",
         "X-Content-Type-Options": "nosniff"
       };

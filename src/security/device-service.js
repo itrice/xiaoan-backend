@@ -107,6 +107,7 @@ export function createDeviceService({
       studentName: device.studentName || null,
       studentGrade: device.studentGrade ?? null,
       status: device.status,
+      cacheEpoch: device.cacheEpoch,
       pairedAt: device.pairedAt,
       lastSeenAt: device.lastSeenAt,
       online,

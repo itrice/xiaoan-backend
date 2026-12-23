@@ -7483,7 +7483,7 @@ Object.assign(paths, {
     post: {
       tags: ["家庭"],
       summary: "吊销设备令牌",
-      description: "吊销后设备请求立即失效。",
+      description: "吊销后设备请求立即失效，并使设备 cacheEpoch 递增。",
       operationId: "revokeFamilyDevice",
       parameters: [
         idParameter("设备编号"),
@@ -7530,6 +7530,8 @@ Object.assign(paths, {
     get: {
       tags: ["家庭"],
       summary: "读取当前设备与绑定孩子",
+      description:
+        "返回当前设备公开信息与绑定孩子；cacheEpoch 随改绑、吊销和家庭学习数据清除单调递增，供终端失效离线页面缓存。",
       operationId: "getDeviceProfile",
       parameters: [{ name: "x-device-session", in: "header", required: true, schema: { type: "string" } }],
       responses: {
@@ -8120,7 +8122,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.29.0"
+  version = "0.30.0"
 } = {}) {
   return {
     openapi: "3.1.0",

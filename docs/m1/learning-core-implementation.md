@@ -282,10 +282,12 @@ If-None-Match: "<last-etag>"   # 可选
 响应约束：
 
 - `200`：`application/octet-stream`、恰好 48,000 字节、800×480、1bpp、MSB 在左、`0=黑/1=白`、无 `Content-Encoding`；
-- 返回 `ETag` / `X-Etag`、`X-Layout-Version: eink-learning-v3` 和 `Cache-Control: private, no-cache, no-transform`；
+- 返回 `ETag` / `X-Etag`、`X-Layout-Version: eink-learning-v3`、`X-Page-Type`、`X-Page-Expires-At`、`X-Cache-Epoch` 和 `Cache-Control: private, no-cache, no-transform`；
+- 设备的 `cache_epoch` 持久化在 `devices` 表中；改绑孩子、吊销设备或清除家庭学习数据时递增。Agent 和固件在代次变化时先清空本地安全页面缓存与未确认事件，再保存新代次；
 - `If-None-Match` 命中同一帧时返回 `304` 且无 body；
 - 参数错误/越权不是位图：不存在或跨设备/家庭/孩子返回 `404 LEARNING_PAGE_NOT_FOUND`；设备绑定失效返回 `403 LEARNING_DEVICE_BINDING_INVALID`；会话或任务已切换/完成返回 `409 LEARNING_PAGE_STALE`；授权或会话过期返回 `410 LEARNING_PAGE_EXPIRED`；
 - 页面授权由认证后的设备绑定二次校验，不能只凭 `page_id`；改绑孩子、跨设备、吊销设备和解绑均立即失效；
+- 固件只可持久缓存 `math_question`、`math_hint`、`dictation_prompt`；`math_retry`、`dictation_complete` 及其他结果/答案页不得进入离线缓存；
 - 页面内容只来自服务器在签发时生成的安全快照，不信任客户端文本，也不把题目/内容 ID 写入 URL 或可见页面。
 
 本轮支持的页面：

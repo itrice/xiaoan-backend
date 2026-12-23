@@ -770,6 +770,12 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     assert.ok(mathEtag);
     assert.equal(mathPageResponse.headers.get("x-etag"), mathEtag);
     assert.equal(mathPageResponse.headers.get("x-layout-version"), "eink-learning-v3");
+    assert.equal(mathPageResponse.headers.get("x-page-type"), "math_question");
+    assert.equal(mathPageResponse.headers.get("x-cache-epoch"), "1");
+    assert.equal(
+      Number.isNaN(Date.parse(mathPageResponse.headers.get("x-page-expires-at"))),
+      false
+    );
     assert.match(
       mathPageResponse.headers.get("cache-control"),
       /private.*no-transform/
@@ -782,6 +788,12 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
       "if-none-match": mathEtag
     });
     assert.equal(notModified.status, 304);
+    assert.equal(notModified.headers.get("x-page-type"), "math_question");
+    assert.equal(notModified.headers.get("x-cache-epoch"), "1");
+    assert.equal(
+      notModified.headers.get("x-page-expires-at"),
+      mathPageResponse.headers.get("x-page-expires-at")
+    );
     assert.equal((await notModified.arrayBuffer()).byteLength, 0);
 
     const checkDb = new DatabaseSync(server.databasePath, { readOnly: true });
@@ -908,6 +920,10 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     assert.equal(
       completionPage.headers.get("content-type"),
       "application/octet-stream"
+    );
+    assert.equal(
+      completionPage.headers.get("x-page-type"),
+      "dictation_complete"
     );
     assert.equal(
       Buffer.from(await completionPage.arrayBuffer()).length,
