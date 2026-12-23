@@ -91,7 +91,29 @@ def main() -> int:
         action="store_true",
         help="only convert manifest entries whose term contains '/'",
     )
+    parser.add_argument(
+        "--keys-file",
+        type=Path,
+        help="only convert manifest entries listed in a zh/en JSON keys file",
+    )
     args = parser.parse_args()
+
+    key_filter: dict[str, set[str]] | None = None
+    if args.keys_file:
+        raw_keys = json.loads(args.keys_file.read_text(encoding="utf-8"))
+        if not isinstance(raw_keys, dict):
+            print("ERROR: keys file must be a JSON object", file=sys.stderr)
+            return 2
+        key_filter = {
+            bucket: {
+                str(value).strip()
+                if bucket == "zh"
+                else str(value).strip().lower()
+                for value in raw_keys.get(bucket, [])
+                if str(value).strip()
+            }
+            for bucket in ("zh", "en")
+        }
 
     ffmpeg = (
         args.ffmpeg
@@ -107,6 +129,8 @@ def main() -> int:
     buckets = [args.bucket] if args.bucket else ["zh", "en"]
     for bucket in buckets:
         for term, audio_hash in manifest.get(bucket, {}).items():
+            if key_filter is not None and term not in key_filter[bucket]:
+                continue
             if args.only_slash and "/" not in term:
                 continue
             target = OUTPUT_ROOT / bucket / f"{audio_hash}.ogg"
