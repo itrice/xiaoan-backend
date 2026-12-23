@@ -244,6 +244,22 @@ export function createVocabStore(db) {
     };
   }
 
+  function withChineseDictationDisplay(item) {
+    if (item.subject !== "chinese") return item;
+    const display = item.dictationDisplay || item.word || item.term;
+    return {
+      ...item,
+      word: display,
+      targetTerm: item.dictationTarget || item.term,
+      pinyin: item.dictationPinyin || item.pinyin,
+      dictationTarget: item.dictationTarget || item.term,
+      dictationWord: item.dictationWord || item.term,
+      dictationPinyin: item.dictationPinyin || item.pinyin,
+      dictationDisplay: display,
+      dictationGrouped: item.dictationGrouped === true
+    };
+  }
+
   function applyChineseDictationToItems(studentId, items) {
     const plan = chineseDictationPlanForStudent(studentId);
     return items.flatMap((item) => {
@@ -607,13 +623,17 @@ export function createVocabStore(db) {
     const scoped = attribution
       ? items.filter((item) => attribution.has(item.id))
       : items;
+    const plannedScoped =
+      subject === "chinese"
+        ? applyChineseDictationToItems(studentId, scoped)
+        : scoped;
     const compare = (left, right, key) => {
       if (left[key] === right[key]) return 0;
       if (left[key] === null) return 1;
       if (right[key] === null) return -1;
       return left[key] - right[key];
     };
-    const ordered = scoped
+    const ordered = plannedScoped
       .map((item) => ({
         item,
         location: attribution?.get(item.id) || null
@@ -629,14 +649,16 @@ export function createVocabStore(db) {
           compare(left.location || {}, right.location || {}, "position") ||
           left.item.id - right.item.id
       )
-      .map(({ item, location }) => ({
-        ...item,
-        unitId: location?.unitId ?? null,
-        unitName: location?.unitName ?? null,
-        lessonId: location?.lessonId ?? null,
-        lessonName: location?.lessonName ?? null,
-        listType: location?.listType ?? null
-      }));
+      .map(({ item, location }) =>
+        withChineseDictationDisplay({
+          ...item,
+          unitId: location?.unitId ?? null,
+          unitName: location?.unitName ?? null,
+          lessonId: location?.lessonId ?? null,
+          lessonName: location?.lessonName ?? null,
+          listType: location?.listType ?? null
+        })
+      );
     if (!paginate) return ordered;
     const result = paginateRows(ordered, page, pageSize);
     return {

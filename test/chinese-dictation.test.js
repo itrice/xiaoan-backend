@@ -357,6 +357,81 @@ test("旧字词听写接口跳过同单元已覆盖生字并使用固定组词",
   });
 });
 
+test("已学字词查询返回固定组词展示并过滤同单元覆盖生字", () => {
+  withRepository((repository) => {
+    importVocabCatalog(repository.db, catalogWithFixedGroups());
+    const student = repository.getStudent();
+    const textbook = repository.db
+      .prepare(
+        "SELECT id FROM textbooks WHERE textbook_key = 'test-zh-dictation'"
+      )
+      .get();
+    repository.db
+      .prepare(
+        "UPDATE vocab_settings SET chinese_textbook_id = ? WHERE student_id = ?"
+      )
+      .run(textbook.id, student.id);
+    const terms = repository.db
+      .prepare(
+        "SELECT id, word FROM zh_terms WHERE word IN ('力', '尽力', '拜')"
+      )
+      .all();
+    const byWord = new Map(terms.map((row) => [row.word, row.id]));
+    for (const word of ["力", "尽力", "拜"]) {
+      const itemId = addItem(repository, student.id, byWord.get(word));
+      repository.db
+        .prepare(
+          "UPDATE vocab_items SET last_reviewed_at = ?, due_at = ? WHERE id = ?"
+        )
+        .run(timestamp, "2026-12-18", itemId);
+    }
+
+    const store = createVocabStore(repository.db);
+    const learned = store.listItems({
+      studentId: student.id,
+      subject: "chinese",
+      status: "active",
+      scope: "textbook",
+      learned: true,
+      paginate: true,
+      page: 1,
+      pageSize: 20
+    });
+    assert.equal(learned.total, 2);
+    assert.deepEqual(
+      learned.items.map((item) => ({
+        term: item.term,
+        word: item.word,
+        pinyin: item.pinyin,
+        targetTerm: item.targetTerm,
+        dictationWord: item.dictationWord,
+        dictationDisplay: item.dictationDisplay,
+        dictationGrouped: item.dictationGrouped
+      })),
+      [
+        {
+          term: "尽力",
+          word: "尽力",
+          pinyin: "jìn lì",
+          targetTerm: "尽力",
+          dictationWord: "尽力",
+          dictationDisplay: "尽力",
+          dictationGrouped: false
+        },
+        {
+          term: "拜",
+          word: "拜（拜访）",
+          pinyin: "bài fǎng",
+          targetTerm: "拜",
+          dictationWord: "拜访",
+          dictationDisplay: "拜（拜访）",
+          dictationGrouped: true
+        }
+      ]
+    );
+  });
+});
+
 test("M1 语文听写会话过滤覆盖生字并用固定组词授权音频和判题", () => {
   withRepository((repository) => {
     importVocabCatalog(repository.db, catalogWithFixedGroups());
