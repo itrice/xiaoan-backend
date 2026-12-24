@@ -3777,95 +3777,6 @@ const learningSessionSchema = {
         { type: "null" }
       ]
     },
-    dictationFlow: {
-      anyOf: [
-        {
-          type: "object",
-          required: [
-            "policyVersion",
-            "phase",
-            "autoWaitSeconds",
-            "autoWaitRemainingSeconds",
-            "firstPassTotal",
-            "firstPassCompleted",
-            "retryTotal",
-            "retryCompleted",
-            "pendingRetryCount",
-            "currentIndex",
-            "currentTotal",
-            "isFirst",
-            "isLast"
-          ],
-          properties: {
-            policyVersion: { type: "string" },
-            phase: {
-              type: "string",
-              enum: ["dictation", "grading", "retry", "result"]
-            },
-            autoWaitSeconds: {
-              type: "integer",
-              minimum: 3,
-              maximum: 60
-            },
-            autoWaitRemainingSeconds: anyOfNullable({
-              type: "integer",
-              minimum: 0,
-              maximum: 60
-            }),
-            firstPassTotal: { type: "integer", minimum: 0 },
-            firstPassCompleted: { type: "integer", minimum: 0 },
-            retryTotal: { type: "integer", minimum: 0 },
-            retryCompleted: { type: "integer", minimum: 0 },
-            pendingRetryCount: { type: "integer", minimum: 0 },
-            currentIndex: { type: "integer", minimum: 0 },
-            currentTotal: { type: "integer", minimum: 0 },
-            isFirst: { type: "boolean" },
-            isLast: { type: "boolean" },
-            nextReviewAt: anyOfNullable({
-              type: "string",
-              format: "date-time"
-            })
-          },
-          additionalProperties: true
-        },
-        { type: "null" }
-      ]
-    },
-    dictationResult: {
-      anyOf: [
-        {
-          type: "object",
-          required: ["answers", "summary"],
-          properties: {
-            answers: { type: "array", items: { type: "string" } },
-            summary: {
-              type: "object",
-              required: [
-                "total",
-                "correctCount",
-                "incorrectCount",
-                "repairedCount",
-                "retryCount"
-              ],
-              properties: {
-                total: { type: "integer", minimum: 0 },
-                correctCount: { type: "integer", minimum: 0 },
-                incorrectCount: { type: "integer", minimum: 0 },
-                repairedCount: { type: "integer", minimum: 0 },
-                retryCount: { type: "integer", minimum: 0 },
-                nextReviewAt: anyOfNullable({
-                  type: "string",
-                  format: "date-time"
-                })
-              },
-              additionalProperties: true
-            }
-          },
-          additionalProperties: true
-        },
-        { type: "null" }
-      ]
-    },
     allowedActions: { type: "array", items: { type: "string" } },
     completed: { type: "boolean" },
     result: { type: "object", additionalProperties: true }
@@ -4063,8 +3974,7 @@ const paths = {
     post: {
       tags: ["学习"],
       summary: "提交学习动作",
-      description:
-        "只提交原始动作和作答，不能提交独立完成或掌握结论。听写阶段始终返回直接展示的拼音或释义 cue；只有第一遍最后一项可提交 begin_grading，未完成整组时 reveal_answer、submit_answer、record_repair 均返回 409。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
+      description: "只提交原始动作和作答，不能提交独立完成或掌握结论。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
       operationId: "submitLearningEvent",
       parameters: [
         familySessionHeader,
@@ -4080,9 +3990,7 @@ const paths = {
             enum: [
               "request_hint",
               "reveal_answer",
-              "begin_grading",
               "submit_answer",
-              "record_repair",
               "request_audio_replay",
               "pause",
               "resume",
@@ -4099,116 +4007,7 @@ const paths = {
       responses: {
         200: jsonResponse("更新后的学习会话与可选反馈", learningSessionSchema),
         404: errorResponse("学习会话不存在或无权访问"),
-        409: errorResponse("事件与当前会话阶段冲突，例如听写未完成就请求核对或自评")
-      }
-    }
-  },
-  "/api/parent/children/{childId}/dictation-settings/{subject}": {
-    get: {
-      tags: ["家庭", "学习"],
-      summary: "读取孩子的听写等待设置",
-      description:
-        "按孩子和学科读取自动听写等待时间。未保存时返回默认 10 秒；只有家长会话可以读取。",
-      operationId: "getDictationSettings",
-      parameters: [
-        familySessionHeader,
-        {
-          name: "childId",
-          in: "path",
-          required: true,
-          schema: { type: "integer", minimum: 1 }
-        },
-        {
-          name: "subject",
-          in: "path",
-          required: true,
-          schema: { type: "string", enum: ["chinese", "english"] }
-        }
-      ],
-      responses: {
-        200: jsonResponse("当前听写等待设置", {
-          type: "object",
-          required: [
-            "childId",
-            "subject",
-            "autoWaitSeconds",
-            "updatedAt",
-            "defaultUsed",
-            "appliesTo"
-          ],
-          properties: {
-            childId: { type: "integer", minimum: 1 },
-            subject: { type: "string", enum: ["chinese", "english"] },
-            autoWaitSeconds: {
-              type: "integer",
-              minimum: 3,
-              maximum: 60
-            },
-            updatedAt: anyOfNullable({
-              type: "string",
-              format: "date-time"
-            }),
-            defaultUsed: { type: "boolean" },
-            appliesTo: { type: "string", enum: ["next_session"] }
-          },
-          additionalProperties: false
-        }),
-        400: errorResponse("学科无效"),
-        401: errorResponse("需要有效的家长会话"),
-        403: errorResponse("只有家长会话可以管理听写设置"),
-        404: errorResponse("孩子不存在或不属于当前家庭")
-      }
-    },
-    patch: {
-      tags: ["家庭", "学习"],
-      summary: "更新孩子的听写等待设置",
-      description:
-        "按孩子和学科保存 3–60 秒的整数等待时间，默认 10 秒。修改从下一场新会话生效，不改变已开始会话的配置快照。",
-      operationId: "updateDictationSettings",
-      parameters: [
-        familySessionHeader,
-        {
-          name: "childId",
-          in: "path",
-          required: true,
-          schema: { type: "integer", minimum: 1 }
-        },
-        {
-          name: "subject",
-          in: "path",
-          required: true,
-          schema: { type: "string", enum: ["chinese", "english"] }
-        }
-      ],
-      requestBody: requestBody({
-        type: "object",
-        required: ["autoWaitSeconds"],
-        properties: {
-          autoWaitSeconds: {
-            type: "integer",
-            minimum: 3,
-            maximum: 60
-          }
-        },
-        additionalProperties: false
-      }),
-      responses: {
-        200: jsonResponse("已保存的听写等待设置", {
-          type: "object",
-          required: [
-            "childId",
-            "subject",
-            "autoWaitSeconds",
-            "updatedAt",
-            "defaultUsed",
-            "appliesTo"
-          ],
-          additionalProperties: true
-        }),
-        400: errorResponse("等待时间不是 3–60 的整数秒"),
-        401: errorResponse("需要有效的家长会话"),
-        403: errorResponse("只有家长会话可以管理听写设置"),
-        404: errorResponse("孩子不存在或不属于当前家庭")
+        409: errorResponse("事件与当前会话状态冲突")
       }
     }
   },

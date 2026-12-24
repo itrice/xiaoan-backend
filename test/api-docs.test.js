@@ -51,7 +51,6 @@ const DOCUMENTED_PATHS = [
   "/api/learning/v2/audio/{audioId}",
   "/api/learning/v2/progress",
   "/api/learning/v2/reports/weekly",
-  "/api/parent/children/{childId}/dictation-settings/{subject}",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -233,7 +232,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 157);
+      assert.equal(operations.length, 155);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -521,7 +520,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    157
+    155
   );
 });
 

@@ -238,31 +238,12 @@ function currentTerm(fixture, sessionId) {
 }
 
 function submitCurrent(fixture, sessionId, eventId, answer) {
-  let current = fixture.service.getSession(fixture.context, sessionId);
-  let navigationIndex = 0;
-  while (
-    current.dictationFlow?.phase === "dictation" &&
-    !current.dictationFlow.isLast
-  ) {
-    current = fixture.service.appendEvent(fixture.context, sessionId, {
-      eventId: `${eventId}_next_${navigationIndex++}`,
-      kind: "next_item"
-    });
-  }
-  if (current.dictationFlow?.phase === "dictation") {
-    current = fixture.service.appendEvent(fixture.context, sessionId, {
-      eventId: `${eventId}_begin`,
-      kind: "begin_grading"
-    });
-    assert.equal(current.dictationFlow?.phase, "grading");
-  }
   return fixture.service.appendEvent(fixture.context, sessionId, {
     eventId,
     kind: "submit_answer",
     payload: {
       answerMode: "typed",
-      answer,
-      result: String(answer).startsWith("wrong") ? "incorrect" : "correct"
+      answer
     }
   });
 }
@@ -491,8 +472,14 @@ test("同一自然日多次听写共享数量配额，同词订正只占一个�
       "evt_quota_wrong_001",
       "wrong-alpha"
     );
-    assert.equal(wrong.dictationFlow.phase, "grading");
-    assert.equal(wrong.dictationFlow.pendingRetryCount, 1);
+    assert.equal(wrong.task.taskKind, "dictation_repair");
+    const repaired = submitCurrent(
+      fixture,
+      first.session.id,
+      "evt_quota_repair_001",
+      "alpha"
+    );
+    assert.equal(repaired.completed, false);
     submitCurrent(
       fixture,
       first.session.id,
@@ -850,30 +837,6 @@ test("到达时限后收到本轮作答仍先保存证据，再自动结束且�
       subject: "english",
       timeBudgetSeconds: 300
     });
-    let current = session;
-    let navigationIndex = 0;
-    while (
-      current.dictationFlow?.phase === "dictation" &&
-      !current.dictationFlow.isLast
-    ) {
-      current = fixture.service.appendEvent(
-        fixture.context,
-        session.session.id,
-        {
-          eventId: `evt_timing_last_next_${navigationIndex++}`,
-          kind: "next_item"
-        }
-      );
-    }
-    current = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      {
-        eventId: "evt_timing_last_begin",
-        kind: "begin_grading"
-      }
-    );
-    assert.equal(current.dictationFlow.phase, "grading");
     fixture.advanceSeconds(300);
     const submitted = fixture.service.appendEvent(
       fixture.context,
