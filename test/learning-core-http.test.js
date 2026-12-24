@@ -13,6 +13,10 @@ import {
 } from "./helpers/http-fixture.js";
 
 const AGENT_TOKEN = "agent-service-test-token";
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2fXkAAAAASUVORK5CYII=",
+  "base64"
+);
 
 function createAudioFixture(directory) {
   const root = path.join(directory, "vocab-audio");
@@ -260,6 +264,92 @@ test("浏览器学习接口使用家庭会话、幂等事件和不透明音频�
       { headers: { "x-family-session": otherToken } }
     );
     assert.equal(crossFamilyAudio.status, 404);
+  } finally {
+    await stopServer(server.child);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("浏览器数学图片题使用任务快照附件授权，不暴露题库图片地址", async () => {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "math-coach-learning-image-")
+  );
+  const server = await startServer({
+    directory,
+    env: {
+      PLATFORM_ADMIN_LOGIN: "http-learning-admin",
+      PLATFORM_ADMIN_PASSWORD: "admin-pass-123"
+    }
+  });
+  const { baseUrl } = server;
+  const token = server.tenantToken();
+  try {
+    assert.ok(token);
+    const upload = await rawFetch(`${baseUrl}/api/attachments?kind=question`, {
+      method: "POST",
+      headers: {
+        "content-type": "image/png",
+        "x-family-session": token
+      },
+      body: PNG
+    });
+    assert.equal(upload.status, 201);
+    const attachment = await upload.json();
+
+    const createdQuestion = await requestJson(`${baseUrl}/api/mistakes`, {
+      method: "POST",
+      token,
+      body: {
+        subject: "math",
+        question: "1. 计算下面各题。",
+        correctAnswer: "按图片中的算式依次计算",
+        analysis: "先逐题核对运算顺序。",
+        knowledgePoint: "分数四则运算",
+        errorType: "计算错误",
+        attachmentIds: [attachment.id]
+      }
+    });
+    assert.equal(createdQuestion.response.status, 201);
+
+    const createdSession = await requestJson(
+      `${baseUrl}/api/learning/v2/sessions`,
+      {
+        method: "POST",
+        token,
+        body: { kind: "math", subject: "math" }
+      }
+    );
+    assert.equal(createdSession.response.status, 201);
+    const sessionId = createdSession.payload.session.id;
+    const task = createdSession.payload.task;
+    assert.equal(task.presentation.question, "1. 计算下面各题。");
+    assert.equal(task.presentation.assets.length, 1);
+    const assetRef = task.presentation.assets[0].assetRef;
+    assert.doesNotMatch(JSON.stringify(createdSession.payload), /storage_key/);
+
+    const assetPath =
+      `/api/learning/v2/sessions/${encodeURIComponent(sessionId)}` +
+      `/tasks/${encodeURIComponent(task.id)}` +
+      `/assets/${encodeURIComponent(assetRef)}`;
+    const anonymous = await rawFetch(`${baseUrl}${assetPath}`);
+    assert.equal(anonymous.status, 401);
+
+    const authorized = await rawFetch(`${baseUrl}${assetPath}`, {
+      headers: { "x-family-session": token }
+    });
+    assert.equal(authorized.status, 200);
+    assert.equal(authorized.headers.get("content-type"), "image/png");
+    assert.match(
+      authorized.headers.get("cache-control") || "",
+      /private, no-store/
+    );
+    assert.deepEqual(Buffer.from(await authorized.arrayBuffer()), PNG);
+
+    const otherToken = await registerSecondFamily(baseUrl);
+    const crossFamily = await rawFetch(`${baseUrl}${assetPath}`, {
+      headers: { "x-family-session": otherToken }
+    });
+    assert.equal(crossFamily.status, 404);
   } finally {
     await stopServer(server.child);
     fs.rmSync(directory, { recursive: true, force: true });

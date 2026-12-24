@@ -4,6 +4,8 @@ const MAX_JSON_BYTES = 64 * 1024;
 const SESSION_PATH = /^\/api\/learning\/v2\/sessions\/([A-Za-z0-9_-]+)$/;
 const SESSION_EVENTS_PATH =
   /^\/api\/learning\/v2\/sessions\/([A-Za-z0-9_-]+)\/events$/;
+const TASK_ASSET_PATH =
+  /^\/api\/learning\/v2\/sessions\/([A-Za-z0-9_-]+)\/tasks\/([A-Za-z0-9_-]+)\/assets\/([A-Za-z0-9_.:-]+)$/;
 const AUDIO_PATH = /^\/api\/learning\/v2\/audio\/([A-Za-z0-9_-]+)$/;
 const DAILY_LEARNING_PATH =
   /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning$/;
@@ -438,6 +440,26 @@ export function createLearningHttpHandlers({
         200,
         service.getSession(request.tenantContext, sessionId)
       );
+      return true;
+    }
+
+    const taskAssetMatch = TASK_ASSET_PATH.exec(pathname);
+    if (taskAssetMatch && request.method === "GET") {
+      const asset = service.getTaskAsset(
+        request.tenantContext,
+        safeDecode(taskAssetMatch[1]),
+        safeDecode(taskAssetMatch[2]),
+        safeDecode(taskAssetMatch[3])
+      );
+      response.writeHead(200, {
+        "Content-Type": asset.mimeType,
+        "Content-Length": asset.bytes.length,
+        "Content-Disposition": "inline",
+        "Cache-Control": "private, no-store, no-transform",
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin"
+      });
+      response.end(asset.bytes);
       return true;
     }
 
