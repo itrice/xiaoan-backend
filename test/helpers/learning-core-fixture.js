@@ -180,7 +180,8 @@ export function addMathMistake(
     correctAnswer = "1",
     knowledgePoint = "同分母分数加法",
     questionType = "general",
-    calculationLayout = null
+    calculationLayout = null,
+    student = fixture.student
   } = {}
 ) {
   return Number(
@@ -195,7 +196,7 @@ export function addMathMistake(
                   ?, ?, ?, ?)`
       )
       .run(
-        fixture.student.id,
+        student.id,
         question,
         correctAnswer,
         "分母相同时，分子相加。",
@@ -217,11 +218,16 @@ export function addMathMistake(
 export function seedDueReview(
   fixture,
   {
+    family = fixture.family,
+    student = fixture.student,
     subject,
+    contentType = "vocabulary",
     contentId,
     trackKey,
     dueAt = "2026-12-18T00:00:00.000Z",
-    reviewCount = 1
+    intervalDays = 1,
+    reviewCount = 1,
+    status = "scheduled"
   }
 ) {
   fixture.repository.db
@@ -230,17 +236,19 @@ export function seedDueReview(
         family_id, student_id, subject, track_key, content_type, content_id,
         due_at, interval_days, review_count, status, policy_version,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'vocabulary', ?, ?, 1, ?, 'scheduled',
-                'm1-v3.0', ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'm1-v3.0', ?, ?)`
     )
     .run(
-      fixture.family.id,
-      fixture.student.id,
+      family.id,
+      student.id,
       subject,
       trackKey,
+      contentType,
       contentId,
       dueAt,
+      intervalDays,
       reviewCount,
+      status,
       TIMESTAMP,
       TIMESTAMP
     );

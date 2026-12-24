@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  QUESTION_IS_MISTAKE_SQL,
   getCurrentTenantContext,
   runWithTenantContext
 } from "../database.js";
@@ -1454,6 +1455,67 @@ export function createLearningService({
     };
   }
 
+  function createTerminalMathReviewTask({ sessionId, student, nowDate }) {
+    const currentIso = nowDate.toISOString();
+    const activeTracks = activeReviewTrackKeys(
+      student.familyId,
+      student.id,
+      "math"
+    );
+    const dueReviews = db
+      .prepare(
+        `SELECT lr.id, lr.track_key, lr.due_at,
+                m.id AS question_id, m.knowledge_point
+         FROM learning_review_items lr
+         JOIN students s
+           ON s.id = lr.student_id AND s.family_id = lr.family_id
+         JOIN mistakes m
+           ON m.id = lr.content_id AND m.student_id = lr.student_id
+          AND m.subject = 'math'
+         WHERE lr.family_id = ? AND lr.student_id = ?
+           AND lr.subject = 'math'
+           AND lr.content_type = 'mistake'
+           AND lr.status IN ('active', 'scheduled')
+           AND lr.due_at <= ?
+           AND ${QUESTION_IS_MISTAKE_SQL}
+         ORDER BY lr.due_at ASC, lr.id ASC`
+      )
+      .all(student.familyId, student.id, currentIso);
+    const dueReview = dueReviews.find((row) => {
+      const normalizedKnowledgePoint =
+        String(row.knowledge_point || "").trim() || "未分类";
+      return (
+        row.track_key === mathTrackKey(normalizedKnowledgePoint) &&
+        !activeTracks.has(row.track_key)
+      );
+    });
+    if (!dueReview) return { taskIds: [], focus: {} };
+
+    const knowledgePoint =
+      String(dueReview.knowledge_point || "").trim() || "未分类";
+    const taskId = insertMathTask({
+      sessionId,
+      student,
+      position: 0,
+      phase: "retention",
+      knowledgePoint,
+      contentId: Number(dueReview.question_id),
+      createdAt: currentIso,
+      reviewInstance: { dueAt: dueReview.due_at }
+    });
+    return {
+      taskIds: [taskId],
+      focus: {
+        targetKnowledgePoint: knowledgePoint,
+        selectedGap: knowledgePoint,
+        reason: `“${knowledgePoint}”已到复习时间，先独立重做这道错题。`,
+        initialPhase: "retention",
+        repairCycles: 0,
+        variantRequested: false
+      }
+    };
+  }
+
   function getActiveAudioGrant(taskId) {
     const current = now().toISOString();
     const row = db
@@ -2575,6 +2637,14 @@ export function createLearningService({
           });
           taskIds = createdDictation.taskIds;
           dictationPlan = createdDictation.dictationPlan;
+        } else if (context.source === "internal_service") {
+          const createdMath = createTerminalMathReviewTask({
+            sessionId,
+            student: actor,
+            nowDate: current
+          });
+          taskIds = createdMath.taskIds;
+          mathFocus = createdMath.focus;
         } else {
           const createdMath = createMathTask({
             sessionId,
@@ -2585,6 +2655,13 @@ export function createLearningService({
           mathFocus = createdMath.focus;
         }
         if (!taskIds.length) {
+          if (kind === "math" && context.source === "internal_service") {
+            fail(
+              409,
+              "LEARNING_NO_DUE_MATH_REVIEW",
+              "今天没有需要复习的数学错题"
+            );
+          }
           if (
             kind === "dictation" &&
             dictationPlan?.limits?.dailyRemainingBefore === 0
