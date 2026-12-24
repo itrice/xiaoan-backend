@@ -15,6 +15,10 @@ import {
   truncateWithEllipsis,
   wrapText
 } from "./text-layout.js";
+import {
+  DICTATION_ANSWER_LAYOUT,
+  dictationAnswerFits
+} from "./dictation-layout.js";
 
 export const EINK_LEARNING_LAYOUT_VERSION = "eink-learning-v3";
 
@@ -32,15 +36,6 @@ const DICTATION_CUE = Object.freeze({
   maxWidth: 704,
   centerY: 270
 });
-const DICTATION_ANSWERS = Object.freeze({
-  maxItems: 24,
-  rowsPerColumn: 12,
-  size: 27,
-  firstBaseline: 98,
-  rowHeight: 33,
-  maxWidth: 318
-});
-
 export class EinkLearningPageError extends Error {
   constructor(
     message,
@@ -124,7 +119,7 @@ function dictationAnswerElements(model) {
     : [];
   if (
     answers.length === 0 ||
-    answers.length > DICTATION_ANSWERS.maxItems
+    answers.length > DICTATION_ANSWER_LAYOUT.maxItems
   ) {
     throw new EinkLearningPageError("听写核对页必须包含 1～24 项答案", {
       code: "LEARNING_PAGE_TEXT_TOO_LONG"
@@ -133,20 +128,17 @@ function dictationAnswerElements(model) {
   return [
     '<rect x="404" y="82" width="1" height="382"/>',
     ...answers.map((answer, index) => {
-      if (
-        measure(answer, DICTATION_ANSWERS.size, 700) >
-        DICTATION_ANSWERS.maxWidth
-      ) {
+      if (!dictationAnswerFits(answer)) {
         throw new EinkLearningPageError("听写答案超出单栏可读宽度", {
           code: "LEARNING_PAGE_TEXT_TOO_LONG"
         });
       }
-      const column = Math.floor(index / DICTATION_ANSWERS.rowsPerColumn);
-      const row = index % DICTATION_ANSWERS.rowsPerColumn;
+      const column = Math.floor(index / DICTATION_ANSWER_LAYOUT.rowsPerColumn);
+      const row = index % DICTATION_ANSWER_LAYOUT.rowsPerColumn;
       const start = column === 0 ? 28 : 426;
       const y =
-        DICTATION_ANSWERS.firstBaseline +
-        row * DICTATION_ANSWERS.rowHeight;
+        DICTATION_ANSWER_LAYOUT.firstBaseline +
+        row * DICTATION_ANSWER_LAYOUT.rowHeight;
       return [
         textElement({
           x: start,
@@ -158,7 +150,7 @@ function dictationAnswerElements(model) {
           x: column === 0 ? 60 : 458,
           y,
           text: answer,
-          size: DICTATION_ANSWERS.size,
+          size: DICTATION_ANSWER_LAYOUT.size,
           weight: 700
         })
       ];
