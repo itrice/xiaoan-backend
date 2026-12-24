@@ -511,6 +511,97 @@ test("英语训练计划按完成天数分配新词并将听写结果纳入间�
   });
 });
 
+test("听写计划可按每日新词数计算天数并严格二选一输入", async () => {
+  await withModuleServer(async (server) => {
+    const createdBook = await api(server, "/api/vocab/textbooks", {
+      method: "POST",
+      body: { name: "按每日词数设置测试词书" }
+    });
+    assert.equal(createdBook.status, 201);
+    const textbookId = createdBook.data.id;
+    const imported = await api(
+      server,
+      `/api/vocab/textbooks/${textbookId}/import`,
+      {
+        method: "POST",
+        body: {
+          text: [
+            "单词,音标,中文含义",
+            ...Array.from(
+              { length: 10 },
+              (_, index) => `daily${index + 1},/d${index + 1}/,每日${index + 1}`
+            )
+          ].join("\n")
+        }
+      }
+    );
+    assert.equal(imported.status, 200);
+    assert.equal(imported.data.imported, 10);
+
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishTextbookId: textbookId, dailyLimit: 5 }
+    });
+
+    const bothModes = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, durationDays: 3, dailyNewCount: 4 }
+    });
+    assert.equal(bothModes.status, 400);
+    const noMode = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId }
+    });
+    assert.equal(noMode.status, 400);
+    for (const dailyNewCount of [0, 1.5, 101]) {
+      const invalid = await api(server, "/api/vocab/training-plan", {
+        method: "PUT",
+        body: { textbookId, dailyNewCount }
+      });
+      assert.equal(invalid.status, 400);
+    }
+    const aboveDailyLimit = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, dailyNewCount: 6 }
+    });
+    assert.equal(aboveDailyLimit.status, 400);
+
+    const byDailyCount = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, dailyNewCount: 4 }
+    });
+    assert.equal(byDailyCount.status, 200);
+    assert.equal(byDailyCount.data.planMode, "daily");
+    assert.equal(byDailyCount.data.durationDays, 3);
+    assert.equal(byDailyCount.data.daysRemaining, 3);
+    assert.equal(byDailyCount.data.dailyNewCount, 4);
+    assert.equal(byDailyCount.data.todayNewCount, 4);
+    assert.deepEqual(
+      byDailyCount.data.todayNewWords.map((item) => item.word),
+      ["daily1", "daily2", "daily3", "daily4"]
+    );
+
+    const reread = await api(
+      server,
+      `/api/vocab/training-plan?textbookId=${textbookId}`
+    );
+    assert.equal(reread.status, 200);
+    assert.equal(reread.data.planMode, "daily");
+    assert.equal(reread.data.durationDays, 3);
+    assert.equal(reread.data.dailyNewCount, 4);
+
+    const byDuration = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: { textbookId, durationDays: 2 }
+    });
+    assert.equal(byDuration.status, 200);
+    assert.equal(byDuration.data.planMode, "duration");
+    assert.equal(byDuration.data.durationDays, 2);
+    assert.equal(byDuration.data.dailyNewCount, 5);
+    assert.equal(byDuration.data.todayNewCount, 5);
+  });
+});
+
 test("复习已学只包含真实学习记录并保持分页、计数和教材口径一致", async () => {
   await withModuleServer(async (server) => {
     const { ids } = server;
@@ -1519,6 +1610,34 @@ test("语文训练计划、未开始分页、新词听写与完整复习队列",
         })
       ).status,
       404
+    );
+  });
+});
+
+test("语文听写计划支持按每日字词数计算天数", async () => {
+  await withModuleServer(async (server) => {
+    const { ids } = server;
+    await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { chineseTextbookId: ids.zh5Id, dailyLimit: 5 }
+    });
+    const saved = await api(server, "/api/vocab/training-plan", {
+      method: "PUT",
+      body: {
+        subject: "chinese",
+        textbookId: ids.zh5Id,
+        dailyNewCount: 2
+      }
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.planMode, "daily");
+    assert.equal(saved.data.dailyNewCount, 2);
+    assert.equal(saved.data.durationDays, 2);
+    assert.equal(saved.data.daysRemaining, 2);
+    assert.equal(saved.data.todayNewCount, 2);
+    assert.deepEqual(
+      saved.data.todayNewWords.map((item) => item.word),
+      ["山", "水"]
     );
   });
 });

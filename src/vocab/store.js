@@ -97,6 +97,19 @@ function dateKeyDistance(fromDateKey, toDateKey) {
   );
 }
 
+function dailyPlanDaysRemaining(
+  remainingNewWords,
+  completedNewWordsToday,
+  dailyNewTarget
+) {
+  const remainingToday = Math.max(0, dailyNewTarget - completedNewWordsToday);
+  const remainingAfterToday = Math.max(0, remainingNewWords - remainingToday);
+  return Math.max(
+    1,
+    1 + Math.ceil(remainingAfterToday / dailyNewTarget)
+  );
+}
+
 function occurrenceTable(subject) {
   return subject === "chinese" ? "zh_occurrences" : "en_occurrences";
 }
@@ -731,17 +744,11 @@ export function createVocabStore(db) {
     const settings = getSettings(studentId);
     const savedPlan = db
       .prepare(
-        `SELECT started_on, duration_days
+        `SELECT started_on, duration_days, plan_mode, daily_new_count
          FROM vocab_training_plans
          WHERE student_id = ? AND textbook_id = ?`
       )
       .get(studentId, textbookId);
-    const targetDate = savedPlan
-      ? addDays(savedPlan.started_on, savedPlan.duration_days - 1)
-      : null;
-    const daysRemaining = targetDate
-      ? Math.max(1, dateKeyDistance(todayKey, targetDate) + 1)
-      : null;
     const attributedIds = new Set(allItems.map((item) => item.id));
     const bounds = localDayBounds(todayKey);
     const firstReviews = db
@@ -787,12 +794,52 @@ export function createVocabStore(db) {
       }
     }
     const newWordsCompletedToday = completedNewIds.size;
-    const dailyNewTarget = savedPlan
-      ? Math.min(
+    const savedPlanMode = savedPlan
+      ? savedPlan.plan_mode === "daily" &&
+        Number.isInteger(Number(savedPlan.daily_new_count))
+        ? "daily"
+        : "duration"
+      : null;
+    let durationDays = savedPlan?.duration_days ?? null;
+    let targetDate = null;
+    let daysRemaining = null;
+    let dailyNewTarget = 0;
+
+    if (savedPlan) {
+      if (savedPlanMode === "daily") {
+        dailyNewTarget = Math.min(
           settings.dailyLimit,
-          Math.ceil((newItems.length + newWordsCompletedToday) / daysRemaining)
-        )
-      : 0;
+          Number(savedPlan.daily_new_count)
+        );
+        const daysFromToday = dailyPlanDaysRemaining(
+          newItems.length,
+          newWordsCompletedToday,
+          dailyNewTarget
+        );
+        const elapsedDays = Math.max(
+          0,
+          dateKeyDistance(savedPlan.started_on, todayKey)
+        );
+        durationDays = elapsedDays + daysFromToday;
+        targetDate = addDays(savedPlan.started_on, durationDays - 1);
+        daysRemaining = daysFromToday;
+      } else {
+        targetDate = addDays(
+          savedPlan.started_on,
+          savedPlan.duration_days - 1
+        );
+        daysRemaining = Math.max(
+          1,
+          dateKeyDistance(todayKey, targetDate) + 1
+        );
+        dailyNewTarget = Math.min(
+          settings.dailyLimit,
+          Math.ceil(
+            (newItems.length + newWordsCompletedToday) / daysRemaining
+          )
+        );
+      }
+    }
     const todayNewCount = Math.max(
       0,
       dailyNewTarget - newWordsCompletedToday
@@ -849,7 +896,8 @@ export function createVocabStore(db) {
       textbookName: textbook.name,
       totalWords: words.length,
       remainingNewWords: newItems.length,
-      durationDays: savedPlan?.duration_days ?? null,
+      planMode: savedPlanMode,
+      durationDays,
       startedOn: savedPlan?.started_on ?? null,
       targetDate,
       daysRemaining,
@@ -858,6 +906,7 @@ export function createVocabStore(db) {
         Math.ceil(newItems.length / settings.dailyLimit)
       ),
       dailyLimit: settings.dailyLimit,
+      dailyNewCount: savedPlan ? dailyNewTarget : null,
       todayNewCount: todayItems.length,
       todayNewWords: todayItems.map(mapTrainingItem),
       dueReviewCount: reviewQueue.dueCount,
@@ -865,7 +914,8 @@ export function createVocabStore(db) {
       deferredReviewCount: reviewQueue.deferredCount,
       activeReviewCount,
       masteredReviewCount,
-      todayItems
+      todayItems,
+      newWordsCompletedToday
     };
   }
 
@@ -875,7 +925,11 @@ export function createVocabStore(db) {
     textbookId,
     todayKey = toDateKey()
   }) {
-    const { todayItems, ...plan } = trainingPlanData({
+    const {
+      todayItems,
+      newWordsCompletedToday: _newWordsCompletedToday,
+      ...plan
+    } = trainingPlanData({
       studentId,
       subject,
       textbookId,
@@ -917,13 +971,42 @@ export function createVocabStore(db) {
     subject = "english",
     textbookId,
     durationDays,
+    dailyNewCount,
     todayKey = toDateKey()
   }) {
-    if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 3650) {
+    const hasDurationInput =
+      durationDays !== undefined && durationDays !== null;
+    const hasDailyNewCountInput =
+      dailyNewCount !== undefined && dailyNewCount !== null;
+    if (hasDurationInput === hasDailyNewCountInput) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_TRAINING_PLAN_INPUT_INVALID",
+        "durationDays 和 dailyNewCount 必须且只能提供一个"
+      );
+    }
+    if (
+      hasDurationInput &&
+      (!Number.isInteger(durationDays) ||
+        durationDays < 1 ||
+        durationDays > 3650)
+    ) {
       throw new VocabStoreError(
         400,
         "VOCAB_TRAINING_DURATION_INVALID",
         "背诵天数必须是 1～3650 的整数"
+      );
+    }
+    if (
+      hasDailyNewCountInput &&
+      (!Number.isInteger(dailyNewCount) ||
+        dailyNewCount < 1 ||
+        dailyNewCount > 100)
+    ) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_TRAINING_DAILY_NEW_COUNT_INVALID",
+        "每日新词数必须是 1～100 的整数"
       );
     }
     if (!textbookRows(subject).some((entry) => entry.id === textbookId)) {
@@ -935,15 +1018,71 @@ export function createVocabStore(db) {
           : "没有找到这本英语词书"
       );
     }
+
+    let resolvedDurationDays = durationDays;
+    let resolvedDailyNewCount = null;
+    let planMode = "duration";
+    if (hasDailyNewCountInput) {
+      const currentPlan = trainingPlanData({
+        studentId,
+        subject,
+        textbookId,
+        todayKey
+      });
+      if (currentPlan.remainingNewWords === 0) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TRAINING_NO_REMAINING_NEW_WORDS",
+          "这本教材已经没有剩余新词，无需按每日新词数设置计划"
+        );
+      }
+      if (dailyNewCount > currentPlan.dailyLimit) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TRAINING_DAILY_NEW_COUNT_EXCEEDS_LIMIT",
+          `每日新词数不能超过每日上限 ${currentPlan.dailyLimit} 个`
+        );
+      }
+      const daysFromToday = dailyPlanDaysRemaining(
+        currentPlan.remainingNewWords,
+        currentPlan.newWordsCompletedToday,
+        dailyNewCount
+      );
+      const elapsedDays = currentPlan.startedOn
+        ? Math.max(0, dateKeyDistance(currentPlan.startedOn, todayKey))
+        : 0;
+      resolvedDurationDays = elapsedDays + daysFromToday;
+      if (resolvedDurationDays > 3650) {
+        throw new VocabStoreError(
+          400,
+          "VOCAB_TRAINING_DURATION_INVALID",
+          "按该每日新词数计算，计划总天数将超过 3650 天"
+        );
+      }
+      resolvedDailyNewCount = dailyNewCount;
+      planMode = "daily";
+    }
     const timestamp = nowIso();
     db.prepare(
       `INSERT INTO vocab_training_plans
-         (student_id, textbook_id, started_on, duration_days, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+         (student_id, textbook_id, started_on, duration_days, plan_mode,
+          daily_new_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(student_id, textbook_id) DO UPDATE SET
          duration_days = excluded.duration_days,
+         plan_mode = excluded.plan_mode,
+         daily_new_count = excluded.daily_new_count,
          updated_at = excluded.updated_at`
-    ).run(studentId, textbookId, todayKey, durationDays, timestamp, timestamp);
+    ).run(
+      studentId,
+      textbookId,
+      todayKey,
+      resolvedDurationDays,
+      planMode,
+      resolvedDailyNewCount,
+      timestamp,
+      timestamp
+    );
     return getTrainingPlan({ studentId, subject, textbookId, todayKey });
   }
 

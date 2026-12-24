@@ -486,6 +486,97 @@ test("家长训练计划的新词配额限制单日新词，完成后不追加�
   }
 });
 
+test("按每日新词数设置计划时固定每日配额并自动计算剩余天数", () => {
+  const fixture = createFixture();
+  try {
+    const { book } = addEnglishWordbook(
+      fixture,
+      ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"],
+      { dailyLimit: 5 }
+    );
+    const plan = fixture.vocabStore.saveTrainingPlan({
+      studentId: fixture.student.id,
+      subject: "english",
+      textbookId: book.id,
+      dailyNewCount: 4,
+      todayKey: "2026-12-18"
+    });
+    assert.equal(plan.planMode, "daily");
+    assert.equal(plan.dailyNewCount, 4);
+    assert.equal(plan.durationDays, 3);
+    assert.equal(plan.daysRemaining, 3);
+    assert.equal(plan.targetDate, "2026-12-20");
+    assert.equal(plan.todayNewCount, 4);
+    assert.deepEqual(
+      plan.todayNewWords.map((item) => item.word),
+      ["alpha", "bravo", "charlie", "delta"]
+    );
+
+    const session = fixture.service.createSession(fixture.context, {
+      kind: "dictation",
+      subject: "english"
+    });
+    assert.equal(session.dictationPlan.textbookId, book.id);
+    assert.equal(session.dictationPlan.planned.newWords, 4);
+    assert.equal(session.dictationPlan.planned.total, 4);
+
+    const nextDay = fixture.vocabStore.getTrainingPlan({
+      studentId: fixture.student.id,
+      subject: "english",
+      textbookId: book.id,
+      todayKey: "2026-12-19"
+    });
+    assert.equal(nextDay.planMode, "daily");
+    assert.equal(nextDay.dailyNewCount, 4);
+    assert.equal(nextDay.durationDays, 4);
+    assert.equal(nextDay.targetDate, "2026-12-21");
+    assert.equal(nextDay.daysRemaining, 3);
+    assert.equal(nextDay.todayNewCount, 4);
+
+    for (const [index, word] of [
+      "alpha",
+      "bravo",
+      "charlie",
+      "delta"
+    ].entries()) {
+      submitCurrent(
+        fixture,
+        session.session.id,
+        `evt_daily_plan_${index + 1}`,
+        word
+      );
+    }
+    const slowerPlan = fixture.vocabStore.saveTrainingPlan({
+      studentId: fixture.student.id,
+      subject: "english",
+      textbookId: book.id,
+      dailyNewCount: 2,
+      todayKey: "2026-12-18"
+    });
+    assert.equal(slowerPlan.dailyNewCount, 2);
+    assert.equal(slowerPlan.durationDays, 4);
+    assert.equal(slowerPlan.daysRemaining, 4);
+    assert.equal(slowerPlan.todayNewCount, 0);
+
+    const { book: emptyBook } = addEnglishWordbook(fixture, []);
+    assert.throws(
+      () =>
+        fixture.vocabStore.saveTrainingPlan({
+          studentId: fixture.student.id,
+          subject: "english",
+          textbookId: emptyBook.id,
+          dailyNewCount: 1,
+          todayKey: "2026-12-18"
+        }),
+      (error) =>
+        error.status === 400 &&
+        error.code === "VOCAB_TRAINING_NO_REMAINING_NEW_WORDS"
+    );
+  } finally {
+    fixture.repository.close();
+  }
+});
+
 test("暂停恢复与服务重启后保留听写计划和累计活跃时间", () => {
   const fixture = createFixture();
   try {

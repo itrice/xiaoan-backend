@@ -3685,6 +3685,21 @@ const DEVICE_CACHE_EPOCH_CHECKSUM_SOURCE = JSON.stringify({
   invalidation: ["rebind", "revoke", "family_learning_data_delete"]
 });
 
+const VOCAB_TRAINING_PLAN_MODES_SCHEMA_SQL = `
+  ALTER TABLE vocab_training_plans
+    ADD COLUMN plan_mode TEXT NOT NULL DEFAULT 'duration'
+      CHECK (plan_mode IN ('duration', 'daily'));
+
+  ALTER TABLE vocab_training_plans
+    ADD COLUMN daily_new_count INTEGER
+      CHECK (daily_new_count BETWEEN 1 AND 100);
+`;
+
+const VOCAB_TRAINING_PLAN_MODES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_TRAINING_PLAN_MODES_SCHEMA_SQL,
+  defaultMode: "duration"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4535,6 +4550,18 @@ export const SCHEMA_MIGRATIONS = [
     up(db) {
       db.exec(DEVICE_CACHE_EPOCH_SCHEMA_SQL);
       assertRequiredColumns(db, "devices", ["cache_epoch"]);
+    }
+  },
+  {
+    version: 41,
+    name: "vocab_training_plan_modes",
+    checksumSource: VOCAB_TRAINING_PLAN_MODES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_TRAINING_PLAN_MODES_SCHEMA_SQL);
+      assertRequiredColumns(db, "vocab_training_plans", [
+        "plan_mode",
+        "daily_new_count"
+      ]);
     }
   }
 ];
