@@ -1536,10 +1536,11 @@ export function createLearningService({
     const content = loadMistakeContent(student.id, contentId);
     const attachmentRows = db
       .prepare(
-        `SELECT a.storage_key,
+        `SELECT COALESCE(c.storage_key, a.storage_key) AS storage_key,
                 a.kind,
-                a.mime_type
+                COALESCE(c.mime_type, a.mime_type) AS mime_type
          FROM attachments a
+         LEFT JOIN attachment_crops c ON c.attachment_id = a.id
          JOIN mistakes m ON m.id = a.mistake_id
          JOIN students s ON s.id = m.student_id
          WHERE a.mistake_id = ? AND m.student_id = ? AND s.family_id = ?
@@ -1558,7 +1559,7 @@ export function createLearningService({
         continue;
       }
       const assetRef = idFactory("asset");
-      const altText = `完整原题图片 ${index + 1}`;
+      const altText = `原题图片 ${index + 1}`;
       assets.push({
         assetRef,
         storageKey,
@@ -2665,11 +2666,7 @@ export function createLearningService({
       }
       const asset = db
         .prepare(
-          `SELECT sa.storage_key,
-                  sa.mime_type,
-                  t.status AS task_status,
-                  original.storage_key AS original_storage_key,
-                  original.mime_type AS original_mime_type
+          `SELECT sa.storage_key, sa.mime_type
            FROM learning_snapshot_assets sa
            JOIN learning_tasks t
              ON t.id = sa.snapshot_task_id
@@ -2679,13 +2676,6 @@ export function createLearningService({
              ON st.task_id = sa.snapshot_task_id
             AND st.family_id = sa.family_id
             AND st.student_id = sa.student_id
-           LEFT JOIN attachment_crops crop
-             ON crop.storage_key = sa.storage_key
-           LEFT JOIN attachments original
-             ON original.id = crop.attachment_id
-            AND original.family_id = sa.family_id
-            AND original.mistake_id = t.content_id
-            AND original.kind IN ('question', 'part')
            WHERE sa.asset_ref = ?
              AND sa.snapshot_task_id = ?
              AND t.session_id = ?
@@ -2699,19 +2689,10 @@ export function createLearningService({
           session.familyId,
           session.studentId
         );
-      const legacyActiveCrop =
-        ["pending", "presented"].includes(asset?.task_status) &&
-        ["active", "paused"].includes(session.status) &&
-        Boolean(asset?.original_storage_key);
-      const storageKey = legacyActiveCrop
-        ? asset.original_storage_key
-        : asset?.storage_key;
-      const mimeType = String(
-        legacyActiveCrop ? asset.original_mime_type : asset?.mime_type || ""
-      ).toLowerCase();
+      const mimeType = String(asset?.mime_type || "").toLowerCase();
       const bytes =
-        storageKey && LEARNING_IMAGE_MIME_TYPES.has(mimeType)
-          ? repository.readAttachmentFile(storageKey)
+        asset && LEARNING_IMAGE_MIME_TYPES.has(mimeType)
+          ? repository.readAttachmentFile(asset.storage_key)
           : null;
       if (!bytes) {
         fail(404, "LEARNING_ASSET_NOT_FOUND", "没有找到这个学习附件");
