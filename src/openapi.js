@@ -6936,7 +6936,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "查询字词条目",
       description:
-        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目，用于“复习已学”。语文 scope=textbook 时应用同一教材同一单元的固定组词规则：已被单元词语覆盖的生字不再单独返回，未覆盖生字返回 dictationDisplay（如“力（力量）”）和对应固定组词拼音。",
+        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目；同时传 due=true、status=active 时只返回今天已到期的条目，未来排期词不进入当天复习列表。语文 scope=textbook 时应用同一教材同一单元的固定组词规则：已被单元词语覆盖的生字不再单独返回，未覆盖生字返回 dictationDisplay（如“力（力量）”）和对应固定组词拼音。",
       operationId: "listVocabItems",
       parameters: [
         {
@@ -6978,6 +6978,14 @@ Object.assign(paths, {
           required: false,
           description:
             "为 true 时只返回已存在 vocab_review_events 或 last_reviewed_at 的条目；必须指定语文或英语学科，不能与 includeUnstarted=true 同时使用。缺省保持旧行为。",
+          schema: { type: "boolean" }
+        },
+        {
+          name: "due",
+          in: "query",
+          required: false,
+          description:
+            "为 true 时只返回当前自然日已到期且 status=active 的条目；已提交正确结果的条目按新 due_at 排期，只有到达新到期日才重新出现。不能与 status=mastered 或 includeUnstarted=true 同时使用。",
           schema: { type: "boolean" }
         },
         {
@@ -7494,7 +7502,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review&status=active 只返回今天已到期且已经提交过听写或复习结果的归属条目，正确提交推进新到期日后当天立即离队；status=mastered 返回已掌握分类；scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -7516,14 +7524,15 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description:
-            "review 按 status 返回完整复习队列；new 返回语文或英语训练计划的今日新词。",
+            "review 按 status 返回复习队列，其中 active 仅包含今天到期项；new 返回语文或英语训练计划的今日新词。",
           schema: { type: "string", enum: ["review", "new"] }
         },
         {
           name: "status",
           in: "query",
           required: false,
-          description: "配合 scope=review；缺省 active",
+          description:
+            "配合 scope=review；缺省 active，active 仅返回今天到期项，mastered 查看已掌握项。",
           schema: { type: "string", enum: ["active", "mastered"] }
         },
         {
@@ -8620,7 +8629,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.31.0"
+  version = "0.32.0"
 } = {}) {
   return {
     openapi: "3.1.0",

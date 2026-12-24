@@ -6,6 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LearningRepository } from "../src/database.js";
 import { addDays, toDateKey } from "../src/vocab/schedule.js";
+import { createVocabStore } from "../src/vocab/store.js";
 import { importVocabCatalog } from "../scripts/import-vocab-catalog.mjs";
 import {
   startServer,
@@ -442,6 +443,200 @@ test("同日重复提交以最后一次为准，历史事件保留", async () =>
     } finally {
       db.close();
     }
+  });
+});
+
+test("到期复习正确提交后当天离队，到达下一到期日才重新进入", async () => {
+  await withVocabServer(async (server) => {
+    const created = await api(server, "/api/vocab/items", {
+      method: "POST",
+      body: {
+        subject: "chinese",
+        term: "甲",
+        pinyin: "jiǎ",
+        dueAt: TODAY
+      }
+    });
+    assert.equal(created.status, 201);
+    const item = created.data.items[0];
+    const itemId = item.id;
+    const studentId = item.studentId;
+
+    const beforeFirstReview = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&due=true&page=1&pageSize=20"
+    );
+    assert.equal(beforeFirstReview.status, 200);
+    assert.equal(beforeFirstReview.data.total, 0);
+
+    const initial = await api(
+      server,
+      "/api/vocab/reviews",
+      {
+        method: "POST",
+        body: { reviews: [{ itemId, result: "incorrect" }] }
+      }
+    );
+    assert.equal(initial.status, 200);
+    assert.equal(initial.data.updated[0].dueAt, TOMORROW);
+
+    const futureItems = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&learned=true&due=true&page=1&pageSize=20"
+    );
+    assert.equal(futureItems.status, 200);
+    assert.equal(futureItems.data.total, 0);
+    assert.deepEqual(futureItems.data.items, []);
+    const futureQueue = await api(
+      server,
+      "/api/vocab/dictation?subject=chinese&scope=review&status=active"
+    );
+    assert.equal(futureQueue.status, 200);
+    assert.deepEqual(futureQueue.data.items, []);
+
+    const moved = await api(server, `/api/vocab/items/${itemId}`, {
+      method: "PATCH",
+      body: { dueAt: TODAY }
+    });
+    assert.equal(moved.status, 200);
+
+    const dueItems = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&learned=true&due=true&page=1&pageSize=20"
+    );
+    assert.equal(dueItems.status, 200);
+    assert.equal(dueItems.data.total, 1);
+    assert.deepEqual(
+      dueItems.data.items.map((entry) => entry.term),
+      ["甲"]
+    );
+    const dueQueue = await api(
+      server,
+      "/api/vocab/dictation?subject=chinese&scope=review&status=active"
+    );
+    assert.equal(dueQueue.status, 200);
+    assert.deepEqual(
+      dueQueue.data.items.map((entry) => entry.answer),
+      ["甲"]
+    );
+
+    const correct = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: { reviews: [{ itemId, result: "correct" }] }
+    });
+    assert.equal(correct.status, 200);
+    const nextDueAt = addDays(TODAY, 2);
+    assert.equal(correct.data.updated[0].dueAt, nextDueAt);
+
+    const afterCorrect = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&learned=true&due=true&page=1&pageSize=20"
+    );
+    assert.equal(afterCorrect.status, 200);
+    assert.equal(afterCorrect.data.total, 0);
+    const afterCorrectQueue = await api(
+      server,
+      "/api/vocab/dictation?subject=chinese&scope=review&status=active"
+    );
+    assert.equal(afterCorrectQueue.status, 200);
+    assert.deepEqual(afterCorrectQueue.data.items, []);
+
+    const replay = await api(server, "/api/vocab/reviews", {
+      method: "POST",
+      body: { reviews: [{ itemId, result: "correct" }] }
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.data.updated[0].dueAt, nextDueAt);
+    const afterReplay = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&learned=true&due=true&page=1&pageSize=20"
+    );
+    assert.equal(afterReplay.data.total, 0);
+
+    const db = new DatabaseSync(server.databasePath, { readOnly: true });
+    try {
+      const store = createVocabStore(db);
+      const beforeDue = store.listItems({
+        studentId,
+        subject: "chinese",
+        status: "active",
+        scope: "textbook",
+        learned: true,
+        due: true,
+        todayKey: addDays(TODAY, 1),
+        paginate: true,
+        page: 1,
+        pageSize: 20
+      });
+      assert.equal(beforeDue.total, 0);
+      const onDueDate = store.listItems({
+        studentId,
+        subject: "chinese",
+        status: "active",
+        scope: "textbook",
+        learned: true,
+        due: true,
+        todayKey: nextDueAt,
+        paginate: true,
+        page: 1,
+        pageSize: 20
+      });
+      assert.equal(onDueDate.total, 1);
+      assert.deepEqual(
+        onDueDate.items.map((entry) => entry.term),
+        ["甲"]
+      );
+      const onDueQueue = store.dictation({
+        studentId,
+        subject: "chinese",
+        mode: null,
+        scope: "review",
+        status: "active",
+        todayKey: nextDueAt,
+        englishMode: null
+      });
+      assert.deepEqual(
+        onDueQueue.items.map((entry) => entry.answer),
+        ["甲"]
+      );
+    } finally {
+      db.close();
+    }
+
+    const legacyActive = await api(
+      server,
+      "/api/vocab/items?subject=chinese&status=active&scope=textbook&learned=true&page=1&pageSize=20"
+    );
+    assert.equal(legacyActive.status, 200);
+    assert.equal(legacyActive.data.total, 1);
+
+    assert.equal(
+      (
+        await api(
+          server,
+          "/api/vocab/items?subject=chinese&status=active&scope=textbook&learned=true&due=yes"
+        )
+      ).status,
+      400
+    );
+    assert.equal(
+      (
+        await api(
+          server,
+          "/api/vocab/items?subject=chinese&status=mastered&due=true"
+        )
+      ).status,
+      400
+    );
+    assert.equal(
+      (
+        await api(
+          server,
+          "/api/vocab/items?subject=chinese&includeUnstarted=true&due=true"
+        )
+      ).status,
+      400
+    );
   });
 });
 
