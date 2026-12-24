@@ -478,11 +478,6 @@ test("M1 语文听写会话过滤覆盖生字并用固定组词授权音频和�
     });
     assert.equal(created.progress.total, 2);
     assert.equal(created.task.taskKind, "dictation_new");
-    assert.deepEqual(created.task.presentation.dictationCue, {
-      type: "pinyin",
-      text: "jìn lì"
-    });
-    assert.equal(Object.hasOwn(created.task.presentation, "answer"), false);
     const audio = service.authorizeAudio(
       context,
       created.task.presentation.audioId
@@ -493,52 +488,18 @@ test("M1 语文听写会话过滤覆盖生字并用固定组词授权音频和�
       eventId: "evt-zh-group-next-1",
       kind: "next_item"
     });
-    assert.deepEqual(next.task.presentation.dictationCue, {
-      type: "pinyin",
-      text: "bài fǎng"
-    });
-    assert.equal(next.allowedActions.includes("submit_answer"), false);
-    assert.throws(
-      () =>
-        service.appendEvent(context, created.session.id, {
-          eventId: "evt-zh-group-reveal-before-complete",
-          kind: "reveal_answer"
-        }),
-      (error) =>
-        error.status === 409 &&
-        error.code === "LEARNING_DICTATION_NOT_COMPLETED"
-    );
-    const grading = service.appendEvent(context, created.session.id, {
-      eventId: "evt-zh-group-begin-grading",
-      kind: "begin_grading"
+    const revealed = service.appendEvent(context, created.session.id, {
+      eventId: "evt-zh-group-reveal-1",
+      kind: "reveal_answer"
     });
     assert.equal(next.task.presentation.audioId === audio.audioId, false);
-    assert.equal(grading.task.presentation.answer, "尽力");
-    assert.equal(grading.dictationFlow.currentIndex, 0);
+    assert.equal(revealed.task.presentation.answer, "拜（拜访）");
+    assert.equal(revealed.task.presentation.targetTerm, "拜");
+    assert.equal(revealed.task.presentation.dictationWord, "拜访");
+    assert.equal(revealed.task.presentation.phonetic, "bài fǎng");
 
     const corrected = service.appendEvent(context, created.session.id, {
       eventId: "evt-zh-group-submit-1",
-      kind: "submit_answer",
-      payload: {
-        source: "device",
-        answerMode: "typed",
-        answer: "尽力",
-        result: "correct"
-      }
-    });
-    assert.equal(corrected.result.correct, true);
-    assert.equal(corrected.result.confidence, "self_reported");
-    assert.equal(corrected.task.contentType, "vocabulary");
-    assert.equal(corrected.task.taskKind, "dictation_new");
-    assert.equal(corrected.task.presentation.answer, "拜（拜访）");
-    assert.equal(corrected.task.presentation.targetTerm, "拜");
-    assert.equal(corrected.task.presentation.dictationWord, "拜访");
-    assert.equal(corrected.task.presentation.phonetic, "bài fǎng");
-    assert.equal(corrected.dictationFlow.phase, "grading");
-    assert.equal(corrected.dictationFlow.pendingRetryCount, 0);
-
-    const retry = service.appendEvent(context, created.session.id, {
-      eventId: "evt-zh-group-submit-2",
       kind: "submit_answer",
       payload: {
         source: "device",
@@ -547,7 +508,23 @@ test("M1 语文听写会话过滤覆盖生字并用固定组词授权音频和�
         result: "incorrect"
       }
     });
-    assert.equal(retry.result.correct, false);
+    assert.equal(corrected.result.correct, false);
+    assert.equal(corrected.result.confidence, "self_reported");
+    assert.equal(corrected.task.contentType, "vocabulary");
+    assert.equal(corrected.task.taskKind, "dictation_new");
+    assert.equal(corrected.dictationFlow.phase, "grading");
+    assert.equal(corrected.dictationFlow.pendingRetryCount, 1);
+
+    const retry = service.appendEvent(context, created.session.id, {
+      eventId: "evt-zh-group-submit-2",
+      kind: "submit_answer",
+      payload: {
+        source: "device",
+        answerMode: "typed",
+        answer: "尽力",
+        result: "correct"
+      }
+    });
     assert.equal(retry.task.taskKind, "dictation_repair");
     const repairAudio = service.authorizeAudio(
       context,

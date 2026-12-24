@@ -119,77 +119,9 @@ test("第一遍错词先入队，末尾统一重做一次且次日再次听写",
     assert.equal(created.dictationFlow.phase, "dictation");
     assert.equal(created.dictationFlow.autoWaitSeconds, 10);
     assert.equal(created.allowedActions.includes("submit_answer"), false);
-    assert.equal(created.allowedActions.includes("begin_grading"), false);
-    assert.equal(created.allowedActions.includes("reveal_answer"), false);
-    assert.equal(created.allowedActions.includes("request_hint"), false);
-    assert.deepEqual(created.task.presentation.dictationCue, {
-      type: "meaning",
-      text: "释义-alpha"
-    });
-    assert.equal(Object.hasOwn(created.task.presentation, "answer"), false);
-
-    assert.throws(
-      () => append(fixture, sessionId, "evt_flow_early_begin", "begin_grading"),
-      (error) =>
-        error instanceof LearningCoreError &&
-        error.status === 409 &&
-        error.code === "LEARNING_DICTATION_NOT_COMPLETED"
-    );
-    assert.throws(
-      () => append(fixture, sessionId, "evt_flow_early_reveal", "reveal_answer"),
-      (error) =>
-        error instanceof LearningCoreError &&
-        error.status === 409 &&
-        error.code === "LEARNING_DICTATION_NOT_COMPLETED"
-    );
-    assert.throws(
-      () =>
-        append(
-          fixture,
-          sessionId,
-          "evt_flow_early_submit",
-          "submit_answer",
-          { answerMode: "paper_self_check", result: "correct" }
-        ),
-      (error) =>
-        error instanceof LearningCoreError &&
-        error.status === 409 &&
-        error.code === "LEARNING_DICTATION_GRADING_REQUIRED"
-    );
-    assert.throws(
-      () =>
-        append(
-          fixture,
-          sessionId,
-          "evt_flow_early_repair",
-          "record_repair",
-          { answerMode: "record_repair", result: "correct" }
-        ),
-      (error) =>
-        error instanceof LearningCoreError &&
-        error.status === 409 &&
-        error.code === "LEARNING_DICTATION_GRADING_REQUIRED"
-    );
-    const stillDictation = fixture.service.getSession(
-      fixture.parentContext,
-      sessionId
-    );
-    assert.equal(stillDictation.dictationFlow.phase, "dictation");
-    assert.equal(
-      Object.hasOwn(stillDictation.task.presentation, "answer"),
-      false
-    );
-
-    const last = append(fixture, sessionId, "evt_flow_next", "next_item");
-    assert.equal(last.dictationFlow.currentIndex, 1);
-    assert.equal(last.dictationFlow.isLast, true);
-    assert.equal(last.allowedActions.includes("next_item"), false);
-    assert.equal(last.allowedActions.includes("begin_grading"), true);
-    assert.equal(last.allowedActions.includes("submit_answer"), false);
 
     const grading = append(fixture, sessionId, "evt_flow_grading", "begin_grading");
     assert.equal(grading.dictationFlow.phase, "grading");
-    assert.equal(grading.dictationFlow.currentIndex, 0);
     assert.equal(grading.task.presentation.answer, "alpha");
 
     const firstWrong = append(
@@ -344,7 +276,6 @@ test("错词重做可以前后导航，但必须完成全部错词后才结束",
       subject: "english"
     });
     const sessionId = created.session.id;
-    append(fixture, sessionId, "evt_retry_nav_next_before_grading", "next_item");
     append(fixture, sessionId, "evt_retry_nav_begin", "begin_grading");
     append(
       fixture,
@@ -406,7 +337,6 @@ test("上一个返回后可重新自评，重复事件不会越过下一项", ()
       subject: "english"
     });
     const sessionId = created.session.id;
-    append(fixture, sessionId, "evt_rechoose_next_before_grading", "next_item");
     append(fixture, sessionId, "evt_rechoose_begin", "begin_grading");
     const firstCorrect = append(
       fixture,

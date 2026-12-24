@@ -359,12 +359,11 @@ test("语文键入仅作辅助记录，结果以自评为准且家庭间音频�
       (error) => error instanceof LearningCoreError && error.status === 404
     );
 
-    const revealed = fixture.service.appendEvent(
+    fixture.service.appendEvent(
       fixture.context,
       session.session.id,
-      { eventId: "evt_begin_grading_0001", kind: "begin_grading" }
+      { eventId: "evt_reveal_0001", kind: "reveal_answer" }
     );
-    assert.equal(revealed.task.answerRevealed, true);
     const typed = submit(
       fixture.service,
       fixture.context,
@@ -616,7 +615,7 @@ test("家长复核标签不改写用户自评结果，也不再产生独立掌�
     const revealed = fixture.service.appendEvent(
       fixture.context,
       session.session.id,
-      { eventId: "evt_trusted_begin_grading_1", kind: "begin_grading" }
+      { eventId: "evt_trusted_reveal_1", kind: "reveal_answer" }
     );
     assert.equal(revealed.task.answerRevealed, true);
     const reviewed = submit(

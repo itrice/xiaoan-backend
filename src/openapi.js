@@ -4063,8 +4063,7 @@ const paths = {
     post: {
       tags: ["学习"],
       summary: "提交学习动作",
-      description:
-        "只提交原始动作和作答，不能提交独立完成或掌握结论。听写阶段始终返回直接展示的拼音或释义 cue；只有第一遍最后一项可提交 begin_grading，未完成整组时 reveal_answer、submit_answer、record_repair 均返回 409。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
+      description: "只提交原始动作和作答，不能提交独立完成或掌握结论。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
       operationId: "submitLearningEvent",
       parameters: [
         familySessionHeader,
@@ -4099,7 +4098,7 @@ const paths = {
       responses: {
         200: jsonResponse("更新后的学习会话与可选反馈", learningSessionSchema),
         404: errorResponse("学习会话不存在或无权访问"),
-        409: errorResponse("事件与当前会话阶段冲突，例如听写未完成就请求核对或自评")
+        409: errorResponse("事件与当前会话状态冲突")
       }
     }
   },

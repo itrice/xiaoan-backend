@@ -238,23 +238,12 @@ function currentTerm(fixture, sessionId) {
 }
 
 function submitCurrent(fixture, sessionId, eventId, answer) {
-  let current = fixture.service.getSession(fixture.context, sessionId);
-  let navigationIndex = 0;
-  while (
-    current.dictationFlow?.phase === "dictation" &&
-    !current.dictationFlow.isLast
-  ) {
-    current = fixture.service.appendEvent(fixture.context, sessionId, {
-      eventId: `${eventId}_next_${navigationIndex++}`,
-      kind: "next_item"
-    });
-  }
+  const current = fixture.service.getSession(fixture.context, sessionId);
   if (current.dictationFlow?.phase === "dictation") {
-    current = fixture.service.appendEvent(fixture.context, sessionId, {
+    fixture.service.appendEvent(fixture.context, sessionId, {
       eventId: `${eventId}_begin`,
       kind: "begin_grading"
     });
-    assert.equal(current.dictationFlow?.phase, "grading");
   }
   return fixture.service.appendEvent(fixture.context, sessionId, {
     eventId,
@@ -850,30 +839,10 @@ test("到达时限后收到本轮作答仍先保存证据，再自动结束且�
       subject: "english",
       timeBudgetSeconds: 300
     });
-    let current = session;
-    let navigationIndex = 0;
-    while (
-      current.dictationFlow?.phase === "dictation" &&
-      !current.dictationFlow.isLast
-    ) {
-      current = fixture.service.appendEvent(
-        fixture.context,
-        session.session.id,
-        {
-          eventId: `evt_timing_last_next_${navigationIndex++}`,
-          kind: "next_item"
-        }
-      );
-    }
-    current = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      {
-        eventId: "evt_timing_last_begin",
-        kind: "begin_grading"
-      }
-    );
-    assert.equal(current.dictationFlow.phase, "grading");
+    fixture.service.appendEvent(fixture.context, session.session.id, {
+      eventId: "evt_timing_last_begin",
+      kind: "begin_grading"
+    });
     fixture.advanceSeconds(300);
     const submitted = fixture.service.appendEvent(
       fixture.context,
