@@ -4,7 +4,10 @@
 
 - 后端新增 `PUBLIC_WEB_URL`，用于生成终端二维码中的家长确认地址；默认
   `http://192.168.1.66`。本机使用其他端口或域名时在 ConfigMap/环境变量中覆盖。
-- 后端需升级到 schema v37；迁移为加法迁移，不删除旧错题、听写、家庭和设备数据。
+- 后端需升级到 schema v43；迁移为加法迁移，不删除旧错题、听写、家庭和设备数据。
+- `LEARNING_AGENT_SERVICE_TOKEN` 用于 Agent 内部学习接口；生产环境应设置独立的
+  `LEARNING_CURSOR_SECRET` 作为家长每日学习明细的分页游标签名密钥。游标密钥未设
+  置时会回退服务令牌，两者均为空时明细接口明确返回 503，不会返回空日。
 - Agent、Web、固件需一起更新。Agent 继续只访问后端；终端只访问 Agent 的
   `18100` 端口。
 
@@ -16,6 +19,19 @@
 - **设备管理** `/parent/devices`：在线状态、绑定孩子、改绑、吊销和手动配对码；
 - **学习进度** `/parent/progress`：知识点阶段、稳定知识点、到期复习和建议缺口；
 - **学习周报** `/parent/weekly`：真实作答、独立正确、提示使用、优先缺口和家长行动。
+
+每日学习明细后端接口已提供：
+
+```http
+GET /api/parent/children/{child_id}/daily-learning
+GET /api/parent/children/{child_id}/daily-learning/records/{record_id}
+GET /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
+```
+
+接口只读，按家庭时区返回已提交事实，支持历史日期和带 HMAC 签名的稳定分页；不
+读取当前题库或待复习队列，并拒绝平台管理员绕过家庭授权。`xiaoan-web` 的
+`/parent/daily` 页面尚未开发，必须先完成桌面端、移动端及关键状态设计图并取得产品
+负责人确认。家长需要协助核对时继续操作同一个学生端界面，不提供家长专属判题入口。
 
 ## 数学闭环
 

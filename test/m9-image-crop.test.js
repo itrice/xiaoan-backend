@@ -442,7 +442,7 @@ test("备份恢复同时保留原图、裁剪图和裁剪元数据", () => {
       databasePath: restoredDatabase,
       attachmentsDir: restoredAttachments
     });
-    assert.equal(restored.schemaVersion, 41);
+    assert.equal(restored.schemaVersion, 43);
     assert.equal(restored.attachmentCount, 2);
 
     const db = new DatabaseSync(restoredDatabase, { readOnly: true });

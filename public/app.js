@@ -8384,11 +8384,11 @@ function renderVocabReview() {
     } else if (!items.length) {
       note.textContent =
         status === "active"
-          ? "暂无未掌握内容"
+          ? "今天没有到期内容"
           : "暂无已掌握内容";
     } else {
       note.textContent = `${
-        status === "active" ? "未掌握" : "已掌握"
+        status === "active" ? "待复习" : "已掌握"
       } ${items.length} 个`;
     }
   }
@@ -8414,7 +8414,9 @@ async function loadVocabReviews() {
   renderVocabReview();
   try {
     const [active, mastered] = await Promise.all([
-      api(`/api/vocab/items?subject=${subject}&status=active&scope=textbook`),
+      api(
+        `/api/vocab/items?subject=${subject}&status=active&scope=textbook&due=true`
+      ),
       api(`/api/vocab/items?subject=${subject}&status=mastered&scope=textbook`)
     ]);
     if (requestId !== vocab.reviewRequest || subject !== state.vocab.subject) {

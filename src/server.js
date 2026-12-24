@@ -79,6 +79,7 @@ import {
   toDateKey
 } from "./vocab/schedule.js";
 import { createLearningService } from "./learning/service.js";
+import { createDailyLearningDetailService } from "./learning/daily-detail.js";
 import { createLearningHttpHandlers } from "./learning/http.js";
 import { createLearningPageService } from "./learning/pages.js";
 import { createCompanionMemoryService } from "./companion/memory-service.js";
@@ -138,9 +139,17 @@ const einkPageService = new EinkPageService({
   vocabStore
 });
 const learningService = createLearningService({ repository });
+const dailyLearningDetailService = createDailyLearningDetailService({
+  repository,
+  cursorSecret:
+    process.env.LEARNING_CURSOR_SECRET ||
+    process.env.LEARNING_AGENT_SERVICE_TOKEN ||
+    ""
+});
 const learningPageService = createLearningPageService({ repository });
 const learningHttpHandlers = createLearningHttpHandlers({
   service: learningService,
+  dailyDetailService: dailyLearningDetailService,
   pageService: learningPageService,
   vocabAudioCatalog,
   serveAudioAsset,
@@ -217,10 +226,15 @@ class HttpError extends Error {
   }
 }
 
-function sendJson(response, status, value) {
+function sendJson(
+  response,
+  status,
+  value,
+  { cacheControl = "no-store" } = {}
+) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": cacheControl
   });
   response.end(JSON.stringify(value));
 }
@@ -1126,6 +1140,22 @@ async function handleTenantApi(request, response, url) {
       "/api-docs.html",
       API_DOCS_HEADERS
     );
+  }
+
+  if (
+    !request.tenantContext &&
+    /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
+      url.pathname
+    ) &&
+    String(request.headers["x-platform-session"] || "").trim()
+  ) {
+    resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    throw new HttpError(403, "平台管理员不能绕过家庭授权查看学习明细", {
+      code: "LEARNING_DAILY_DETAIL_FORBIDDEN"
+    });
   }
 
   if (await learningHttpHandlers.handleBrowser(request, response, url)) {
@@ -2739,7 +2769,7 @@ async function handleTenantApi(request, response, url) {
     try {
       return sendJson(response, 201, repository.insertAttachment(saved));
     } catch (error) {
-      attachmentStore.delete(saved.storageKey);
+      repository.removeAttachmentFiles([saved.storageKey]);
       throw error;
     }
   }
@@ -2909,9 +2939,9 @@ async function handleTenantApi(request, response, url) {
     if (result.bound) {
       throw new HttpError(409, "图片已关联到错题，请通过修改错题移除");
     }
-    for (const storageKey of result.storageKeys || [result.storageKey]) {
-      attachmentStore.delete(storageKey);
-    }
+    repository.removeAttachmentFiles(
+      result.storageKeys || [result.storageKey]
+    );
     return sendJson(response, 200, { deleted: true });
   }
 
@@ -3587,6 +3617,7 @@ async function handleTenantApi(request, response, url) {
     const scopeParam = url.searchParams.get("scope");
     const includeUnstartedParam = url.searchParams.get("includeUnstarted");
     const learnedParam = url.searchParams.get("learned");
+    const dueParam = url.searchParams.get("due");
     if (
       includeUnstartedParam !== null &&
       includeUnstartedParam !== "true" &&
@@ -3603,6 +3634,14 @@ async function handleTenantApi(request, response, url) {
       throw new HttpError(400, "learned 必须是布尔值");
     }
     const learned = learnedParam === "true";
+    if (
+      dueParam !== null &&
+      dueParam !== "true" &&
+      dueParam !== "false"
+    ) {
+      throw new HttpError(400, "due 必须是布尔值");
+    }
+    const due = dueParam === "true";
     const paginate =
       includeUnstarted ||
       learned ||
@@ -3626,6 +3665,8 @@ async function handleTenantApi(request, response, url) {
       scope: scopeParam,
       includeUnstarted,
       learned,
+      due,
+      todayKey: toDateKey(new Date()),
       paginate,
       page,
       pageSize
@@ -4774,13 +4815,26 @@ const server = http.createServer(async (request, response) => {
       console.error(error.stack || error.message || String(error));
     }
     if (!response.headersSent) {
-      sendJson(response, status, {
-        error:
-          error instanceof HttpError || error.code
-            ? error.message
-            : "服务器暂时出错",
-        ...(error.code ? { code: error.code } : {})
-      });
+      const dailyLearningPath =
+        /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
+          url.pathname
+        );
+      sendJson(
+        response,
+        status,
+        {
+          error:
+            error instanceof HttpError || error.code
+              ? error.message
+              : "服务器暂时出错",
+          ...(error.code ? { code: error.code } : {})
+        },
+        {
+          cacheControl: dailyLearningPath
+            ? "private, no-store"
+            : "no-store"
+        }
+      );
     }
   }
 });

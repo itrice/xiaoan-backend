@@ -3784,6 +3784,348 @@ const learningSessionSchema = {
   additionalProperties: true
 };
 
+const dailyLearningSnapshotAssetSchema = {
+  type: "object",
+  required: ["assetRef", "mimeType", "altText"],
+  properties: {
+    assetRef: { type: "string", minLength: 4, maxLength: 160 },
+    mimeType: {
+      type: "string",
+      enum: ["image/jpeg", "image/png", "image/webp"]
+    },
+    altText: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const dailyLearningItemSchema = {
+  anyOf: [
+    {
+      type: "object",
+      required: ["type", "blocks", "knowledgePoint", "assets"],
+      properties: {
+        type: { const: "math" },
+        blocks: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["type"],
+            properties: {
+              type: {
+                type: "string",
+                enum: ["text", "formula", "choice"]
+              },
+              text: { type: "string" },
+              formula: { type: "string" },
+              label: { type: "string" }
+            },
+            additionalProperties: false
+          }
+        },
+        knowledgePoint: { type: "string" },
+        assets: {
+          type: "array",
+          items: dailyLearningSnapshotAssetSchema
+        }
+      },
+      additionalProperties: false
+    },
+    {
+      type: "object",
+      required: [
+        "type",
+        "display",
+        "clue",
+        "phonetic",
+        "meaning",
+        "term"
+      ],
+      properties: {
+        type: { const: "dictation" },
+        display: { type: "string" },
+        clue: { type: "string" },
+        phonetic: { type: "string" },
+        meaning: { type: "string" },
+        term: { type: "string" },
+        sourceLabel: { type: "string" }
+      },
+      additionalProperties: false
+    },
+    { type: "null" }
+  ]
+};
+
+const dailyLearningCorrectionSchema = {
+  type: "object",
+  required: [
+    "correctionId",
+    "correctedResult",
+    "reason",
+    "actorType",
+    "actorId",
+    "createdAt"
+  ],
+  properties: {
+    correctionId: { type: "string" },
+    correctedResult: {
+      type: "string",
+      enum: ["correct", "incorrect"]
+    },
+    reason: { type: "string" },
+    actorType: { type: "string" },
+    actorId: anyOfNullable({ type: "integer", minimum: 1 }),
+    createdAt: { type: "string", format: "date-time" }
+  },
+  additionalProperties: false
+};
+
+const dailyLearningRecordSchema = {
+  type: "object",
+  required: [
+    "recordId",
+    "item",
+    "snapshotStatus",
+    "subject",
+    "learningDate",
+    "taskStage",
+    "taskSource",
+    "taskKind",
+    "learningPhase",
+    "knowledgePoint",
+    "result",
+    "verification",
+    "answerMode",
+    "capturedAnswer",
+    "errorCategory",
+    "hintUsed",
+    "hintLevel",
+    "answerRevealed",
+    "assistance",
+    "operatorRole",
+    "submittedAt",
+    "timeZone",
+    "correctionCount"
+  ],
+  properties: {
+    recordId: { type: "string" },
+    item: dailyLearningItemSchema,
+    snapshotStatus: {
+      type: "string",
+      enum: ["available", "unavailable"],
+      description:
+        "unavailable 表示旧记录缺少可靠展示快照，不得从当前题库回填。"
+    },
+    subject: {
+      type: "string",
+      enum: ["english", "chinese", "math"]
+    },
+    learningDate: {
+      type: "string",
+      format: "date",
+      description: "提交事务按家庭时区冻结的学习日期。"
+    },
+    taskStage: { type: "string" },
+    taskSource: anyOfNullable({ type: "string" }),
+    taskKind: anyOfNullable({ type: "string" }),
+    learningPhase: anyOfNullable({ type: "string" }),
+    knowledgePoint: anyOfNullable({ type: "string" }),
+    result: {
+      type: "string",
+      enum: ["correct", "incorrect"]
+    },
+    verification: { type: "string" },
+    answerMode: { type: "string" },
+    capturedAnswer: anyOfNullable({ type: "string" }),
+    errorCategory: anyOfNullable({ type: "string" }),
+    hintUsed: { type: "boolean" },
+    hintLevel: { type: "integer", minimum: 0 },
+    answerRevealed: { type: "boolean" },
+    assistance: { type: "string" },
+    operatorRole: { type: "string" },
+    submittedAt: { type: "string", format: "date-time" },
+    timeZone: { type: "string" },
+    correctionCount: { type: "integer", minimum: 0 },
+    corrections: {
+      type: "array",
+      items: dailyLearningCorrectionSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const dailyLearningSummarySchema = {
+  type: "object",
+  required: ["sessionCount", "recordCount", "subjects"],
+  properties: {
+    sessionCount: { type: "integer", minimum: 0 },
+    recordCount: { type: "integer", minimum: 0 },
+    subjects: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["subject", "correct", "incorrect"],
+        properties: {
+          subject: {
+            type: "string",
+            enum: ["english", "chinese", "math"]
+          },
+          correct: { type: "integer", minimum: 0 },
+          incorrect: { type: "integer", minimum: 0 }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  additionalProperties: false
+};
+
+const dailyLearningSessionSchema = {
+  type: "object",
+  required: [
+    "sessionId",
+    "kind",
+    "source",
+    "title",
+    "completedAt",
+    "firstSubmittedAt",
+    "lastSubmittedAt",
+    "records"
+  ],
+  properties: {
+    sessionId: { type: "string" },
+    kind: { type: "string" },
+    source: { type: "string" },
+    title: { type: "string" },
+    completedAt: anyOfNullable({ type: "string", format: "date-time" }),
+    firstSubmittedAt: { type: "string", format: "date-time" },
+    lastSubmittedAt: { type: "string", format: "date-time" },
+    records: {
+      type: "array",
+      items: dailyLearningRecordSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const dailyLearningListSchema = {
+  type: "object",
+  required: [
+    "schemaVersion",
+    "childId",
+    "date",
+    "timeZone",
+    "generatedAt",
+    "summary",
+    "sections",
+    "page"
+  ],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    date: { type: "string", format: "date" },
+    timeZone: { type: "string" },
+    generatedAt: { type: "string", format: "date-time" },
+    summary: dailyLearningSummarySchema,
+    sections: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["subject", "sessions"],
+        properties: {
+          subject: {
+            type: "string",
+            enum: ["english", "chinese", "math"]
+          },
+          sessions: {
+            type: "array",
+            items: dailyLearningSessionSchema
+          }
+        },
+        additionalProperties: false
+      }
+    },
+    page: {
+      type: "object",
+      required: ["limit", "nextCursor", "hasMore"],
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+        nextCursor: anyOfNullable({ type: "string" }),
+        hasMore: { type: "boolean" }
+      },
+      additionalProperties: false
+    }
+  },
+  additionalProperties: false
+};
+
+const dailyLearningRecordDetailSchema = {
+  type: "object",
+  required: ["schemaVersion", "childId", "generatedAt", "record"],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    generatedAt: { type: "string", format: "date-time" },
+    record: dailyLearningRecordSchema
+  },
+  additionalProperties: false
+};
+
+const dailyChildPathParameter = {
+  name: "child_id",
+  in: "path",
+  required: true,
+  description: "当前家庭中的孩子编号；跨家庭与不存在返回同一 404。",
+  schema: { type: "string", pattern: "^[A-Za-z0-9_-]+$" }
+};
+
+const dailyRecordPathParameter = {
+  name: "record_id",
+  in: "path",
+  required: true,
+  description: "已提交学习记录的不透明编号。",
+  schema: {
+    type: "string",
+    pattern: "^[A-Za-z0-9_.:-]{4,160}$"
+  }
+};
+
+const dailyAssetPathParameter = {
+  name: "asset_ref",
+  in: "path",
+  required: true,
+  description: "已提交快照引用的不透明附件编号。",
+  schema: {
+    type: "string",
+    pattern: "^[A-Za-z0-9_.:-]{4,160}$"
+  }
+};
+
+const privateDailyLearningHeaders = {
+  "Cache-Control": {
+    description: "禁止浏览器共享缓存、CDN 和 Service Worker 持久缓存。",
+    schema: { type: "string", enum: ["private, no-store"] }
+  }
+};
+
+const privateDailyAssetHeaders = {
+  "Cache-Control": {
+    description: "私有附件响应不得进入共享缓存或转换代理。",
+    schema: {
+      type: "string",
+      enum: ["private, no-store, no-transform"]
+    }
+  },
+  "Content-Disposition": {
+    schema: { type: "string", enum: ["inline"] }
+  },
+  "Cross-Origin-Resource-Policy": {
+    schema: { type: "string", enum: ["same-origin"] }
+  },
+  "X-Content-Type-Options": {
+    schema: { type: "string", enum: ["nosniff"] }
+  }
+};
+
 const components = {
   schemas: {
     Error: errorSchema,
@@ -3903,7 +4245,10 @@ const components = {
     VocabWordbookDeleted: vocabWordbookDeletedSchema,
     VocabWordbookImportInput: vocabWordbookImportInputSchema,
     VocabWordbookImportRow: vocabWordbookImportRowSchema,
-    VocabWordbookImport: vocabWordbookImportSchema
+    VocabWordbookImport: vocabWordbookImportSchema,
+    DailyLearningRecord: dailyLearningRecordSchema,
+    DailyLearningList: dailyLearningListSchema,
+    DailyLearningRecordDetail: dailyLearningRecordDetailSchema
   }
 };
 
@@ -3974,7 +4319,8 @@ const paths = {
     post: {
       tags: ["学习"],
       summary: "提交学习动作",
-      description: "只提交原始动作和作答，不能提交独立完成或掌握结论。eventId 在同一孩子作用域内幂等；重复提交返回原结果。",
+      description:
+        "只提交原始动作和作答，不能提交独立完成或掌握结论。听写人工核对统一使用 submit_manual_check，学生与家长使用同一学生端提交路径，实际操作者只用于审计；eventId 在同一孩子作用域内幂等，重复提交返回原结果。",
       operationId: "submitLearningEvent",
       parameters: [
         familySessionHeader,
@@ -3991,6 +4337,7 @@ const paths = {
               "request_hint",
               "reveal_answer",
               "submit_answer",
+              "submit_manual_check",
               "request_audio_replay",
               "pause",
               "resume",
@@ -4066,6 +4413,130 @@ const paths = {
         }),
         400: errorResponse("时间范围无效"),
         401: errorResponse("需要有效的家庭会话")
+      }
+    }
+  },
+  "/api/parent/children/{child_id}/daily-learning": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "读取孩子的每日学习明细",
+      description:
+        "家长只读接口。只返回服务端已提交的学习事实，不读取当前题库或待复习队列；历史题面、词条和日期来自不可变快照。应按家庭时区当日查询，允许查看历史日期，不能查询未来。summary 始终统计整个日期且不随 subject 过滤；游标冻结当日概览和排序集合，不静默截断。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "getChildDailyLearning",
+      parameters: [
+        familySessionHeader,
+        dailyChildPathParameter,
+        {
+          name: "date",
+          in: "query",
+          required: false,
+          description:
+            "YYYY-MM-DD；省略时取服务端按家庭时区计算的当天。",
+          schema: { type: "string", format: "date" }
+        },
+        {
+          name: "subject",
+          in: "query",
+          required: false,
+          description: "只过滤记录集合，不改变整日 summary。",
+          schema: {
+            type: "string",
+            enum: ["english", "chinese", "math"]
+          }
+        },
+        {
+          name: "cursor",
+          in: "query",
+          required: false,
+          description: "上一页返回的不透明 HMAC 游标。",
+          schema: { type: "string", maxLength: 4096 }
+        },
+        {
+          name: "limit",
+          in: "query",
+          required: false,
+          schema: {
+            type: "integer",
+            minimum: 1,
+            maximum: 100,
+            default: 30
+          }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("当日学习明细页", ref("DailyLearningList")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("日期、学科、游标或分页参数非法"),
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前账号没有家长明细访问能力"),
+        404: errorResponse("孩子不存在、已归档或不属于当前家庭"),
+        409: errorResponse(
+          "游标属于其他家庭、孩子、日期或学科",
+          { error: "分页游标不能用于其他家庭、孩子、日期或学科" }
+        ),
+        410: errorResponse(
+          "游标已过期或记录修订代次已变化",
+          { error: "分页游标已过期，请重新加载该日期" }
+        ),
+        503: errorResponse("每日学习明细暂不可用")
+      }
+    }
+  },
+  "/api/parent/children/{child_id}/daily-learning/records/{record_id}": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "读取单条学习明细",
+      description:
+        "仅返回当前家庭和指定孩子的一条不可变已提交记录及系统更正历史。缺失快照显式返回 snapshotStatus=unavailable，不得从当前题库回填。",
+      operationId: "getChildDailyLearningRecord",
+      parameters: [
+        familySessionHeader,
+        dailyChildPathParameter,
+        dailyRecordPathParameter
+      ],
+      responses: {
+        200: {
+          ...jsonResponse(
+            "单条学习记录与更正历史",
+            ref("DailyLearningRecordDetail")
+          ),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前账号没有家长明细访问能力"),
+        404: errorResponse("孩子、记录不存在或不属于当前家庭"),
+        503: errorResponse("每日学习明细暂不可用")
+      }
+    }
+  },
+  "/api/parent/children/{child_id}/daily-learning/assets/{asset_ref}": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "读取已提交快照的受权附件",
+      description:
+        "只在附件被当前家庭、当前孩子的已提交记录快照引用时可读；不暴露内部路径。响应禁止共享缓存、MIME 嗅探和跨源嵌入。",
+      operationId: "getChildDailyLearningAsset",
+      parameters: [
+        familySessionHeader,
+        dailyChildPathParameter,
+        dailyAssetPathParameter
+      ],
+      responses: {
+        200: {
+          description: "受权图片附件",
+          headers: privateDailyAssetHeaders,
+          content: {
+            "image/jpeg": { schema: { type: "string", format: "binary" } },
+            "image/png": { schema: { type: "string", format: "binary" } },
+            "image/webp": { schema: { type: "string", format: "binary" } }
+          }
+        },
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前账号没有家长明细访问能力"),
+        404: errorResponse("孩子、附件不存在或不属于当前家庭"),
+        503: errorResponse("每日学习明细暂不可用")
       }
     }
   },
@@ -6465,7 +6936,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "查询字词条目",
       description:
-        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目，用于“复习已学”。语文 scope=textbook 时应用同一教材同一单元的固定组词规则：已被单元词语覆盖的生字不再单独返回，未覆盖生字返回 dictationDisplay（如“力（力量）”）和对应固定组词拼音。",
+        "按学科和状态查询当前学生的生字词/单词条目，含排期档位、到期日与来源课文。传 learned=true 时只返回已经提交过听写或复习结果的条目；同时传 due=true、status=active 时只返回今天已到期的条目，未来排期词不进入当天复习列表。语文 scope=textbook 时应用同一教材同一单元的固定组词规则：已被单元词语覆盖的生字不再单独返回，未覆盖生字返回 dictationDisplay（如“力（力量）”）和对应固定组词拼音。",
       operationId: "listVocabItems",
       parameters: [
         {
@@ -6507,6 +6978,14 @@ Object.assign(paths, {
           required: false,
           description:
             "为 true 时只返回已存在 vocab_review_events 或 last_reviewed_at 的条目；必须指定语文或英语学科，不能与 includeUnstarted=true 同时使用。缺省保持旧行为。",
+          schema: { type: "boolean" }
+        },
+        {
+          name: "due",
+          in: "query",
+          required: false,
+          description:
+            "为 true 时只返回当前自然日已到期且 status=active 的条目；已提交正确结果的条目按新 due_at 排期，只有到达新到期日才重新出现。不能与 status=mastered 或 includeUnstarted=true 同时使用。",
           schema: { type: "boolean" }
         },
         {
@@ -7023,7 +7502,7 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "获取听写出题提示",
       description:
-        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review 只返回该分类中已经提交过听写或复习结果的归属条目，scope=new 返回训练计划中的今日新词。",
+        "语文显示课本拼音（多音字用 occurrence.pinyin_in_book），英语按模式显示中文或英文；缺省取今日到期清单，指定 unitId/lessonId 时按教材挂载出题。语文同一教材同一单元的词语若包含某生字，该生字不再单独听写；未覆盖生字使用固定组词（如“力（力量）”）并显示其拼音。scope=review&status=active 只返回今天已到期且已经提交过听写或复习结果的归属条目，正确提交推进新到期日后当天立即离队；status=mastered 返回已掌握分类；scope=new 返回训练计划中的今日新词。",
       operationId: "getVocabDictation",
       parameters: [
         {
@@ -7045,14 +7524,15 @@ Object.assign(paths, {
           in: "query",
           required: false,
           description:
-            "review 按 status 返回完整复习队列；new 返回语文或英语训练计划的今日新词。",
+            "review 按 status 返回复习队列，其中 active 仅包含今天到期项；new 返回语文或英语训练计划的今日新词。",
           schema: { type: "string", enum: ["review", "new"] }
         },
         {
           name: "status",
           in: "query",
           required: false,
-          description: "配合 scope=review；缺省 active",
+          description:
+            "配合 scope=review；缺省 active，active 仅返回今天到期项，mastered 查看已掌握项。",
           schema: { type: "string", enum: ["active", "mastered"] }
         },
         {
@@ -8149,7 +8629,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.30.0"
+  version = "0.32.0"
 } = {}) {
   return {
     openapi: "3.1.0",

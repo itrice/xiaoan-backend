@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  localDateKey,
+  normalizeTimeZone
+} from "./learning/family-time.js";
 
 const BASELINE_KNOWLEDGE_POINTS = [
   "分数乘除法",
@@ -3700,6 +3704,258 @@ const VOCAB_TRAINING_PLAN_MODES_CHECKSUM_SOURCE = JSON.stringify({
   defaultMode: "duration"
 });
 
+const M1_DICTATION_FLOW_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_dictation_settings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('chinese', 'english')),
+    auto_wait_seconds INTEGER NOT NULL DEFAULT 10
+      CHECK (auto_wait_seconds BETWEEN 3 AND 60),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(family_id, student_id, subject),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_dictation_settings_owner
+  ON learning_dictation_settings(family_id, student_id, subject);
+`;
+
+const M1_DICTATION_FLOW_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_DICTATION_FLOW_SCHEMA_SQL,
+  defaultAutoWaitSeconds: 10,
+  allowedAutoWaitSeconds: "3-60-integer",
+  sessionSnapshot: "focus_json.dictationFlow"
+});
+
+const M1_DAILY_LEARNING_DETAIL_SCHEMA_SQL = `
+  ALTER TABLE learning_evidence
+    ADD COLUMN verification TEXT NOT NULL DEFAULT 'legacy';
+
+  ALTER TABLE learning_evidence
+    ADD COLUMN assistance TEXT NOT NULL DEFAULT 'none';
+
+  ALTER TABLE learning_evidence
+    ADD COLUMN operator_role TEXT NOT NULL DEFAULT 'legacy_unknown';
+
+  ALTER TABLE learning_evidence
+    ADD COLUMN operator_user_id INTEGER;
+
+  CREATE TABLE IF NOT EXISTS learning_task_snapshots (
+    task_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    task_kind TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('mistake', 'vocabulary')),
+    content_id INTEGER NOT NULL,
+    learning_phase TEXT NOT NULL DEFAULT '',
+    knowledge_point TEXT NOT NULL DEFAULT '',
+    snapshot_status TEXT NOT NULL
+      CHECK (snapshot_status IN ('available', 'unavailable')),
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    content_version TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_task_snapshots_owner
+  ON learning_task_snapshots(family_id, student_id, session_id);
+
+  CREATE TABLE IF NOT EXISTS learning_snapshot_assets (
+    asset_ref TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    snapshot_task_id TEXT NOT NULL,
+    storage_key TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    alt_text TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE(snapshot_task_id, sort_order, storage_key),
+    FOREIGN KEY(snapshot_task_id)
+      REFERENCES learning_task_snapshots(task_id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_snapshot_assets_snapshot
+  ON learning_snapshot_assets(snapshot_task_id, sort_order);
+
+  CREATE TABLE IF NOT EXISTS learning_submitted_records (
+    created_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id TEXT NOT NULL UNIQUE,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    evidence_id INTEGER NOT NULL UNIQUE,
+    snapshot_task_id TEXT,
+    source_event_id TEXT NOT NULL,
+    learning_date TEXT NOT NULL CHECK (length(learning_date) = 10),
+    time_zone TEXT NOT NULL,
+    submitted_at TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    session_kind TEXT NOT NULL,
+    session_title TEXT NOT NULL DEFAULT '',
+    task_kind TEXT NOT NULL,
+    task_source TEXT NOT NULL DEFAULT '',
+    learning_phase TEXT NOT NULL DEFAULT '',
+    knowledge_point TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL,
+    content_id INTEGER NOT NULL,
+    submitted_answer TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL CHECK (result IN ('correct', 'incorrect')),
+    correct INTEGER NOT NULL CHECK (correct IN (0, 1)),
+    verification TEXT NOT NULL DEFAULT 'unknown',
+    answer_mode TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    assistance TEXT NOT NULL DEFAULT 'none',
+    operator_role TEXT NOT NULL DEFAULT 'unknown',
+    operator_user_id INTEGER,
+    hint_level INTEGER NOT NULL DEFAULT 0,
+    hint_used INTEGER NOT NULL DEFAULT 0 CHECK (hint_used IN (0, 1)),
+    answer_revealed INTEGER NOT NULL DEFAULT 0
+      CHECK (answer_revealed IN (0, 1)),
+    independent INTEGER NOT NULL DEFAULT 0 CHECK (independent IN (0, 1)),
+    error_category TEXT NOT NULL DEFAULT '',
+    previous_stage TEXT NOT NULL,
+    next_stage TEXT NOT NULL,
+    interval_days INTEGER NOT NULL,
+    policy_version TEXT NOT NULL,
+    snapshot_status TEXT NOT NULL DEFAULT 'unavailable'
+      CHECK (snapshot_status IN ('available', 'unavailable')),
+    created_at TEXT NOT NULL,
+    UNIQUE(family_id, student_id, source_event_id),
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(evidence_id) REFERENCES learning_evidence(id) ON DELETE CASCADE,
+    FOREIGN KEY(snapshot_task_id) REFERENCES learning_task_snapshots(task_id)
+      ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_submitted_records_daily
+  ON learning_submitted_records(
+    family_id, student_id, learning_date, submitted_at, record_id
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_submitted_records_task
+  ON learning_submitted_records(family_id, student_id, task_id);
+
+  CREATE INDEX IF NOT EXISTS idx_learning_submitted_records_subject
+  ON learning_submitted_records(
+    family_id, student_id, learning_date, subject, submitted_at, record_id
+  );
+
+  CREATE TABLE IF NOT EXISTS learning_submitted_record_corrections (
+    correction_id TEXT PRIMARY KEY,
+    record_id TEXT NOT NULL,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    corrected_result TEXT NOT NULL
+      CHECK (corrected_result IN ('correct', 'incorrect')),
+    reason TEXT NOT NULL,
+    actor_type TEXT NOT NULL,
+    actor_id INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(record_id)
+      REFERENCES learning_submitted_records(record_id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_record_corrections_record
+  ON learning_submitted_record_corrections(record_id, created_at, correction_id);
+
+  CREATE TABLE IF NOT EXISTS learning_review_instances (
+    id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('math', 'chinese', 'english')),
+    track_key TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('mistake', 'vocabulary')),
+    content_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL UNIQUE,
+    due_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'consumed', 'cancelled')),
+    created_at TEXT NOT NULL,
+    consumed_at TEXT,
+    consumed_event_id TEXT,
+    next_due_at TEXT,
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_review_instances_one_active
+  ON learning_review_instances(
+    family_id, student_id, subject, track_key
+  ) WHERE status = 'active';
+
+  CREATE INDEX IF NOT EXISTS idx_learning_review_instances_session
+  ON learning_review_instances(family_id, student_id, session_id, status);
+
+  CREATE INDEX IF NOT EXISTS idx_learning_review_instances_due
+  ON learning_review_instances(
+    family_id, student_id, subject, status, due_at
+  );
+
+  CREATE TABLE IF NOT EXISTS learning_cursor_revisions (
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(family_id, student_id),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_task_snapshots_immutable
+  BEFORE UPDATE ON learning_task_snapshots
+  BEGIN
+    SELECT RAISE(ABORT, 'learning task snapshots are immutable');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_snapshot_assets_immutable
+  BEFORE UPDATE ON learning_snapshot_assets
+  BEGIN
+    SELECT RAISE(ABORT, 'learning snapshot assets are immutable');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_submitted_records_immutable
+  BEFORE UPDATE ON learning_submitted_records
+  BEGIN
+    SELECT RAISE(ABORT, 'learning submitted records are immutable');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_record_corrections_immutable
+  BEFORE UPDATE ON learning_submitted_record_corrections
+  BEGIN
+    SELECT RAISE(ABORT, 'learning record corrections are immutable');
+  END;
+`;
+
+const M1_DAILY_LEARNING_DETAIL_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_DAILY_LEARNING_DETAIL_SCHEMA_SQL,
+  policy: "m1-v3.0",
+  manualCheck: "operator_neutral",
+  reviewInstance: "atomic_consume_and_reschedule",
+  dailyDetail: "immutable_snapshot_and_submitted_fact",
+  cursor: "hmac_scoped_revisioned"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4563,8 +4819,263 @@ export const SCHEMA_MIGRATIONS = [
         "daily_new_count"
       ]);
     }
+  },
+  {
+    version: 42,
+    name: "m1_dictation_flow",
+    checksumSource: M1_DICTATION_FLOW_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_DICTATION_FLOW_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_dictation_settings", [
+        "id",
+        "family_id",
+        "student_id",
+        "subject",
+        "auto_wait_seconds",
+        "created_at",
+        "updated_at"
+      ]);
+    }
+  },
+  {
+    version: 43,
+    name: "m1_daily_learning_detail",
+    checksumSource: M1_DAILY_LEARNING_DETAIL_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_DAILY_LEARNING_DETAIL_SCHEMA_SQL);
+      backfillLegacySubmittedRecords(db);
+      assertRequiredColumns(db, "learning_evidence", [
+        "verification",
+        "assistance",
+        "operator_role",
+        "operator_user_id"
+      ]);
+      assertRequiredColumns(db, "learning_task_snapshots", [
+        "task_id",
+        "family_id",
+        "student_id",
+        "snapshot_status",
+        "snapshot_json",
+        "content_version"
+      ]);
+      assertRequiredColumns(db, "learning_snapshot_assets", [
+        "asset_ref",
+        "family_id",
+        "student_id",
+        "snapshot_task_id",
+        "storage_key",
+        "mime_type"
+      ]);
+      assertRequiredColumns(db, "learning_submitted_records", [
+        "created_seq",
+        "record_id",
+        "family_id",
+        "student_id",
+        "session_id",
+        "task_id",
+        "evidence_id",
+        "learning_date",
+        "time_zone",
+        "submitted_at",
+        "snapshot_status"
+      ]);
+      assertRequiredColumns(db, "learning_submitted_record_corrections", [
+        "correction_id",
+        "record_id",
+        "corrected_result",
+        "reason",
+        "actor_type"
+      ]);
+      assertRequiredColumns(db, "learning_review_instances", [
+        "id",
+        "family_id",
+        "student_id",
+        "track_key",
+        "task_id",
+        "due_at",
+        "status",
+        "next_due_at"
+      ]);
+      assertRequiredColumns(db, "learning_cursor_revisions", [
+        "family_id",
+        "student_id",
+        "revision"
+      ]);
+    }
   }
 ];
+
+function legacyVerification(row) {
+  const answerMode = String(row.answer_mode || "").trim();
+  if (answerMode === "paper_self_check") return "legacy_paper_self_check";
+  if (answerMode === "trusted_review") return "legacy_trusted_review";
+  if (answerMode === "typed" && row.subject === "english") {
+    return "system_check";
+  }
+  if (answerMode === "typed" && row.subject === "chinese") {
+    return "legacy_self_reported";
+  }
+  return row.subject === "math" ? "system_check" : "legacy_unknown";
+}
+
+function legacyTaskSource(taskKind, learningPhase) {
+  if (taskKind === "dictation_new") return "new";
+  if (taskKind === "dictation_review") return "review";
+  if (taskKind === "dictation_repair") return "repair";
+  if (taskKind === "dictation_retest") return "retest";
+  if (taskKind === "math_repair") return "repair";
+  if (taskKind === "math_transfer") return "transfer";
+  if (taskKind === "math_retention") return "retention";
+  if (taskKind === "math_independent") {
+    return learningPhase === "diagnostic" ? "diagnostic" : "independent";
+  }
+  return learningPhase || taskKind || "unknown";
+}
+
+function legacySessionTitle(row) {
+  if (row.subject === "english") return "英语听写";
+  if (row.subject === "chinese") return "语文听写";
+  if (row.subject === "math") return "数学";
+  return "学习";
+}
+
+function legacyOperatorRole(row) {
+  if (row.session_created_by_source === "parent_session") return "parent";
+  if (row.session_created_by_source === "internal_service") return "student";
+  return "legacy_unknown";
+}
+
+function backfillLegacySubmittedRecords(db) {
+  const rows = db
+    .prepare(
+      `SELECT e.id, e.event_id, e.session_id, e.task_id, e.family_id,
+              e.student_id, e.subject, e.content_type, e.content_id,
+              e.submitted_answer, e.answer_mode, e.correct, e.confidence,
+              e.hint_level, e.answer_revealed, e.independent, e.error_category,
+              e.previous_stage, e.next_stage, e.interval_days,
+              e.policy_version, e.occurred_at, e.received_at,
+              t.task_kind, t.learning_phase, t.knowledge_point,
+              s.kind AS session_kind, s.subject AS session_subject,
+              s.created_by_source AS session_created_by_source,
+              s.created_by_user_id AS session_created_by_user_id,
+              f.timezone
+       FROM learning_evidence e
+       JOIN learning_sessions s ON s.id = e.session_id
+       JOIN learning_tasks t ON t.id = e.task_id
+       JOIN families f ON f.id = e.family_id
+       ORDER BY e.id`
+    )
+    .all();
+  if (!rows.length) return;
+
+  const columns = [
+    "record_id",
+    "family_id",
+    "student_id",
+    "session_id",
+    "task_id",
+    "evidence_id",
+    "snapshot_task_id",
+    "source_event_id",
+    "learning_date",
+    "time_zone",
+    "submitted_at",
+    "occurred_at",
+    "received_at",
+    "subject",
+    "session_kind",
+    "session_title",
+    "task_kind",
+    "task_source",
+    "learning_phase",
+    "knowledge_point",
+    "content_type",
+    "content_id",
+    "submitted_answer",
+    "result",
+    "correct",
+    "verification",
+    "answer_mode",
+    "confidence",
+    "assistance",
+    "operator_role",
+    "operator_user_id",
+    "hint_level",
+    "hint_used",
+    "answer_revealed",
+    "independent",
+    "error_category",
+    "previous_stage",
+    "next_stage",
+    "interval_days",
+    "policy_version",
+    "snapshot_status",
+    "created_at"
+  ];
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO learning_submitted_records (
+       ${columns.join(", ")}
+     ) VALUES (${columns.map(() => "?").join(", ")})`
+  );
+  const timestamp = new Date().toISOString();
+  for (const row of rows) {
+    const timeZone = normalizeTimeZone(row.timezone);
+    const receivedAt = row.received_at || row.occurred_at || timestamp;
+    const receivedDate = new Date(receivedAt);
+    const learningDate = Number.isNaN(receivedDate.getTime())
+      ? localDateKey(new Date(timestamp), timeZone)
+      : localDateKey(receivedDate, timeZone);
+    const hintLevel = Number(row.hint_level || 0);
+    insert.run(
+      `lrec_legacy_${row.id}`,
+      Number(row.family_id),
+      Number(row.student_id),
+      row.session_id,
+      row.task_id,
+      Number(row.id),
+      null,
+      row.event_id,
+      learningDate,
+      timeZone,
+      receivedAt,
+      row.occurred_at || receivedAt,
+      receivedAt,
+      row.subject,
+      row.session_kind ||
+        (row.subject === "math" ? "math" : "dictation"),
+      legacySessionTitle(row),
+      row.task_kind || "",
+      legacyTaskSource(row.task_kind, row.learning_phase),
+      row.learning_phase || "",
+      row.knowledge_point || "",
+      row.content_type,
+      Number(row.content_id),
+      row.submitted_answer || "",
+      row.correct ? "correct" : "incorrect",
+      row.correct ? 1 : 0,
+      legacyVerification(row),
+      row.answer_mode || "",
+      row.confidence || "none",
+      "none",
+      legacyOperatorRole(row),
+      row.session_created_by_user_id === null ||
+      row.session_created_by_user_id === undefined
+        ? null
+        : Number(row.session_created_by_user_id),
+      hintLevel,
+      hintLevel > 0 ? 1 : 0,
+      Number(row.answer_revealed) === 1 ? 1 : 0,
+      Number(row.independent) === 1 ? 1 : 0,
+      row.error_category || "",
+      row.previous_stage || "NOT_STARTED",
+      row.next_stage || "NOT_STARTED",
+      Number(row.interval_days || 1),
+      row.policy_version || "m1-v2.0",
+      "unavailable",
+      timestamp
+    );
+  }
+}
 
 function parseJsonArray(text) {
   if (!text) return [];
