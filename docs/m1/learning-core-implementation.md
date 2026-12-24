@@ -1,9 +1,9 @@
 # M1 学习核心实现说明
 
 > 状态：数学/听写闭环、统一人工核对、复习实例重调度和家长每日学习明细后端已实现；`xiaoan-web` 的 `/parent/daily` 页面尚未开发，须先完成设计图确认
-> 日期：2026-12-18
-> 分支：`codex/parent-daily-learning-detail`
-> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
+> 日期：2026-12-24
+> 分支：`codex/fix-math-question-parts`
+> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
 ## 1. 基线与复用决策
 
@@ -31,7 +31,7 @@
 | `src/learning/http.js` | 浏览器 API、每日明细路由、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33～v43 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订 |
+| `src/migrations.js` v33～v44 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
@@ -92,12 +92,28 @@ v43 新增：
 - `learning_cursor_revisions`：按家庭/孩子记录明细修订代次；新增提交、系统更正或删除联动后使旧游标失效；
 - v43 迁移将历史 `learning_evidence` 回填为已提交记录，但没有当时可靠题面/词条快照的记录统一标记 `snapshotStatus=unavailable`，不从当前题库或词书回填。
 
+v44 新增：
+
+- `mistake_parts.calculation_layout`：可为空的计算形式，只接受
+  `horizontal / vertical / stepwise`，用于表达同一道计算题内不同小问可以分别采用
+  横式、竖式和脱式；
+- v44 是加法迁移，旧小问保持 `NULL`，不根据题目级
+  `mistakes.calculation_layout` 回填；
+- 读取展示时按“小问形式优先、空值沿用题目级默认值”解析实际生效形式；非计算题
+  拒绝小问计算形式，从计算题切换为非计算题时清除旧小问形式并记录题目修订；
+- 任务快照保存解析后的生效形式，后续编辑题库只影响新任务，不改写当前任务和历史
+  证据。
+
 关键约束：
 
 - `event_id` 与 `request_id` 的唯一性按家庭/孩子作用域隔离，不使用跨租户全局唯一值；
 - `request_id` 相同、但会话类型不同的重放返回 `LEARNING_REQUEST_ID_CONFLICT`；
 - 所有学习数据同时带 `family_id`、`student_id`，查询经过当前租户上下文；
 - 展示快照和已提交记录是不可变事实；刷新、重试、题库编辑、词书更新或策略升级都不能改写历史；
+- 计算题的公共题干、有序小问和生效计算形式共同构成完整题面；不能只保存或展示
+  “1. 计算下面各题。”，也不能把题目级默认形式强制套用到所有混合小问；
+- 竖式只保存规范算式摘要、计算形式标记和受权原题图片，不转换文字坐标，也不声称
+  识别学生纸上的竖式计算过程；
 - 历史 `vocab_review_events`、旧 `mastery_evidence` 和旧 `review_schedule` 不改写，不自动提升为新掌握；
 - 删除学习数据必须按家庭或孩子作用域执行：`deleteFamilyLearningData(familyId)` 用于家庭级删除，内部方法 `deleteFamilyStudentLearningData({ familyId, studentId })` 供后续硬删除孩子的同一流程调用；两者都在单事务内清理学习会话、任务、证据、掌握、复习实例、展示快照、已提交记录、更正、回执、页面/音频授权和听写设置，提交后仅在无其他引用时删除附件文件，并递增目标设备的 `cache_epoch` 与目标孩子的游标修订代次。按孩子删除不影响其他孩子，事务失败不会删除文件或留下部分清理。
 
@@ -173,6 +189,8 @@ GET  /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
 - `task`：当前任务和 `presentation`；
 - 数学 `task.presentation.assets`：当前任务快照中属于题目或小问的图片不透明引用，
   只含 `assetRef / mimeType / altText`，不返回题库附件编号、原始地址或存储键；
+- 数学 `task.presentation.parts`：任务创建时冻结的有序小问，只含
+  `partNo / label / prompt` 展示字段；不返回标准答案、学生作答、提示或解析。
 - `allowedActions`；
 - `result`（仅在提交事件响应中）：是否独立、置信度、阶段/间隔变化和反馈。
 - `dictationPlan`（仅听写会话）：日期、教材/词书、数量与时间限额、可用/已计划/顺延数量、活跃时间进度和自动完成原因；不包含答案或原文；
@@ -248,6 +266,20 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
   等标题文字误当作完整题面，或漏看题目示意图；图片获取失败不会写入学习证据；
 - 图片来自任务快照而不是实时题库，所以学习过程中修改题库不会替换孩子当前看过
   的题面；后续历史每日明细仍只读自己的冻结快照。
+- 数学任务快照 schema v2 同时保留公共题干、题目级兼容形式和有序小问；每个小问
+  包含 `partNo / label / prompt / calculationLayout`，其中
+  `calculationLayout` 是题目级默认值与小问自身设置合成后的生效值。新建、修补、
+  独立练习、变式和保持任务都会冻结这些字段，历史每日明细的 `blocks` 也会按
+  “公共题干 → 小问标签与形式 → 小问题面”保存完整题面。旧 schema v1 快照缺少
+  小问字段时，只为尚未结束的旧任务做当前小问的兼容展示，不改写原快照，也不把
+  当前题库内容回填进历史明细；
+- `xiaoan-web` 的数学练习页按“主题干 → 小问列表 → 原题图片”完整展示，不把
+  “计算下面各题”一类公共指令误当作唯一题面；
+- 计算题的领域结构是“公共题干 + 有序小问”。同一题组可有多个计算小问；竖式、
+  横式、脱式属于小问的计算形式，题目级 `calculationLayout` 只能作为旧数据或同构
+  题组的默认值。编辑器、扫描确认、题库详情和练习页统一使用小问字段；若任一
+  小问要求竖式，OCR 导入也会保留“答案/演算图片”附件，但不据此声称识别了学生
+  手写竖式过程。
 
 ## 5. Agent 内部契约
 
@@ -437,23 +469,26 @@ If-None-Match: "<last-etag>"   # 可选
 
 ## 7. 迁移、回滚与上线
 
-- 当前 schema 为 v43，v33～v43 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
+- 当前 schema 为 v44，v33～v44 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
 - v43 为既有证据补建只读明细记录，缺失历史快照显式标记 `unavailable`，不回填当前题库内容；
+- v44 只新增 `mistake_parts.calculation_layout`，旧行保持 `NULL`；旧任务继续按
+  原快照或题目级兼容值展示，不批量回填，也不影响旧题掌握状态；
 - 迁移前沿用仓库一致性备份；生产数据升级后若回滚镜像，旧服务必须能够忽略新表；
 - 新学习链路应先灰度和影子验证，不与旧复习接口同时为同一事件写掌握；
-- 一旦新会话开始产生生产证据，回滚前必须停止相关写入并备份当前数据库；回滚镜像不会删除 v43 表，但重新升级前必须确认迁移校验和一致；
+- 一旦新会话开始产生生产证据，回滚前必须停止相关写入并备份当前数据库；回滚镜像不会删除 v43/v44 表，但重新升级前必须确认迁移校验和一致；
 - 不执行删除旧表、旧策略、旧接口或旧 `vocab_review_events` 的操作，直到出现独立清理 ADR 和调用方清单。
 
 ## 8. 验证结果
 
 本轮验证：
 
-- `pnpm test`：475/475 通过；
-- 受影响核心测试：`learning-family-time` / `learning-core-v3` 10/10、`learning-daily-detail` 10/10、`learning-daily-detail-http` 2/2、`api-docs` 3/3、`migrations` 14/14；
+- `pnpm test`：483/483 通过；
+- 受影响核心测试：`learning-family-time` / `learning-core-v3` 10/10、`learning-daily-detail` 10/10、`learning-daily-detail-http` 2/2、`migrations` 含 v43→v44 加法升级、`question-basic-types` 含混合计算形式与修订重置、`question-intake-ocr-agent` 含竖式图片保留、`api-docs` 3/3；
 - 受影响源文件 `node --check` 与 `git diff --check` 通过；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
 - 页面测试覆盖：不透明 `page_id` 同状态复用、48,000 字节/极性/无压缩、ETag 与 304、跨设备/跨家庭拒绝、提示后旧页面 `409`、完成后失效、过期 `410`、设备吊销 `403`、数学/英语/语文安全快照不含答案，以及 v33→v34 加法迁移。
 - 每日明细测试覆盖：只记录已提交事实、正确复习离队后保留历史、跨时区自然日冻结、数学题面/附件快照、题库更新不改历史、旧记录 `snapshotStatus=unavailable`、稳定游标冻结与拒绝非法作用域、系统更正追加事实、家庭/孩子/管理员权限边界、日志最小化、家庭删除联动，以及按孩子删除的单事务回滚、跨孩子隔离、共享附件引用保护和缓存/游标失效。
+- 数学任务展示测试覆盖：小问按 `partNo` 冻结、标准答案/学生答案/提示/解析不进入展示快照、题库后续编辑不改当前任务、旧 schema v1 任务只做不落库的兼容展示，以及页面安全题面包含全部小问。
 
 ## 9. 后续联调清单
 

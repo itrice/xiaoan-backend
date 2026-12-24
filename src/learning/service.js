@@ -62,6 +62,25 @@ const LEARNING_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/webp"
 ]);
+const MATH_CALCULATION_LAYOUTS = new Set([
+  "horizontal",
+  "vertical",
+  "stepwise"
+]);
+
+function mathPartLayout(partLayout, fallback = null) {
+  const own = String(partLayout || "").trim();
+  if (MATH_CALCULATION_LAYOUTS.has(own)) return own;
+  const inherited = String(fallback || "").trim();
+  return MATH_CALCULATION_LAYOUTS.has(inherited) ? inherited : null;
+}
+
+function mathPartLayoutText(layout) {
+  if (layout === "horizontal") return "横式";
+  if (layout === "vertical") return "竖式";
+  if (layout === "stepwise") return "脱式";
+  return "";
+}
 const ASSET_REF_PATTERN = /^[A-Za-z0-9_.:-]{4,160}$/;
 
 export class LearningCoreError extends Error {
@@ -435,6 +454,7 @@ export function createLearningService({
         `SELECT m.id, m.student_id, m.subject, m.question, m.correct_answer,
                 m.analysis, m.knowledge_point, m.error_type, m.hint,
                 m.method_steps, m.common_errors, m.diagnosis, m.revision
+                , m.question_type, m.calculation_layout
          FROM mistakes m
          JOIN students s ON s.id = m.student_id
          WHERE m.id = ? AND m.student_id = ? AND s.family_id = ?
@@ -444,6 +464,24 @@ export function createLearningService({
     if (!row) {
       fail(404, "LEARNING_CONTENT_NOT_FOUND", "学习任务对应的数学题不存在");
     }
+    const parts = db
+      .prepare(
+        `SELECT part_no, label, prompt, calculation_layout
+         FROM mistake_parts
+         WHERE mistake_id = ? AND active = 1
+         ORDER BY part_no, id`
+      )
+      .all(contentId)
+      .map((part) => ({
+        partNo: Number(part.part_no),
+        label: String(part.label || "").trim(),
+        prompt: String(part.prompt || "").trim(),
+        calculationLayout: mathPartLayout(
+          part.calculation_layout,
+          row.calculation_layout
+        )
+      }))
+      .filter((part) => part.label || part.prompt);
     return {
       id: Number(row.id),
       studentId: Number(row.student_id),
@@ -457,7 +495,14 @@ export function createLearningService({
       methodSteps: parseJson(row.method_steps, []),
       commonErrors: parseJson(row.common_errors, []),
       diagnosis: row.diagnosis,
-      revision: Number(row.revision || 1)
+      revision: Number(row.revision || 1),
+      questionType: row.question_type || "general",
+      calculationLayout: MATH_CALCULATION_LAYOUTS.has(
+        String(row.calculation_layout || "")
+      )
+        ? row.calculation_layout
+        : null,
+      parts
     };
   }
 
@@ -1524,7 +1569,33 @@ export function createLearningService({
       });
     }
     const question = String(content.question || "").trim();
+    const calculationLayout =
+      content.questionType === "calculation"
+        ? mathPartLayout(null, content.calculationLayout)
+        : null;
+    const parts = content.parts.map((part) => ({
+      partNo: Number(part.partNo),
+      label: String(part.label || "").trim(),
+      prompt: String(part.prompt || "").trim(),
+      calculationLayout: mathPartLayout(
+        part.calculationLayout,
+        calculationLayout
+      )
+    }));
     const blocks = question ? [{ type: "text", text: question }] : [];
+    for (const part of parts) {
+      const label = part.label || `（${part.partNo}）`;
+      const layoutText = mathPartLayoutText(part.calculationLayout);
+      const text = [
+        label,
+        layoutText ? `【${layoutText}】` : "",
+        part.prompt
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+      if (text) blocks.push({ type: "text", text });
+    }
     saveTaskSnapshot({
       taskId,
       familyId: student.familyId,
@@ -1537,8 +1608,12 @@ export function createLearningService({
       learningPhase,
       knowledgePoint: knowledgePoint || content.knowledgePoint || "",
       snapshotJson: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         type: "math",
+        questionType: content.questionType,
+        calculationLayout,
+        question,
+        parts,
         blocks,
         knowledgePoint: knowledgePoint || content.knowledgePoint || "",
         assets: assets.map(({ assetRef, mimeType, altText }) => ({
@@ -1547,7 +1622,9 @@ export function createLearningService({
           altText
         }))
       },
-      contentVersion: `m1-mistake-r${content.revision || 1}-a${assets.length}`,
+      contentVersion: `m1-mistake-r${content.revision || 1}-p${parts.length}-l${parts
+        .map((part) => part.calculationLayout?.slice(0, 1) || "n")
+        .join("")}-a${assets.length}-s2`,
       createdAt
     });
     const insertAsset = db.prepare(
@@ -1833,11 +1910,87 @@ export function createLearningService({
       );
   }
 
+  function loadTaskSnapshot(taskId, familyId, studentId) {
+    const row = db
+      .prepare(
+        `SELECT snapshot_status, snapshot_json
+         FROM learning_task_snapshots
+         WHERE task_id = ? AND family_id = ? AND student_id = ?`
+      )
+      .get(taskId, familyId, studentId);
+    if (!row || row.snapshot_status !== "available") return null;
+    const snapshot = parseJson(row.snapshot_json, null);
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      Array.isArray(snapshot) ||
+      snapshot.type !== "math"
+    ) {
+      return null;
+    }
+    return snapshot;
+  }
+
+  function snapshotMathPresentation(snapshot, content) {
+    if (!snapshot) {
+      return {
+        question: String(content.question || "").trim(),
+        parts: content.parts
+      };
+    }
+    const hasQuestion = Object.hasOwn(snapshot, "question");
+    const firstTextBlock = Array.isArray(snapshot.blocks)
+      ? snapshot.blocks.find(
+          (block) =>
+            block &&
+            block.type === "text" &&
+            String(block.text || "").trim()
+        )
+      : null;
+    const question = hasQuestion
+      ? String(snapshot.question || "").trim()
+      : String(firstTextBlock?.text || content.question || "").trim();
+    const snapshotLayout = mathPartLayout(
+      null,
+      snapshot.calculationLayout
+    );
+    const parts = Object.hasOwn(snapshot, "parts")
+      ? (Array.isArray(snapshot.parts) ? snapshot.parts : [])
+          .filter(
+            (part) =>
+              part &&
+              typeof part === "object" &&
+              (String(part.label || "").trim() ||
+                String(part.prompt || "").trim())
+          )
+          .map((part, index) => ({
+            partNo:
+              Number.isSafeInteger(Number(part.partNo)) &&
+              Number(part.partNo) > 0
+              ? Number(part.partNo)
+              : index + 1,
+            label: String(part.label || "").trim(),
+            prompt: String(part.prompt || "").trim(),
+            calculationLayout: mathPartLayout(
+              part.calculationLayout,
+              snapshotLayout
+            )
+          }))
+      : content.parts;
+    return { question, parts };
+  }
+
   function buildTaskPresentation(session, task) {
     const showAnswer =
       task.answerRevealed || task.status === "completed" || session.status === "completed";
     if (task.contentType === "mistake") {
       const content = loadMistakeContent(session.studentId, task.contentId);
+      const snapshot = loadTaskSnapshot(
+        task.id,
+        session.familyId,
+        session.studentId
+      );
+      const display = snapshotMathPresentation(snapshot, content);
       const assets = listTaskAssets(
         task.id,
         session.familyId,
@@ -1855,9 +2008,10 @@ export function createLearningService({
         answerRevealed: task.answerRevealed,
         presentation: {
           subject: "math",
-          question: content.question,
+          question: display.question,
           knowledgePoint: content.knowledgePoint,
           hint: hintForMath(content, task.hintLevel),
+          ...(display.parts.length ? { parts: display.parts } : {}),
           ...(assets.length ? { assets } : {}),
           ...(showAnswer
             ? {

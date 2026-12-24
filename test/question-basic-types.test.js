@@ -129,6 +129,154 @@ test("基础题型、计算布局和旧 general 兼容规则", () => {
   }
 });
 
+test("计算题可混合保存小问形式且修改形式进入题目修订", () => {
+  const directory = temporaryDirectory("question-part-layouts-");
+  const repository = new LearningRepository(
+    path.join(directory, "learning.sqlite")
+  );
+  try {
+    const created = createMistake(repository, {
+      question: "1. 计算下面各题。",
+      correctAnswer: "484；84",
+      knowledgePoint: "整数乘除法",
+      questionType: "calculation",
+      calculationLayout: "horizontal",
+      parts: [
+        {
+          label: "（1）",
+          prompt: "356 + 128",
+          studentAnswer: "484",
+          acceptedAnswers: ["484"],
+          calculationLayout: "horizontal"
+        },
+        {
+          label: "（2）",
+          prompt: "504 ÷ 6",
+          studentAnswer: "84",
+          acceptedAnswers: ["84"],
+          calculationLayout: "vertical"
+        }
+      ]
+    });
+    assert.equal(created.calculationLayout, "horizontal");
+    assert.deepEqual(
+      created.parts.map((part) => ({
+        label: part.label,
+        prompt: part.prompt,
+        calculationLayout: part.calculationLayout
+      })),
+      [
+        {
+          label: "（1）",
+          prompt: "356 + 128",
+          calculationLayout: "horizontal"
+        },
+        {
+          label: "（2）",
+          prompt: "504 ÷ 6",
+          calculationLayout: "vertical"
+        }
+      ]
+    );
+
+    assert.throws(
+      () =>
+        createMistake(repository, {
+          questionType: "word_problem",
+          calculationLayout: null,
+          parts: [
+            {
+              label: "（1）",
+              prompt: "小明有多少本书？",
+              acceptedAnswers: ["12"],
+              calculationLayout: "vertical"
+            }
+          ]
+        }),
+      (error) => error.code === "QUESTION_LAYOUT_NOT_APPLICABLE"
+    );
+
+    const updated = repository.updateMistake(created.id, {
+      parts: [
+        {
+          label: "（1）",
+          prompt: "356 + 128",
+          studentAnswer: "484",
+          acceptedAnswers: ["484"],
+          calculationLayout: "stepwise"
+        },
+        {
+          label: "（2）",
+          prompt: "504 ÷ 6",
+          studentAnswer: "84",
+          acceptedAnswers: ["84"],
+          calculationLayout: "vertical"
+        }
+      ]
+    });
+    assert.equal(updated.changedFields.includes("parts"), true);
+    assert.equal(updated.revisionAfter, updated.revisionBefore + 1);
+    assert.equal(updated.learningReset, true);
+    assert.deepEqual(
+      updated.mistake.parts.map((part) => part.calculationLayout),
+      ["stepwise", "vertical"]
+    );
+
+    const general = repository.updateMistake(created.id, {
+      questionType: "word_problem",
+      calculationLayout: null
+    });
+    assert.equal(general.mistake.questionType, "word_problem");
+    assert.equal(general.mistake.calculationLayout, null);
+    assert.deepEqual(
+      general.mistake.parts.map((part) => part.calculationLayout),
+      [null, null]
+    );
+
+    const draft = repository.createMistakeDraft({
+      question: "1. 计算下面各题。",
+      correctAnswer: "484；84",
+      knowledgePoint: "整数乘除法",
+      questionType: "calculation",
+      calculationLayout: "horizontal",
+      parts: [
+        {
+          label: "（1）",
+          prompt: "356 + 128",
+          studentAnswer: "484",
+          acceptedAnswers: ["484"],
+          calculationLayout: "horizontal"
+        },
+        {
+          label: "（2）",
+          prompt: "504 ÷ 6",
+          studentAnswer: "84",
+          acceptedAnswers: ["84"],
+          calculationLayout: "vertical"
+        }
+      ]
+    });
+    assert.equal(draft.questionType, "calculation");
+    assert.equal(draft.calculationLayout, "horizontal");
+    assert.deepEqual(
+      draft.parts.map((part) => part.calculationLayout),
+      ["horizontal", "vertical"]
+    );
+    assert.equal(Object.hasOwn(draft.diagnosis, "_draft"), false);
+    const savedDraft = repository.saveMistakeDraft(draft.id);
+    assert.equal(savedDraft.status, "saved");
+    assert.equal(savedDraft.mistake.questionType, "calculation");
+    assert.equal(savedDraft.mistake.calculationLayout, "horizontal");
+    assert.deepEqual(
+      savedDraft.mistake.parts.map((part) => part.calculationLayout),
+      ["horizontal", "vertical"]
+    );
+  } finally {
+    repository.close();
+    removeTemporaryDirectory(directory);
+  }
+});
+
 test("OCR 分析 schema 保留计算题布局和应用题类型", async () => {
   const blocks = [
     {
@@ -185,13 +333,14 @@ test("OCR 分析 schema 保留计算题布局和应用题类型", async () => {
     evidence,
     text: "324÷6=54",
     questionType: "calculation",
-    calculationLayout: "vertical",
+    calculationLayout: "horizontal",
     completeness: "complete",
     parts: [
       {
         prompt: "324÷6",
         suggestedAnswer: "54",
-        answerType: "number"
+        answerType: "number",
+        calculationLayout: "vertical"
       }
     ]
   }).scan({
@@ -199,7 +348,11 @@ test("OCR 分析 schema 保留计算题布局和应用题类型", async () => {
     images: [{ mimeType: "image/png", buffer: image }]
   });
   assert.equal(calculation.candidates[0].questionType, "calculation");
-  assert.equal(calculation.candidates[0].calculationLayout, "vertical");
+  assert.equal(calculation.candidates[0].calculationLayout, "horizontal");
+  assert.equal(
+    calculation.candidates[0].parts[0].calculationLayout,
+    "vertical"
+  );
 
   const wordProblem = await makeScanner({
     evidence,
@@ -220,6 +373,10 @@ test("OCR 分析 schema 保留计算题布局和应用题类型", async () => {
   });
   assert.equal(wordProblem.candidates[0].questionType, "word_problem");
   assert.equal(wordProblem.candidates[0].calculationLayout, null);
+  assert.equal(
+    wordProblem.candidates[0].parts[0].calculationLayout,
+    null
+  );
 });
 
 test("题组增删改、单题唯一归属和删除题组保留题目", () => {
@@ -431,7 +588,7 @@ test("OCR 导入多道计算题会创建题组并保存竖式演算图片", asyn
       questionNo: candidateNo,
       text: candidateNo === 1 ? "324 ÷ 6" : "125 × 8",
       questionType: "calculation",
-      calculationLayout: "vertical",
+      calculationLayout: candidateNo === 1 ? "horizontal" : "vertical",
       solutionThought: "先确定除数，再完成竖式计算。",
       solutionSteps: ["写出被除数与除数", "逐位计算并对齐", "写出最终答案"],
       answer: candidateNo === 1 ? "54" : "1000",
@@ -445,6 +602,7 @@ test("OCR 导入多道计算题会创建题组并保存竖式演算图片", asyn
           studentAnswer: candidateNo === 1 ? "54" : "1000",
           suggestedAnswer: candidateNo === 1 ? "54" : "1000",
           answerType: "number",
+          calculationLayout: "vertical",
           comparisonRule: "auto",
           confidence: 0.95,
           pendingReasons: []
@@ -493,10 +651,17 @@ test("OCR 导入多道计算题会创建题组并保存竖式演算图片", asyn
     assert.equal(group.groupType, "calculation_set");
     for (const question of group.questions) {
       assert.equal(question.questionType, "calculation");
-      assert.equal(question.calculationLayout, "vertical");
+      assert.equal(
+        question.calculationLayout,
+        question.question.includes("324") ? "horizontal" : "vertical"
+      );
       const withSolution = repository.getQuestion(question.id, {
         includeSolution: true
       });
+      assert.equal(
+        withSolution.parts[0].calculationLayout,
+        "vertical"
+      );
       assert.equal(
         withSolution.analysis,
         "先确定除数，再完成竖式计算。"

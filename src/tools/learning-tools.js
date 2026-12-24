@@ -19,6 +19,16 @@ const partInputSchema = {
       enum: ["auto", "exact", "numeric", "ratio", "text"],
       default: "auto"
     },
+    calculationLayout: {
+      anyOf: [
+        {
+          type: "string",
+          enum: ["horizontal", "vertical", "stepwise"]
+        },
+        { type: "null" }
+      ],
+      default: null
+    },
     knowledgePoint: { type: "string", maxLength: 100 },
     hint: { type: "string", maxLength: 2000, default: "" },
     explanation: { type: "string", maxLength: 3000, default: "" },
@@ -38,6 +48,31 @@ const mistakeInputProperties = {
   analysis: { type: "string", maxLength: 3000, default: "" },
   knowledgePoint: { type: "string", maxLength: 100 },
   errorType: { type: "string", maxLength: 100 },
+  questionType: {
+    type: "string",
+    enum: [
+      "general",
+      "calculation",
+      "word_problem",
+      "single_choice",
+      "multiple_choice",
+      "true_false",
+      "fill_blank",
+      "short_answer",
+      "proof",
+      "drawing",
+      "composite"
+    ]
+  },
+  calculationLayout: {
+    anyOf: [
+      {
+        type: "string",
+        enum: ["horizontal", "vertical", "stepwise"]
+      },
+      { type: "null" }
+    ]
+  },
   parts: {
     type: "array",
     minItems: 1,

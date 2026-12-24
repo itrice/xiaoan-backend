@@ -53,11 +53,31 @@ function positionLabel(domainView) {
   return `${Math.max(1, position)}/${Math.max(position, total, 1)}`;
 }
 
-function safeMathQuestionBody(presentation) {
-  const parts = [presentation?.question].filter(
+function mathPartLayoutLabel(layout) {
+  if (layout === "horizontal") return "横式";
+  if (layout === "vertical") return "竖式";
+  if (layout === "stepwise") return "脱式";
+  return "";
+}
+
+export function safeMathQuestionBody(presentation) {
+  const sections = [presentation?.question].filter(
     (value) => typeof value === "string" && value.trim()
   );
-  return parts.join("\n\n").trim();
+  for (const part of Array.isArray(presentation?.parts)
+    ? presentation.parts
+    : []) {
+    if (!part || typeof part !== "object") continue;
+    const label = String(part.label || "").trim();
+    const prompt = String(part.prompt || "").trim();
+    const layout = mathPartLayoutLabel(part.calculationLayout);
+    const text = [label, layout ? `【${layout}】` : "", prompt]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (text) sections.push(text);
+  }
+  return sections.join("\n\n").trim();
 }
 
 function buildPageSpec(domainView) {

@@ -194,6 +194,14 @@ const mistakePartInputSchema = {
       enum: ["auto", "exact", "numeric", "ratio", "text"],
       default: "auto"
     },
+    calculationLayout: {
+      ...anyOfNullable({
+        type: "string",
+        enum: ["horizontal", "vertical", "stepwise"]
+      }),
+      description:
+        "计算题小问的展示形式；空值沿用题目级 calculationLayout。非计算题必须为空。"
+    },
     knowledgePoint: { type: "string", maxLength: 100 },
     hint: { type: "string", maxLength: 2000 },
     explanation: { type: "string", maxLength: 3000 },
@@ -218,6 +226,10 @@ const mistakePartSchema = {
     studentAnswer: { type: "string" },
     answerType: { type: "string" },
     comparisonRule: { type: "string" },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
     knowledgePoint: { type: "string" },
     hint: { type: "string", description: "仅带解答权限的读取返回" },
     explanation: { type: "string", description: "仅带解答权限的读取返回" },
@@ -1807,6 +1819,10 @@ const questionScanPartSchema = {
       type: "string",
       enum: ["auto", "text", "number", "fraction", "percent", "ratio"]
     },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
     confidence: anyOfNullable({ type: "number", minimum: 0, maximum: 1 }),
     pendingReasons: { type: "array", items: { type: "string" } },
     answerSource: {
@@ -1843,6 +1859,10 @@ const questionScanPartInputSchema = {
       type: "string",
       enum: ["auto", "text", "number", "fraction", "percent", "ratio"]
     },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    }),
     confidence: anyOfNullable({ type: "number", minimum: 0, maximum: 1 }),
     pendingReasons: { type: "array", maxItems: 20, items: { type: "string" } },
     answerSource: {
@@ -3682,6 +3702,35 @@ const familySessionHeader = {
   schema: { type: "string" }
 };
 
+const learningMathPartSchema = {
+  type: "object",
+  required: ["partNo", "label", "prompt"],
+  properties: {
+    partNo: { type: "integer", minimum: 1 },
+    label: { type: "string" },
+    prompt: { type: "string" },
+    calculationLayout: anyOfNullable({
+      type: "string",
+      enum: ["horizontal", "vertical", "stepwise"]
+    })
+  },
+  additionalProperties: false
+};
+
+const learningMathPresentationSchema = {
+  type: "object",
+  properties: {
+    question: { type: "string" },
+    parts: {
+      type: "array",
+      description:
+        "任务创建时冻结的有序数学小问；只包含展示用题号、标签和题干，不包含参考答案、学生作答、提示或解析。",
+      items: learningMathPartSchema
+    }
+  },
+  additionalProperties: true
+};
+
 const learningSessionSchema = {
   type: "object",
   required: ["session", "progress", "task", "allowedActions", "completed"],
@@ -3697,7 +3746,16 @@ const learningSessionSchema = {
       additionalProperties: true
     },
     task: {
-      anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }]
+      anyOf: [
+        {
+          type: "object",
+          properties: {
+            presentation: learningMathPresentationSchema
+          },
+          additionalProperties: true
+        },
+        { type: "null" }
+      ]
     },
     dictationPlan: {
       anyOf: [
@@ -8649,7 +8707,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.33.0"
+  version = "0.34.0"
 } = {}) {
   return {
     openapi: "3.1.0",
