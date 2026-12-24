@@ -1,11 +1,11 @@
 # M1 学习核心实现说明
 
-> 状态：P0 数学闭环、P1 家长端、扫码动态绑定、平台管理、完整听写计划及 ADR-0006/ADR-0007 听写流程已实现，待最终部署与真机复验
+> 状态：P0 数学闭环、P1 家长端、扫码动态绑定、平台管理、完整听写计划及 ADR-0006/ADR-0007/ADR-0008 听写流程已实现，待最终部署与真机复验
 > 日期：2026-12-18
 > 分支：`codex/m1-learning-core`
 > 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
-> **ADR-0006、ADR-0007 已实施**：[ADR-0006](../../../xiaoan/docs/decisions/ADR-0006-dictation-user-judgment.md) 的词汇听写改为用户自评直接为准、正确词次日复测、只有错词当次重做一次；[ADR-0007](../../../xiaoan/docs/decisions/ADR-0007-dictation-wait-and-grading-flow.md) 的自动听写等待时间按“孩子 × 学科”由家长配置（默认 10 秒，整数 3–60 秒），写入会话快照；核对批改点击“正确/错误”后幂等保存并自动前进，错误词先入队、第一遍核对结束后在场次末尾统一重做一次；首个“上一个”和末个“下一个”严格禁用且不得循环。新听写证据使用 `policy_version=m1-dictation-v1.0`；迁移 v42 为加法迁移，旧 `vocab_review_events`、历史掌握和归档考试数据保留原含义，不回写为新规则。
+> **ADR-0006、ADR-0007、ADR-0008 已实施**：[ADR-0006](../../../xiaoan/docs/decisions/ADR-0006-dictation-user-judgment.md) 的词汇听写改为用户自评直接为准、正确词次日复测、只有错词当次重做一次；[ADR-0007](../../../xiaoan/docs/decisions/ADR-0007-dictation-wait-and-grading-flow.md) 的自动听写等待时间按“孩子 × 学科”由家长配置（默认 10 秒，整数 3–60 秒），写入会话快照；核对批改点击“正确/错误”后幂等保存并自动前进，错误词先入队、第一遍核对结束后在场次末尾统一重做一次；首个“上一个”和末个“下一个”严格禁用且不得循环；[ADR-0008](../../../xiaoan/docs/decisions/ADR-0008-dictation-cue-and-complete-before-grading.md) 要求语文直接显示拼音、英语直接显示释义，整组听写完成后才允许进入核对自评。新听写证据使用 `policy_version=m1-dictation-v1.0`；迁移 v42 为加法迁移，旧 `vocab_review_events`、历史掌握和归档考试数据保留原含义，不回写为新规则。
 
 ## 1. 基线与复用决策
 
@@ -109,6 +109,8 @@ v42 新增：
 ### 3.2 英语单词与语文词语听写
 
 - 对错只接受用户自评 `result=correct|incorrect`；键入、OCR、家长复核或 Agent 标签都不参与自动判题、置信度或复习日期，所有新听写证据统一记录为 `self_reported` 且不生成独立掌握结论；
+- 听写阶段始终在 `presentation.dictationCue` 返回安全提示：语文为带声调的完整拼音，英语为中文释义，不包含汉字答案或待拼写英语单词；浏览器直接展示，设备沿用服务端页面排版，不需要先请求提示；
+- `dictation` 阶段不接受 `begin_grading`、`reveal_answer`、`submit_answer` 或 `record_repair`，且不返回这些动作的自评能力；只有有序词表推进到第一遍最后一项才允许 `begin_grading`，成功后阶段改为 `grading` 并从第 1 项显示参考答案；
 - 自评正确不在当天追加或重做，直接安排次日再次听写；自评错误先进入会话内待重做队列，第一遍核对继续向后，不在点击“错误”的瞬间插队；
 - 全部词完成第一遍核对后，无错词直接进入结果页；有错词则按原顺序追加 `dictation_repair` 任务和新的不透明音频授权，每个错词在本场次末尾只重做一次；
 - 重做后不再循环，正确词与错词都安排次日再次听写；新政策不进入 3/7/14/30 天间隔，也不提升或降级历史词汇掌握阶段，`policy_version` 为 `m1-dictation-v1.0`；
@@ -165,7 +167,7 @@ PATCH /api/parent/children/{child_id}/dictation-settings/{chinese|english}
 }
 ```
 
-其中 `answer` 只作辅助展示记录，不能改变 `result`。进入核对时提交 `begin_grading` 或 `reveal_answer`；第一遍核对提交 `submit_answer`，错词重做提交 `record_repair`。家长设置 PATCH 请求体为 `{"autoWaitSeconds": 10}`，响应中的 `appliesTo` 固定为 `next_session`。
+其中 `answer` 只作辅助展示记录，不能改变 `result`。第一遍最后一项完成整组听写后提交 `begin_grading` 进入核对；听写阶段不提供 `reveal_answer` 或自评动作。第一遍核对提交 `submit_answer`，错词重做提交 `record_repair`；提前提交分别返回 `409 LEARNING_DICTATION_NOT_COMPLETED` 或 `409 LEARNING_DICTATION_GRADING_REQUIRED`。家长设置 PATCH 请求体为 `{"autoWaitSeconds": 10}`，响应中的 `appliesTo` 固定为 `next_session`。
 
 ## 5. Agent 内部契约
 

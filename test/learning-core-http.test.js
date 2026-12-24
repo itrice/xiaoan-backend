@@ -702,6 +702,31 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(backToFirst.response.status, 200);
     assert.equal(backToFirst.payload.session.presentation.audio_id, audioId);
 
+    const backToLast = await requestJson(
+      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "idempotency-key": "evt_next_item_03"
+        },
+        body: {
+          event_id: "evt_next_item_03",
+          name: "next_item",
+          payload: { source: "voice" }
+        }
+      }
+    );
+    assert.equal(backToLast.response.status, 200);
+    assert.equal(
+      backToLast.payload.session.dictation_flow.is_last,
+      true
+    );
+    assert.equal(
+      backToLast.payload.session.allowed_actions.includes("begin_grading"),
+      true
+    );
+
     const beginGrading = await requestJson(
       `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
       {
