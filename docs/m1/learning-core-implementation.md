@@ -2,7 +2,7 @@
 
 > 状态：数学/听写闭环、统一人工核对、复习实例重调度和家长每日学习明细后端已实现；`xiaoan-web` 的 `/parent/daily` 页面尚未开发，须先完成设计图确认
 > 日期：2026-12-24
-> 分支：`codex/fix-math-task-full-image`
+> 分支：`codex/fix-math-question-parts`
 > 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
 ## 1. 基线与复用决策
@@ -255,12 +255,10 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
 
 - 查询同时校验家庭、当前孩子、学习会话、任务、任务快照和附件引用；匿名请求
   返回 401，跨家庭/孩子或错误任务引用统一返回 404；
-- 只返回快照捕获的 JPEG、PNG 或 WebP **完整原图**，不接受外部 URL 或存储路径；
-  `attachment_crops` 是 OCR、墨水屏优化和可选聚焦查看的派生文件，不得替代学习
-  任务中的完整原图；
+- 只返回快照捕获的 JPEG、PNG 或 WebP 原/裁剪图片，不接受外部 URL 或存储路径；
 - 仅捕获 `question / part` 图片，不把 `answer` 学生作答或 `draft` 录题来源图当成
   题面；图片可能是 OCR 保存的原题区域，也可能是题目中的示意图或关键图形；
-- 题目文字始终保留；有原题图片时作为“完整原题图片”补充展示并支持点击放大，
+- 题目文字始终保留；有原题图片时作为“原题图片（OCR 来源或示意图）”补充展示，
   没有图片的纯文字题不渲染图片区，也不把图片当作所有题目的唯一载体；
 - 响应使用 `Cache-Control: private, no-store, no-transform`、`same-origin` 和
   `nosniff`；浏览器以家庭会话下载后生成临时对象地址，任务切换或离开页面时撤销；
@@ -268,9 +266,6 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
   等标题文字误当作完整题面，或漏看题目示意图；图片获取失败不会写入学习证据；
 - 图片来自任务快照而不是实时题库，所以学习过程中修改题库不会替换孩子当前看过
   的题面；后续历史每日明细仍只读自己的冻结快照。
-- 快照资产始终记录 `attachments.storage_key` 原图，不记录
-  `attachment_crops.storage_key`；人工裁剪不能导致练习页只看到局部题面，移动端
-  使用原比例页面流和受权全屏预览保证完整图片可查看；
 - 数学任务快照 schema v2 同时保留公共题干、题目级兼容形式和有序小问；每个小问
   包含 `partNo / label / prompt / calculationLayout`，其中
   `calculationLayout` 是题目级默认值与小问自身设置合成后的生效值。新建、修补、
@@ -487,7 +482,7 @@ If-None-Match: "<last-etag>"   # 可选
 
 本轮验证：
 
-- `pnpm test`：484/484 通过；
+- `pnpm test`：483/483 通过；
 - 受影响核心测试：`learning-family-time` / `learning-core-v3` 10/10、`learning-daily-detail` 10/10、`learning-daily-detail-http` 2/2、`migrations` 含 v43→v44 加法升级、`question-basic-types` 含混合计算形式与修订重置、`question-intake-ocr-agent` 含竖式图片保留、`api-docs` 3/3；
 - 受影响源文件 `node --check` 与 `git diff --check` 通过；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
