@@ -613,6 +613,14 @@ function parseVocabTrainingDuration(value) {
   return days;
 }
 
+function parseVocabTrainingDailyCount(value) {
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    throw new HttpError(400, "每日新词数必须是 1～100 的整数");
+  }
+  return count;
+}
+
 function parseVocabPageNumber(value) {
   const page = value === null || value === undefined || value === ""
     ? 1
@@ -4291,6 +4299,14 @@ async function handleTenantApi(request, response, url) {
       body.subject === undefined || body.subject === null
         ? "english"
         : parseVocabSubject(body.subject);
+    const hasDurationInput = body.durationDays !== undefined;
+    const hasDailyNewCountInput = body.dailyNewCount !== undefined;
+    if (hasDurationInput === hasDailyNewCountInput) {
+      throw new HttpError(
+        400,
+        "durationDays 和 dailyNewCount 必须且只能提供一个"
+      );
+    }
     return sendJson(
       response,
       200,
@@ -4298,7 +4314,15 @@ async function handleTenantApi(request, response, url) {
         studentId: currentVocabStudentId(),
         subject,
         textbookId: parseVocabItemId(body.textbookId, "词书编号"),
-        durationDays: parseVocabTrainingDuration(body.durationDays)
+        ...(hasDurationInput
+          ? {
+              durationDays: parseVocabTrainingDuration(body.durationDays)
+            }
+          : {
+              dailyNewCount: parseVocabTrainingDailyCount(
+                body.dailyNewCount
+              )
+            })
       })
     );
   }

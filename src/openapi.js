@@ -3155,12 +3155,23 @@ const vocabSettingsInputSchema = {
 
 const vocabTrainingPlanInputSchema = {
   type: "object",
-  required: ["textbookId", "durationDays"],
+  required: ["textbookId"],
   properties: {
     subject: { type: "string", enum: ["chinese", "english"], default: "english" },
     textbookId: { type: "integer", minimum: 1 },
-    durationDays: { type: "integer", minimum: 1, maximum: 3650 }
+    durationDays: { type: "integer", minimum: 1, maximum: 3650 },
+    dailyNewCount: { type: "integer", minimum: 1, maximum: 100 }
   },
+  oneOf: [
+    {
+      required: ["durationDays"],
+      not: { required: ["dailyNewCount"] }
+    },
+    {
+      required: ["dailyNewCount"],
+      not: { required: ["durationDays"] }
+    }
+  ],
   additionalProperties: false
 };
 
@@ -3172,12 +3183,14 @@ const vocabTrainingPlanSchema = {
     "textbookName",
     "totalWords",
     "remainingNewWords",
+    "planMode",
     "durationDays",
     "startedOn",
     "targetDate",
     "daysRemaining",
     "recommendedDays",
     "dailyLimit",
+    "dailyNewCount",
     "todayNewCount",
     "todayNewWords",
     "dueReviewCount",
@@ -3192,12 +3205,21 @@ const vocabTrainingPlanSchema = {
     textbookName: { type: "string" },
     totalWords: { type: "integer", minimum: 0 },
     remainingNewWords: { type: "integer", minimum: 0 },
+    planMode: anyOfNullable({
+      type: "string",
+      enum: ["duration", "daily"]
+    }),
     durationDays: anyOfNullable({ type: "integer", minimum: 1, maximum: 3650 }),
     startedOn: anyOfNullable({ type: "string", format: "date" }),
     targetDate: anyOfNullable({ type: "string", format: "date" }),
     daysRemaining: anyOfNullable({ type: "integer", minimum: 1 }),
     recommendedDays: { type: "integer", minimum: 1 },
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
+    dailyNewCount: anyOfNullable({
+      type: "integer",
+      minimum: 0,
+      maximum: 100
+    }),
     todayNewCount: { type: "integer", minimum: 0 },
     todayNewWords: {
       type: "array",
@@ -6979,14 +7001,14 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "设置字词训练计划",
       description:
-        "保存所选语文或英语教材的完成天数；subject 缺省 english。调整同一教材天数时保留原开始日期。",
+        "按完成天数或每日新词数设置所选语文或英语教材的听写计划；durationDays 与 dailyNewCount 必须且只能提供一个，subject 缺省 english。调整同一教材计划时保留原开始日期；按每日新词数设置时由服务端计算计划天数。",
       operationId: "saveVocabTrainingPlan",
       requestBody: requestBody(ref("VocabTrainingPlanInput"), {
         example: { subject: "chinese", textbookId: 1, durationDays: 60 }
       }),
       responses: {
         200: jsonResponse("更新后的字词训练计划", ref("VocabTrainingPlan")),
-        400: errorResponse("学科或完成天数无效"),
+        400: errorResponse("学科、计划天数或每日新词数无效"),
         404: errorResponse("没有找到对应学科教材")
       }
     }
