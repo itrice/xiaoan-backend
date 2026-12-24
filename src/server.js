@@ -3617,6 +3617,7 @@ async function handleTenantApi(request, response, url) {
     const scopeParam = url.searchParams.get("scope");
     const includeUnstartedParam = url.searchParams.get("includeUnstarted");
     const learnedParam = url.searchParams.get("learned");
+    const dueParam = url.searchParams.get("due");
     if (
       includeUnstartedParam !== null &&
       includeUnstartedParam !== "true" &&
@@ -3633,6 +3634,14 @@ async function handleTenantApi(request, response, url) {
       throw new HttpError(400, "learned 必须是布尔值");
     }
     const learned = learnedParam === "true";
+    if (
+      dueParam !== null &&
+      dueParam !== "true" &&
+      dueParam !== "false"
+    ) {
+      throw new HttpError(400, "due 必须是布尔值");
+    }
+    const due = dueParam === "true";
     const paginate =
       includeUnstarted ||
       learned ||
@@ -3656,6 +3665,8 @@ async function handleTenantApi(request, response, url) {
       scope: scopeParam,
       includeUnstarted,
       learned,
+      due,
+      todayKey: toDateKey(new Date()),
       paginate,
       page,
       pageSize

@@ -140,6 +140,15 @@ v43 新增：
 - 新策略写入的 `next_due_at` 必须严格晚于提交时刻所属家庭自然日；刷新、重试、跨设备恢复或重新创建会话都不能让同一个正确到期实例当天再次出现；
 - 正确复习项离开当天待复习队列后仍按原学习记录的保留策略保存在提交日期的每日明细中；错误项可进入一次订正，但原错误记录不被覆盖。
 
+### 3.4 旧版 Web 听写复习队列修正
+
+- 旧版听写浏览器链路继续使用 `/api/vocab/review/today`、`/api/vocab/items`、`/api/vocab/dictation` 和 `POST /api/vocab/reviews`，不迁移或改写历史 `vocab_review_events`；
+- `GET /api/vocab/items` 新增 `due=true` 筛选：只返回 `status=active`、已学且 `due_at <= 当前自然日` 的条目；不带 `due` 时保留原查询行为供管理和兼容调用方使用；
+- `GET /api/vocab/dictation?scope=review&status=active` 只从当日到期且已学的条目生成队列；`status=mastered` 仍用于查看已掌握分类；
+- 正确提交沿用现有间隔策略更新 `due_at`（严格晚于当前自然日）或进入 `mastered`，随后页面重新拉取当日队列；当前实现同时修复 `xiaoan-web` 与后端旧静态页，使正确项在当天列表、刷新、重开页面和重复提交后都不再出现，只有服务端日期到达新 `due_at` 后才重新出现；
+- 旧版 `POST /api/vocab/reviews` 的同日重复提交继续按最后结果覆盖排期并保留历史事件，重复正确提交不会在同一自然日再次推进间隔；
+- OpenAPI 契约升至 `0.32.0`，仅新增可选查询参数和收紧 `scope=review&status=active` 的语义，不改变响应字段和其他旧接口。
+
 ## 4. 浏览器学习接口
 
 浏览器接口仍要求家庭会话，匿名请求返回 401；租户和孩子来自后端会话，不能通过 JSON 指定其他孩子。

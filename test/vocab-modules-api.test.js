@@ -738,10 +738,13 @@ test("复习已学只包含真实学习记录并保持分页、计数和教材�
       server,
       "/api/vocab/dictation?subject=english&scope=review&status=active"
     );
-    assert.equal(learnedQueue.data.items.length, 5);
-    assert.ok(
-      learnedQueue.data.items.every((item) => Number.isInteger(item.itemId))
+    assert.deepEqual(learnedQueue.data.items, []);
+    const dueLearned = await api(
+      server,
+      "/api/vocab/items?subject=english&status=active&scope=textbook&learned=true&due=true&page=1&pageSize=20"
     );
+    assert.equal(dueLearned.data.total, 0);
+    assert.deepEqual(dueLearned.data.items, []);
 
     const firstItemId = today.data.items[0].itemId;
     const db = new DatabaseSync(server.databasePath);
@@ -1137,12 +1140,25 @@ test("复习听写不受每日上限截断并可空队列", async () => {
         "/api/vocab/dictation?subject=chinese&scope=review&status=active"
       );
       assert.equal(queue.status, 200);
-      assert.equal(queue.data.items.length, 6);
+      assert.deepEqual(queue.data.items, []);
+      for (const item of created.data.items) {
+        const moved = await api(server, `/api/vocab/items/${item.id}`, {
+          method: "PATCH",
+          body: { dueAt: TODAY }
+        });
+        assert.equal(moved.status, 200);
+      }
+      const dueQueue = await api(
+        server,
+        "/api/vocab/dictation?subject=chinese&scope=review&status=active"
+      );
+      assert.equal(dueQueue.status, 200);
+      assert.equal(dueQueue.data.items.length, 6);
       assert.deepEqual(
-        queue.data.items.map((item) => item.answer),
+        dueQueue.data.items.map((item) => item.answer),
         ["字1", "字2", "字3", "字4", "字5", "字6"]
       );
-      for (const item of queue.data.items) {
+      for (const item of dueQueue.data.items) {
         assert.equal(item.listType, null);
         assert.equal(item.unitId, null);
         assert.equal(typeof item.detail, "string");
@@ -1469,7 +1485,7 @@ test("删除教材词条：仅删本册挂载，最后一处删除清理主词�
   });
 });
 
-test("语文训练计划、未开始分页、新词听写与完整复习队列", async () => {
+test("语文训练计划、未开始分页、新词听写与今日到期复习队列", async () => {
   await withModuleServer(async (server) => {
     const { ids } = server;
     await api(server, "/api/vocab/settings", {
@@ -1558,12 +1574,7 @@ test("语文训练计划、未开始分页、新词听写与完整复习队列",
       "/api/vocab/dictation?subject=chinese&scope=review&status=active"
     );
     assert.equal(review.status, 200);
-    assert.equal(review.data.items.length, 1);
-    assert.deepEqual(
-      review.data.items.map((item) => item.answer),
-      ["山"]
-    );
-    assert.ok(review.data.items.every((item) => Number.isInteger(item.itemId)));
+    assert.deepEqual(review.data.items, []);
 
     const db = new DatabaseSync(server.databasePath);
     try {

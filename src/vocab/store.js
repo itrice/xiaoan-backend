@@ -552,6 +552,8 @@ export function createVocabStore(db) {
     scope = null,
     includeUnstarted = false,
     learned = false,
+    due = false,
+    todayKey = toDateKey(),
     paginate = false,
     page = 1,
     pageSize = 20
@@ -568,6 +570,28 @@ export function createVocabStore(db) {
         400,
         "VOCAB_LEARNED_SUBJECT_INVALID",
         "已学条目查询只支持语文或英语"
+      );
+    }
+    if (due && includeUnstarted) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_DUE_UNSTARTED_CONFLICT",
+        "due=true 不能与 includeUnstarted=true 同时使用"
+      );
+    }
+    if (due && status && status !== "active") {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_DUE_STATUS_INVALID",
+        "due=true 只能配合 status=active 使用"
+      );
+    }
+    const dueDateKey = due ? parseDateKey(todayKey) : null;
+    if (due && !dueDateKey) {
+      throw new VocabStoreError(
+        400,
+        "VOCAB_DUE_DATE_INVALID",
+        "今日到期筛选日期无效"
       );
     }
     if (includeUnstarted) {
@@ -601,8 +625,14 @@ export function createVocabStore(db) {
       clauses.push("i.status = ?");
       params.push(status);
     }
-    if (learned) {
+    if (learned || due) {
       clauses.push(LEARNED_ITEM_SQL);
+    }
+    if (due) {
+      clauses.push("i.status = 'active'");
+      clauses.push("i.due_at IS NOT NULL");
+      clauses.push("i.due_at <= ?");
+      params.push(dueDateKey);
     }
     const items = db
       .prepare(
@@ -2589,7 +2619,9 @@ export function createVocabStore(db) {
         subject,
         status: reviewStatus,
         scope: "textbook",
-        learned: true
+        learned: true,
+        due: reviewStatus === "active",
+        todayKey
       });
       const plannedReviewItems =
         subject === "chinese"
