@@ -154,7 +154,6 @@ function buildCompletionPageSpec(domainView) {
     ? domainView.dictationResult.answers
         .map((value) => String(value || "").trim())
         .filter(Boolean)
-        .slice(0, 24)
     : [];
   if (!answers.length) return null;
   return {

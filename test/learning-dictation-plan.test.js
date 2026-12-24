@@ -7,6 +7,7 @@ import {
   LearningCoreError,
   createLearningService
 } from "../src/learning/service.js";
+import { dictationAnswerFits } from "../src/eink/dictation-layout.js";
 
 function createFixture({ now = "2026-12-18T02:00:00.000Z" } = {}) {
   const repository = new LearningRepository();
@@ -327,6 +328,124 @@ test("听写计划按多次错词到期、普通到期、近期错词、新词�
         .get(fixture.student.id).count,
       5
     );
+  } finally {
+    fixture.repository.close();
+  }
+});
+
+test("训练计划会跳过超宽英文对白并顺延到后续可显示词汇", () => {
+  const fixture = createFixture();
+  try {
+    const longDialogues = [
+      "Where did you go over the summer holidays, Binbin?",
+      "I visited the \"Gingerbread House\" last Saturday.",
+      "It was great! I climbed the Great Wall."
+    ];
+    const words = Array.from(
+      { length: 25 },
+      (_, index) => `word${String(index + 1).padStart(2, "0")}`
+    );
+    assert.ok(longDialogues.every((answer) => !dictationAnswerFits(answer)));
+    assert.ok(words.every(dictationAnswerFits));
+    const { book } = addEnglishWordbook(
+      fixture,
+      [...longDialogues, ...words],
+      { dailyLimit: 25 }
+    );
+    fixture.vocabStore.saveTrainingPlan({
+      studentId: fixture.student.id,
+      subject: "english",
+      textbookId: book.id,
+      durationDays: 1,
+      todayKey: "2026-12-18"
+    });
+
+    const session = fixture.service.createSession(fixture.context, {
+      kind: "dictation",
+      subject: "english"
+    });
+    assert.equal(session.dictationPlan.limits.count, 24);
+    assert.equal(session.dictationPlan.available.newWords, 25);
+    assert.equal(session.dictationPlan.planned.newWords, 24);
+    assert.equal(session.dictationPlan.deferred.newWords, 1);
+    const terms = sessionTerms(fixture, session.session.id);
+    assert.equal(terms.length, 24);
+    assert.ok(terms.every(dictationAnswerFits));
+    assert.ok(terms.every((term) => !longDialogues.includes(term)));
+  } finally {
+    fixture.repository.close();
+  }
+});
+
+test("已完成旧会话超过 24 项时完整返回答案并由页面层明确拒绝", () => {
+  const fixture = createFixture();
+  try {
+    const words = Array.from(
+      { length: 25 },
+      (_, index) => `legacy${String(index + 1).padStart(2, "0")}`
+    );
+    const { termIds } = addEnglishWordbook(fixture, words, {
+      dailyLimit: 25
+    });
+    const created = fixture.service.createSession(fixture.context, {
+      kind: "dictation",
+      subject: "english"
+    });
+    assert.equal(created.progress.total, 24);
+
+    const extraItem = fixture.vocabStore.createItem({
+      studentId: fixture.student.id,
+      subject: "english",
+      termId: termIds[24]
+    }).item;
+    const taskId = "legacy_task_25";
+    const audioId = "aud_legacy_25";
+    const timestamp = "2026-12-18T02:00:00.000Z";
+    fixture.repository.db
+      .prepare(
+        `INSERT INTO learning_tasks (
+          id, session_id, family_id, student_id, position, task_kind,
+          content_type, content_id, status, created_at
+        ) VALUES (?, ?, ?, ?, 24, 'dictation_new', 'vocabulary', ?,
+                  'pending', ?)`
+      )
+      .run(
+        taskId,
+        created.session.id,
+        fixture.family.id,
+        fixture.student.id,
+        extraItem.id,
+        timestamp
+      );
+    fixture.repository.db
+      .prepare(
+        `INSERT INTO learning_audio_grants (
+          audio_id, family_id, student_id, session_id, task_id,
+          subject, term, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, 'english', ?, ?, ?)`
+      )
+      .run(
+        audioId,
+        fixture.family.id,
+        fixture.student.id,
+        created.session.id,
+        taskId,
+        words[24],
+        timestamp,
+        "2026-12-19T02:00:00.000Z"
+      );
+
+    const completed = fixture.service.appendEvent(
+      fixture.context,
+      created.session.id,
+      {
+        eventId: "evt_legacy_complete_25",
+        kind: "complete_session"
+      }
+    );
+    assert.equal(completed.session.status, "completed");
+    assert.equal(completed.dictationResult.answers.length, 25);
+    assert.equal(completed.dictationResult.answers.at(-1), words[24]);
   } finally {
     fixture.repository.close();
   }

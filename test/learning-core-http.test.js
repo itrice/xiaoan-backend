@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { dictationAnswerFits } from "../src/eink/dictation-layout.js";
 import {
   rawFetch,
   startServer,
@@ -496,7 +497,7 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(dictation.response.status, 201);
     const audioId = dictation.payload.presentation.audio_id;
     assert.match(audioId, /^aud_/);
-    assert.equal(dictation.payload.dictation_plan.limits.count, 25);
+    assert.equal(dictation.payload.dictation_plan.limits.count, 24);
     assert.equal(dictation.payload.dictation_plan.planned.total, 2);
     assert.equal(
       dictation.payload.allowed_actions.includes("request_slow_audio"),
@@ -991,6 +992,179 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
       assert.deepEqual(completionPayload.answers, ["apple"]);
     } finally {
       inspectDb.close();
+    }
+
+    const longEnglishAnswers = [
+      "Where did you go over the summer holidays, Binbin?",
+      "I visited the \"Gingerbread House\" last Saturday.",
+      "It was great! I climbed the Great Wall.",
+      "We went to see the Terracotta Warriors."
+    ];
+    const validEnglishAnswers = [
+      "apple",
+      "balance",
+      "courage",
+      "dictionary",
+      "environment",
+      "favorite",
+      "geography",
+      "holiday",
+      "important",
+      "journey",
+      "knowledge",
+      "library",
+      "museum",
+      "natural",
+      "opinion",
+      "picture",
+      "question",
+      "restaurant",
+      "science",
+      "treasure",
+      "university",
+      "village",
+      "weather",
+      "yellow",
+      "zebra"
+    ];
+    assert.equal(validEnglishAnswers.length, 25);
+    assert.ok(validEnglishAnswers.every(dictationAnswerFits));
+    assert.ok(longEnglishAnswers.every((answer) => !dictationAnswerFits(answer)));
+
+    const seedEnglishDb = new DatabaseSync(server.databasePath);
+    try {
+      seedEnglishDb.exec("PRAGMA foreign_keys = ON;");
+      const timestamp = "2026-12-01T00:00:00.000Z";
+      const insertTerm = seedEnglishDb.prepare(
+        `INSERT INTO en_terms (
+          term, phonetic, pos, meaning_zh, example_en, example_zh,
+          created_at, updated_at
+        ) VALUES (?, ?, 'n.', ?, ?, ?, ?, ?)`
+      );
+      const insertItem = seedEnglishDb.prepare(
+        `INSERT INTO vocab_items (
+          student_id, subject, term_id, due_at, status, created_at, updated_at
+        ) VALUES (?, 'english', ?, ?, 'active', ?, ?)`
+      );
+      for (const term of [
+        ...validEnglishAnswers.filter((answer) => answer !== "apple"),
+        ...longEnglishAnswers
+      ]) {
+        const termId = Number(
+          insertTerm.run(
+            term,
+            `/${term}/`,
+            `释义-${term}`,
+            `Example ${term}.`,
+            `${term} 的例句。`,
+            timestamp,
+            timestamp
+          ).lastInsertRowid
+        );
+        insertItem.run(
+          studentId,
+          termId,
+          "2026-12-18",
+          timestamp,
+          timestamp
+        );
+      }
+    } finally {
+      seedEnglishDb.close();
+    }
+
+    const filteredEnglish = await createSession({
+      kind: "dictation",
+      subject: "english",
+      request_id: "page-english-filtered-0001"
+    });
+    assert.equal(filteredEnglish.response.status, 201);
+    assert.equal(filteredEnglish.payload.dictation_plan.limits.count, 24);
+    assert.equal(filteredEnglish.payload.dictation_plan.limits.dailyLimit, 25);
+    assert.equal(
+      filteredEnglish.payload.dictation_plan.available.newWords,
+      validEnglishAnswers.length
+    );
+    assert.equal(
+      filteredEnglish.payload.dictation_plan.planned.newWords,
+      24
+    );
+    assert.equal(
+      filteredEnglish.payload.dictation_plan.planned.total,
+      24
+    );
+    assert.equal(
+      filteredEnglish.payload.dictation_plan.deferred.newWords,
+      1
+    );
+    const filteredSessionId = filteredEnglish.payload.session_id;
+    const taskDb = new DatabaseSync(server.databasePath, { readOnly: true });
+    try {
+      const taskTerms = taskDb
+        .prepare(
+          `SELECT g.term
+           FROM learning_tasks t
+           JOIN learning_audio_grants g ON g.task_id = t.id
+           WHERE t.session_id = ?
+           ORDER BY t.position`
+        )
+        .all(filteredSessionId)
+        .map((row) => row.term);
+      assert.equal(taskTerms.length, 24);
+      assert.ok(taskTerms.every(dictationAnswerFits));
+      assert.ok(
+        taskTerms.every((term) => !longEnglishAnswers.includes(term))
+      );
+    } finally {
+      taskDb.close();
+    }
+
+    const filteredCompleted = await sendEvent(
+      filteredSessionId,
+      "evt_page_english_filtered_complete_01",
+      "complete_session"
+    );
+    assert.equal(filteredCompleted.response.status, 200);
+    const filteredCompletionPageId =
+      filteredCompleted.payload.session.presentation.page_id;
+    assert.match(filteredCompletionPageId, /^page_[a-f0-9]{32}$/);
+    const filteredCompletionPage = await fetchPage(
+      filteredCompletionPageId,
+      headers
+    );
+    assert.equal(filteredCompletionPage.status, 200);
+    assert.equal(
+      filteredCompletionPage.headers.get("x-page-type"),
+      "dictation_complete"
+    );
+    assert.equal(
+      Buffer.from(await filteredCompletionPage.arrayBuffer()).length,
+      48000
+    );
+    const filteredResultDb = new DatabaseSync(server.databasePath, {
+      readOnly: true
+    });
+    try {
+      const filteredGrant = filteredResultDb
+        .prepare(
+          `SELECT render_payload_json
+           FROM learning_result_page_grants
+           WHERE page_id = ?`
+        )
+        .get(filteredCompletionPageId);
+      const filteredPayload = JSON.parse(
+        filteredGrant.render_payload_json
+      );
+      assert.equal(filteredPayload.variant, "dictation_answers");
+      assert.equal(filteredPayload.answers.length, 24);
+      assert.ok(filteredPayload.answers.every(dictationAnswerFits));
+      assert.ok(
+        filteredPayload.answers.every(
+          (answer) => !longEnglishAnswers.includes(answer)
+        )
+      );
+    } finally {
+      filteredResultDb.close();
     }
 
     const expiring = await createSession({
