@@ -57,6 +57,12 @@ const MATH_PHASES = new Set([
   "retention"
 ]);
 const MATH_FINAL_PHASES = new Set(["transfer", "retention"]);
+const LEARNING_IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp"
+]);
+const ASSET_REF_PATTERN = /^[A-Za-z0-9_.:-]{4,160}$/;
 
 export class LearningCoreError extends Error {
   constructor(message, { status = 400, code = "LEARNING_CORE_ERROR" } = {}) {
@@ -1486,12 +1492,14 @@ export function createLearningService({
     const attachmentRows = db
       .prepare(
         `SELECT COALESCE(c.storage_key, a.storage_key) AS storage_key,
+                a.kind,
                 COALESCE(c.mime_type, a.mime_type) AS mime_type
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
          JOIN mistakes m ON m.id = a.mistake_id
          JOIN students s ON s.id = m.student_id
          WHERE a.mistake_id = ? AND m.student_id = ? AND s.family_id = ?
+           AND a.kind IN ('question', 'part')
          ORDER BY a.id`
       )
       .all(contentId, student.id, student.familyId);
@@ -1506,7 +1514,7 @@ export function createLearningService({
         continue;
       }
       const assetRef = idFactory("asset");
-      const altText = `题目图片 ${index + 1}`;
+      const altText = `原题图片 ${index + 1}`;
       assets.push({
         assetRef,
         storageKey,
@@ -1804,11 +1812,37 @@ export function createLearningService({
     return "按步骤逐项核对；完整解析会在作答或明确查看答案后展示。";
   }
 
+  function listTaskAssets(taskId, familyId, studentId) {
+    return db
+      .prepare(
+        `SELECT asset_ref, mime_type, alt_text
+         FROM learning_snapshot_assets
+         WHERE snapshot_task_id = ? AND family_id = ? AND student_id = ?
+         ORDER BY sort_order, asset_ref`
+      )
+      .all(taskId, familyId, studentId)
+      .map((row) => ({
+        assetRef: String(row.asset_ref || ""),
+        mimeType: String(row.mime_type || "").toLowerCase(),
+        altText: String(row.alt_text || "")
+      }))
+      .filter(
+        (asset) =>
+          ASSET_REF_PATTERN.test(asset.assetRef) &&
+          LEARNING_IMAGE_MIME_TYPES.has(asset.mimeType)
+      );
+  }
+
   function buildTaskPresentation(session, task) {
     const showAnswer =
       task.answerRevealed || task.status === "completed" || session.status === "completed";
     if (task.contentType === "mistake") {
       const content = loadMistakeContent(session.studentId, task.contentId);
+      const assets = listTaskAssets(
+        task.id,
+        session.familyId,
+        session.studentId
+      );
       return {
         id: task.id,
         position: task.position + 1,
@@ -1824,6 +1858,7 @@ export function createLearningService({
           question: content.question,
           knowledgePoint: content.knowledgePoint,
           hint: hintForMath(content, task.hintLevel),
+          ...(assets.length ? { assets } : {}),
           ...(showAnswer
             ? {
                 answer: content.correctAnswer,
@@ -2460,6 +2495,58 @@ export function createLearningService({
       );
       presentCurrentTask(session, current);
       return buildSessionView(session);
+    });
+  }
+
+  function getTaskAsset(context, sessionId, taskId, assetRefValue) {
+    return withContext(context, () => {
+      const actor = requireActor(context);
+      const session = getSessionRow(sessionId, {
+        ...context,
+        studentId: actor.id
+      });
+      const normalizedTaskId = String(taskId || "").trim();
+      const assetRef = String(assetRefValue || "").trim();
+      if (!normalizedTaskId || !ASSET_REF_PATTERN.test(assetRef)) {
+        fail(404, "LEARNING_ASSET_NOT_FOUND", "没有找到这个学习附件");
+      }
+      const asset = db
+        .prepare(
+          `SELECT sa.storage_key, sa.mime_type
+           FROM learning_snapshot_assets sa
+           JOIN learning_tasks t
+             ON t.id = sa.snapshot_task_id
+            AND t.family_id = sa.family_id
+            AND t.student_id = sa.student_id
+           JOIN learning_task_snapshots st
+             ON st.task_id = sa.snapshot_task_id
+            AND st.family_id = sa.family_id
+            AND st.student_id = sa.student_id
+           WHERE sa.asset_ref = ?
+             AND sa.snapshot_task_id = ?
+             AND t.session_id = ?
+             AND sa.family_id = ?
+             AND sa.student_id = ?`
+        )
+        .get(
+          assetRef,
+          normalizedTaskId,
+          session.id,
+          session.familyId,
+          session.studentId
+        );
+      const mimeType = String(asset?.mime_type || "").toLowerCase();
+      const bytes =
+        asset && LEARNING_IMAGE_MIME_TYPES.has(mimeType)
+          ? repository.readAttachmentFile(asset.storage_key)
+          : null;
+      if (!bytes) {
+        fail(404, "LEARNING_ASSET_NOT_FOUND", "没有找到这个学习附件");
+      }
+      return {
+        bytes,
+        mimeType
+      };
     });
   }
 
@@ -4321,6 +4408,7 @@ export function createLearningService({
     resolveInternalContext,
     createSession,
     getSession,
+    getTaskAsset,
     appendEvent,
     getEventReceipt,
     authorizeAudio,

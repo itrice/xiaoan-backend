@@ -157,6 +157,7 @@ v43 新增：
 POST /api/learning/v2/sessions
 GET  /api/learning/v2/sessions/{session_id}
 POST /api/learning/v2/sessions/{session_id}/events
+GET  /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
 GET  /api/learning/v2/audio/{audio_id}?format=mp3|ogg
 GET  /api/learning/v2/progress
 GET  /api/learning/v2/reports/weekly?to=<ISO time>
@@ -170,6 +171,8 @@ GET  /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
 - `session`：状态、学科、政策版本、时间预算和到期时间；
 - `progress`：总任务/完成数；
 - `task`：当前任务和 `presentation`；
+- 数学 `task.presentation.assets`：当前任务快照中属于题目或小问的图片不透明引用，
+  只含 `assetRef / mimeType / altText`，不返回题库附件编号、原始地址或存储键；
 - `allowedActions`；
 - `result`（仅在提交事件响应中）：是否独立、置信度、阶段/间隔变化和反馈。
 - `dictationPlan`（仅听写会话）：日期、教材/词书、数量与时间限额、可用/已计划/顺延数量、活跃时间进度和自动完成原因；不包含答案或原文；
@@ -222,6 +225,29 @@ GET  /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
   为空时返回 503 `LEARNING_DAILY_DETAIL_UNAVAILABLE`，不会返回伪造空日；
 - 读取只记录家庭、孩子、日期、请求者和结果状态的最小审计元数据，日志不得记录
   题面、答案、词条或完整查询串。
+
+### 4.2 数学原题图片与示意图的任务快照展示
+
+数学任务创建时已经把有效题目图片写入 `learning_snapshot_assets`。浏览器会话返回
+当前任务快照的不透明 `assets` 引用，`xiaoan-web` 通过当前家庭会话读取：
+
+```http
+GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
+```
+
+- 查询同时校验家庭、当前孩子、学习会话、任务、任务快照和附件引用；匿名请求
+  返回 401，跨家庭/孩子或错误任务引用统一返回 404；
+- 只返回快照捕获的 JPEG、PNG 或 WebP 原/裁剪图片，不接受外部 URL 或存储路径；
+- 仅捕获 `question / part` 图片，不把 `answer` 学生作答或 `draft` 录题来源图当成
+  题面；图片可能是 OCR 保存的原题区域，也可能是题目中的示意图或关键图形；
+- 题目文字始终保留；有原题图片时作为“原题图片（OCR 来源或示意图）”补充展示，
+  没有图片的纯文字题不渲染图片区，也不把图片当作所有题目的唯一载体；
+- 响应使用 `Cache-Control: private, no-store, no-transform`、`same-origin` 和
+  `nosniff`；浏览器以家庭会话下载后生成临时对象地址，任务切换或离开页面时撤销；
+- 有原题图片但未加载完整时，Web 禁用作答提交并提供重试，避免把“计算下面各题”
+  等标题文字误当作完整题面，或漏看题目示意图；图片获取失败不会写入学习证据；
+- 图片来自任务快照而不是实时题库，所以学习过程中修改题库不会替换孩子当前看过
+  的题面；后续历史每日明细仍只读自己的冻结快照。
 
 ## 5. Agent 内部契约
 
@@ -404,7 +430,7 @@ If-None-Match: "<last-etag>"   # 可选
 - 变式目前要求同一知识点至少存在两道题；没有第二题时不会生成伪变式，需要家长继续录入题目；
 - 跨知识点迁移题和更高难度的变式生成策略；
 - 跨设备同时打开多个听写会话的配额预留仲裁；当前每日配额按已提交的有效词条扣除，正常顺序恢复/继续学习不会超额；
-- 图片型数学题、答案反馈页和更多题型的自定义页面排版；当前无安全文字题面的图片题不签发页面，需后续复用照片路径补齐；本轮未开放的页面类型必须返回明确错误或省略 `page_id`；
+- 硬件终端图片型数学题、答案反馈页和更多题型的自定义页面排版；浏览器练习页已可读取任务快照图片，但当前无安全文字题面的图片题仍不向墨水屏签发页面；未开放的页面类型必须返回明确错误或省略 `page_id`；
 - `xiaoan-web` 的 `/parent/daily` 页面与导航入口尚未开发；按产品开发指导，必须先提交桌面端、移动端和关键状态设计图并经产品负责人确认后再编码；
 - 不开发家长专属判题、重评、修改阶段、重排复习或远程控制入口；慢速音频按 ADR-0005 不在本轮 M1 范围；
 - 真实固件编译、烧录后的扫码配对、心跳、断网复连、P95 延迟和极端内存测试；本机开发环境没有 ESP-IDF，需在已安装 ESP-IDF 的机器完成。

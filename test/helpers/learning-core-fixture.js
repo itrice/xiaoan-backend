@@ -281,12 +281,13 @@ export function seedMastery(
 export function addQuestionAttachment(
   fixture,
   mistakeId,
-  buffer = makeTinyPng()
+  buffer = makeTinyPng(),
+  kind = "question"
 ) {
   const saved = fixture.attachmentStore.save(buffer, {
     declaredMime: "image/png",
     originalName: "question.png",
-    kind: "question"
+    kind
   });
   const attachment = fixture.repository.insertAttachment({
     ...saved,

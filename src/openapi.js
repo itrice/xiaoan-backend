@@ -4315,6 +4315,26 @@ const paths = {
       }
     }
   },
+  "/api/learning/v2/sessions/{sessionId}/tasks/{taskId}/assets/{assetRef}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取数学任务原题图片",
+      description:
+        "仅返回当前家庭、当前孩子、指定学习会话与任务快照中签发的原题图片，可能来自 OCR 保存的原题区域或题目中的示意图；不包含学生作答或录题草稿图片。assetRef 为不透明引用，不暴露附件编号、存储键、内部路径或当前题库图片。调用方必须携带家庭会话；图片请求与学习接口使用同一权限边界。",
+      operationId: "getLearningTaskAsset",
+      parameters: [
+        familySessionHeader,
+        { name: "sessionId", in: "path", required: true, schema: { type: "string" } },
+        { name: "taskId", in: "path", required: true, schema: { type: "string" } },
+        { name: "assetRef", in: "path", required: true, schema: { type: "string" } }
+      ],
+      responses: {
+        200: binaryResponse("授权的数学题面图片", "image/*"),
+        401: errorResponse("需要有效的家庭会话"),
+        404: errorResponse("任务图片不存在、文件缺失或无权访问")
+      }
+    }
+  },
   "/api/learning/v2/sessions/{sessionId}/events": {
     post: {
       tags: ["学习"],
@@ -8629,7 +8649,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.32.0"
+  version = "0.33.0"
 } = {}) {
   return {
     openapi: "3.1.0",
