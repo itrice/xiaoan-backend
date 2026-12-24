@@ -51,6 +51,9 @@ const DOCUMENTED_PATHS = [
   "/api/learning/v2/audio/{audioId}",
   "/api/learning/v2/progress",
   "/api/learning/v2/reports/weekly",
+  "/api/parent/children/{child_id}/daily-learning",
+  "/api/parent/children/{child_id}/daily-learning/records/{record_id}",
+  "/api/parent/children/{child_id}/daily-learning/assets/{asset_ref}",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -232,7 +235,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 155);
+      assert.equal(operations.length, 158);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -321,6 +324,68 @@ test(
         document.components.schemas.ImportQuestionScanInput.properties.tags
           .maxItems,
         5
+      );
+      assert.deepEqual(
+        document.paths["/api/learning/v2/sessions/{sessionId}/events"].post
+          .requestBody.content["application/json"].schema.properties.kind.enum,
+        [
+          "request_hint",
+          "reveal_answer",
+          "submit_answer",
+          "submit_manual_check",
+          "request_audio_replay",
+          "pause",
+          "resume",
+          "next_item",
+          "previous_item",
+          "complete_session",
+          "end_session"
+        ]
+      );
+      const dailyPath =
+        "/api/parent/children/{child_id}/daily-learning";
+      const dailyOperation = document.paths[dailyPath].get;
+      assert.deepEqual(Object.keys(document.paths[dailyPath]), ["get"]);
+      assert.match(dailyOperation.description, /只读/);
+      assert.match(dailyOperation.description, /summary.*整.*日期/);
+      assert.match(dailyOperation.description, /private, no-store/);
+      assert.equal(
+        dailyOperation.parameters.find(
+          (parameter) => parameter.name === "date"
+        ).schema.format,
+        "date"
+      );
+      assert.deepEqual(
+        dailyOperation.parameters.find(
+          (parameter) => parameter.name === "subject"
+        ).schema.enum,
+        ["english", "chinese", "math"]
+      );
+      assert.equal(
+        dailyOperation.parameters.find(
+          (parameter) => parameter.name === "limit"
+        ).schema.maximum,
+        100
+      );
+      assert.equal(
+        dailyOperation.responses[200].headers["Cache-Control"].schema.enum[0],
+        "private, no-store"
+      );
+      assert.deepEqual(
+        Object.keys(
+          document.paths[
+            "/api/parent/children/{child_id}/daily-learning/assets/{asset_ref}"
+          ]
+        ),
+        ["get"]
+      );
+      assert.deepEqual(
+        Object.keys(
+          document.paths[
+            "/api/parent/children/{child_id}/daily-learning/records/{record_id}"
+          ]
+        ),
+        ["get"]
       );
 
       const calendarResponse = await fetch(
@@ -463,7 +528,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.30.0");
+  assert.equal(document.info.version, "0.31.0");
   assert.deepEqual(
     document.components.schemas.QuestionScanCandidate.properties.parts.items.$ref,
     "#/components/schemas/QuestionScanPart"
@@ -520,7 +585,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    155
+    158
   );
 });
 
@@ -537,7 +602,10 @@ test("OpenAPI paths 与服务端已注册 API 路由双向覆盖", async () => {
     "/api/learning/v2/sessions/{param}/events",
     "/api/learning/v2/audio/{param}",
     "/api/learning/v2/progress",
-    "/api/learning/v2/reports/weekly"
+    "/api/learning/v2/reports/weekly",
+    "/api/parent/children/{param}/daily-learning",
+    "/api/parent/children/{param}/daily-learning/records/{param}",
+    "/api/parent/children/{param}/daily-learning/assets/{param}"
   ]) {
     registered.add(route);
   }

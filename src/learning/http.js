@@ -5,6 +5,12 @@ const SESSION_PATH = /^\/api\/learning\/v2\/sessions\/([A-Za-z0-9_-]+)$/;
 const SESSION_EVENTS_PATH =
   /^\/api\/learning\/v2\/sessions\/([A-Za-z0-9_-]+)\/events$/;
 const AUDIO_PATH = /^\/api\/learning\/v2\/audio\/([A-Za-z0-9_-]+)$/;
+const DAILY_LEARNING_PATH =
+  /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning$/;
+const DAILY_RECORD_PATH =
+  /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning\/records\/([A-Za-z0-9_.:-]+)$/;
+const DAILY_ASSET_PATH =
+  /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning\/assets\/([A-Za-z0-9_.:-]+)$/;
 
 const INTERNAL_SESSION_PATH =
   /^\/internal\/v1\/learning\/sessions\/([A-Za-z0-9_-]+)$/;
@@ -24,6 +30,7 @@ const INTERNAL_EVENT_KINDS = Object.freeze({
   reveal_answer: "reveal_answer",
   submit_result: "submit_answer",
   submit_answer: "submit_answer",
+  submit_manual_check: "submit_answer",
   request_audio_replay: "request_audio_replay",
   next_item: "next_item",
   previous_item: "previous_item"
@@ -43,7 +50,7 @@ function sendJson(response, status, payload) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": body.length,
-    "Cache-Control": "no-store",
+    "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff"
   });
   response.end(body);
@@ -242,6 +249,7 @@ function toProtocolEventResult(
 
 export function createLearningHttpHandlers({
   service,
+  dailyDetailService = null,
   pageService = null,
   vocabAudioCatalog,
   serveAudioAsset,
@@ -282,6 +290,89 @@ export function createLearningHttpHandlers({
 
   async function handleBrowser(request, response, url) {
     const pathname = url.pathname;
+    if (
+      /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(pathname)
+    ) {
+      if (!dailyDetailService) {
+        throw new LearningHttpError(
+          503,
+          "LEARNING_DAILY_DETAIL_UNAVAILABLE",
+          "每日学习明细暂不可用"
+        );
+      }
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_DAILY_METHOD_NOT_ALLOWED",
+          "每日学习明细只支持只读查询"
+        );
+      }
+      const invoke = (callback) => {
+        try {
+          return callback();
+        } catch (error) {
+          if (Number.isInteger(error?.status) && error?.code) throw error;
+          throw new LearningHttpError(
+            503,
+            "LEARNING_DAILY_DETAIL_UNAVAILABLE",
+            "每日学习明细暂不可用"
+          );
+        }
+      };
+
+      const dailyMatch = DAILY_LEARNING_PATH.exec(pathname);
+      if (dailyMatch) {
+        const result = invoke(() =>
+          dailyDetailService.list(request.tenantContext, {
+            childId: safeDecode(dailyMatch[1]),
+            date: url.searchParams.get("date"),
+            subject: url.searchParams.get("subject"),
+            cursor: url.searchParams.get("cursor"),
+            limit: url.searchParams.get("limit")
+          })
+        );
+        sendJson(response, 200, result);
+        return true;
+      }
+
+      const recordMatch = DAILY_RECORD_PATH.exec(pathname);
+      if (recordMatch) {
+        const result = invoke(() =>
+          dailyDetailService.getRecord(request.tenantContext, {
+            childId: safeDecode(recordMatch[1]),
+            recordId: safeDecode(recordMatch[2])
+          })
+        );
+        sendJson(response, 200, result);
+        return true;
+      }
+
+      const assetMatch = DAILY_ASSET_PATH.exec(pathname);
+      if (assetMatch) {
+        const asset = invoke(() =>
+          dailyDetailService.getAsset(request.tenantContext, {
+            childId: safeDecode(assetMatch[1]),
+            assetRef: safeDecode(assetMatch[2])
+          })
+        );
+        response.writeHead(200, {
+          "Content-Type": asset.mimeType,
+          "Content-Length": asset.bytes.length,
+          "Content-Disposition": "inline",
+          "Cache-Control": "private, no-store, no-transform",
+          "X-Content-Type-Options": "nosniff",
+          "Cross-Origin-Resource-Policy": "same-origin"
+        });
+        response.end(asset.bytes);
+        return true;
+      }
+
+      throw new LearningHttpError(
+        404,
+        "LEARNING_DAILY_ROUTE_NOT_FOUND",
+        "每日学习明细接口不存在"
+      );
+    }
     if (!pathname.startsWith("/api/learning/v2/")) return false;
 
     if (
@@ -325,10 +416,13 @@ export function createLearningHttpHandlers({
     if (eventsMatch && request.method === "POST") {
       const body = await readJson(request);
       const sessionId = safeDecode(eventsMatch[1]);
+      const submitManualCheck = body.kind === "submit_manual_check";
       const result = service.appendEvent(request.tenantContext, sessionId, {
         ...body,
+        kind: submitManualCheck ? "submit_answer" : body.kind,
         payload: {
           ...(body.payload || {}),
+          ...(submitManualCheck ? { answerMode: "manual_check" } : {}),
           source: "web"
         }
       });
@@ -478,15 +572,19 @@ export function createLearningHttpHandlers({
         body.payload && typeof body.payload === "object"
           ? body.payload
           : {};
+      const normalizedPayload =
+        protocolName === "submit_manual_check"
+          ? { ...rawPayload, answerMode: "manual_check" }
+          : rawPayload;
       const payloadSource =
-        String(rawPayload.source || "agent").trim() === "voice"
+        String(normalizedPayload.source || "agent").trim() === "voice"
           ? "agent"
-          : String(rawPayload.source || "agent").trim();
+          : String(normalizedPayload.source || "agent").trim();
       const result = service.appendEvent(context, sessionId, {
         eventId,
         kind: domainKind,
         payload: {
-          ...rawPayload,
+          ...normalizedPayload,
           source: payloadSource
         }
       });

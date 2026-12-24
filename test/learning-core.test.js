@@ -248,7 +248,7 @@ test("数学会话由服务端控制提示、证据、修复和幂等", () => {
   }
 });
 
-test("英语听写从低置信自评到独立键入再到延迟保持", () => {
+test("英语听写从人工核对到修复键入再到延迟保持", () => {
   const fixture = createFixture();
   try {
     addEnglishWord(fixture.repository, fixture.student);
@@ -271,9 +271,11 @@ test("英语听写从低置信自评到独立键入再到延迟保持", () => {
       fixture.context,
       first.session.id,
       "evt_dictation_0001",
-      { answerMode: "paper_self_check", result: "correct" }
+      { answerMode: "manual_check", result: "incorrect" }
     );
-    assert.equal(selfReport.result.confidence, "self_reported");
+    assert.equal(selfReport.result.correct, false);
+    assert.equal(selfReport.result.confidence, "manual_check");
+    assert.equal(selfReport.result.verification, "manual_check");
     assert.equal(selfReport.result.independent, false);
     assert.equal(selfReport.result.nextStage, "GUIDED");
     assert.equal(selfReport.result.intervalDays, 1);
@@ -367,23 +369,29 @@ test("语文键入不被当成纸笔独立证据，且家庭间音频与会话�
       { answerMode: "typed", answer: "朋友" }
     );
     assert.equal(typed.result.correct, true);
-    assert.equal(typed.result.confidence, "self_reported");
+    assert.equal(typed.result.confidence, "manual_check");
+    assert.equal(typed.result.verification, "manual_check");
     assert.equal(typed.result.independent, false);
     assert.equal(typed.result.nextStage, "GUIDED");
     assert.equal(typed.result.intervalDays, 1);
-    assert.equal(typed.completed, false);
-    assert.equal(typed.task.taskKind, "dictation_repair");
+    assert.equal(typed.completed, true);
+    assert.equal(typed.task, null);
 
-    const revealed = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      {
-        eventId: "evt_reveal_0001",
-        kind: "reveal_answer"
-      }
+    assert.throws(
+      () =>
+        fixture.service.appendEvent(
+          fixture.context,
+          session.session.id,
+          {
+            eventId: "evt_reveal_0001",
+            kind: "reveal_answer"
+          }
+        ),
+      (error) =>
+        error instanceof LearningCoreError &&
+        error.status === 409 &&
+        error.code === "LEARNING_SESSION_COMPLETED"
     );
-    assert.equal(revealed.task.answerRevealed, true);
-    assert.equal(revealed.task.presentation.answer, "朋友");
   } finally {
     fixture.repository.close();
   }
@@ -492,8 +500,8 @@ test("Agent 内部身份只能通过显式孩子归属创建会话，暂停与�
         ),
       (error) =>
         error instanceof LearningCoreError &&
-        error.status === 403 &&
-        error.code === "LEARNING_REVIEW_FORBIDDEN"
+        error.status === 400 &&
+        error.code === "LEARNING_ANSWER_MODE_RETIRED"
     );
   } finally {
     fixture.repository.close();
@@ -573,6 +581,14 @@ test("会话创建支持 requestId 幂等，事件标识按孩子隔离", () => 
       "evt_same_across_tenants",
       { answer: "1" }
     );
+    fixture.service.appendEvent(
+      fixture.context,
+      first.session.id,
+      {
+        eventId: "evt_close_first_0001",
+        kind: "complete_session"
+      }
+    );
     assert.equal(
       fixture.repository.db
         .prepare(
@@ -610,7 +626,7 @@ test("会话创建支持 requestId 幂等，事件标识按孩子隔离", () => 
   }
 });
 
-test("家长可信复核纸笔听写可作为独立证据，内部服务不能自行复核", () => {
+test("新策略拒绝历史复核模式，已有 m1-v2.0 会话保持原语义", () => {
   const fixture = createFixture();
   try {
     addEnglishWord(fixture.repository, fixture.student, "friend");
@@ -618,22 +634,50 @@ test("家长可信复核纸笔听写可作为独立证据，内部服务不能�
       kind: "dictation",
       subject: "english"
     });
-    const revealed = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      { eventId: "evt_trusted_reveal_1", kind: "reveal_answer" }
-    );
-    assert.equal(revealed.task.answerRevealed, true);
-    const reviewed = submit(
+    const rejected = () => submit(
       fixture.service,
       fixture.context,
       session.session.id,
       "evt_trusted_review_1",
       { answerMode: "trusted_review", result: "correct" }
     );
+    assert.throws(
+      rejected,
+      (error) =>
+        error instanceof LearningCoreError &&
+        error.status === 400 &&
+        error.code === "LEARNING_ANSWER_MODE_RETIRED"
+    );
+    assert.throws(
+      () =>
+        submit(
+          fixture.service,
+          fixture.context,
+          session.session.id,
+          "evt_paper_review_1",
+          { answerMode: "paper_self_check", result: "correct" }
+        ),
+      (error) =>
+        error instanceof LearningCoreError &&
+        error.status === 400 &&
+        error.code === "LEARNING_ANSWER_MODE_RETIRED"
+    );
+
+    fixture.repository.db
+      .prepare("UPDATE learning_sessions SET policy_version = 'm1-v2.0' WHERE id = ?")
+      .run(session.session.id);
+    const reviewed = submit(
+      fixture.service,
+      fixture.context,
+      session.session.id,
+      "evt_trusted_review_2",
+      { answerMode: "trusted_review", result: "correct" }
+    );
     assert.equal(reviewed.result.confidence, "verified");
+    assert.equal(reviewed.result.verification, "legacy_trusted_review");
     assert.equal(reviewed.result.independent, true);
     assert.equal(reviewed.result.nextStage, "INDEPENDENT");
+    assert.equal(reviewed.result.policyVersion, "m1-v2.0");
   } finally {
     fixture.repository.close();
   }

@@ -77,6 +77,23 @@ const FAMILY_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_FAMILIES = 5;
 const DEFAULT_CHILD_QUOTA = 2;
 const DEFAULT_DEVICE_QUOTA = 10;
+const LEARNING_CHILD_DATA_DELETE_TABLES = Object.freeze([
+  "learning_result_page_grants",
+  "learning_page_grants",
+  "learning_submitted_record_corrections",
+  "learning_submitted_records",
+  "learning_snapshot_assets",
+  "learning_task_snapshots",
+  "learning_review_instances",
+  "learning_audio_grants",
+  "learning_mastery",
+  "learning_evidence",
+  "learning_event_receipts",
+  "learning_tasks",
+  "learning_sessions",
+  "learning_review_items",
+  "learning_dictation_settings"
+]);
 
 function hashFamilySessionToken(token) {
   return createHash("sha256").update(String(token || "")).digest("hex");
@@ -3741,6 +3758,8 @@ export class LearningRepository {
         `SELECT storage_key FROM attachments
          UNION
          SELECT storage_key FROM attachment_crops
+         UNION
+         SELECT storage_key FROM learning_snapshot_assets
          ORDER BY storage_key`
       )
       .all()
@@ -4013,18 +4032,40 @@ export class LearningRepository {
     };
   }
 
-  removeAttachmentFiles(storageKeys) {
-    if (!this.attachmentDirectory) return;
+  readAttachmentFile(storageKey) {
+    if (!this.attachmentDirectory) return null;
+    const key = String(storageKey || "");
+    if (!/^[a-f0-9-]{36}\.(?:jpg|png|webp)$/.test(key)) return null;
+    const filePath = path.resolve(this.attachmentDirectory, key);
+    const root = path.resolve(this.attachmentDirectory);
+    if (!filePath.startsWith(`${root}${path.sep}`)) return null;
+    try {
+      return fs.readFileSync(filePath);
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  removeAttachmentFiles(storageKeys, { preserveReferenced = true } = {}) {
+    if (!this.attachmentDirectory) return [];
+    const preserved = preserveReferenced
+      ? new Set(this.getReferencedAttachmentKeys())
+      : new Set();
+    const deletedFiles = [];
     for (const storageKey of new Set(storageKeys || [])) {
+      if (preserved.has(storageKey)) continue;
       if (!/^[a-f0-9-]{36}\.(?:jpg|png|webp)$/.test(storageKey)) continue;
       try {
         fs.unlinkSync(path.join(this.attachmentDirectory, storageKey));
+        deletedFiles.push(storageKey);
       } catch (error) {
         if (error.code !== "ENOENT") {
           // Files are best-effort; startup GC handles persistent failures.
         }
       }
     }
+    return deletedFiles;
   }
 
   knowledgeContentVersion(card) {
@@ -12139,13 +12180,22 @@ export class LearningRepository {
          SELECT c.storage_key
          FROM attachment_crops c
          JOIN attachments a ON a.id = c.attachment_id
-         WHERE a.family_id = ?`
+         WHERE a.family_id = ?
+         UNION ALL
+         SELECT sa.storage_key
+         FROM learning_snapshot_assets sa
+         WHERE sa.family_id = ?`
       )
-      .all(normalizedFamilyId, normalizedFamilyId)
+      .all(normalizedFamilyId, normalizedFamilyId, normalizedFamilyId)
       .map((row) => row.storage_key);
     const familyStudentClause =
       "student_id IN (SELECT id FROM students WHERE family_id = ?)";
     const cleanup = [
+      ...LEARNING_CHILD_DATA_DELETE_TABLES.map((table) => [
+        table,
+        "family_id = ?",
+        [normalizedFamilyId]
+      ]),
       ["student_question_items", "family_id = ?", [normalizedFamilyId]],
       ["question_scan_tasks", familyStudentClause, [normalizedFamilyId]],
       ["question_groups", familyStudentClause, [normalizedFamilyId]],
@@ -12183,6 +12233,25 @@ export class LearningRepository {
            WHERE family_id = ?`
         )
         .run(nowIso(), normalizedFamilyId);
+      const cursorStudents = this.db
+        .prepare("SELECT id FROM students WHERE family_id = ?")
+        .all(normalizedFamilyId);
+      const bumpCursorRevision = this.db.prepare(
+        `INSERT INTO learning_cursor_revisions (
+           family_id, student_id, revision, updated_at
+         ) VALUES (?, ?, 1, ?)
+         ON CONFLICT(family_id, student_id) DO UPDATE SET
+           revision = revision + 1,
+           updated_at = excluded.updated_at`
+      );
+      const cursorTimestamp = nowIso();
+      for (const student of cursorStudents) {
+        bumpCursorRevision.run(
+          normalizedFamilyId,
+          Number(student.id),
+          cursorTimestamp
+        );
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -12196,11 +12265,95 @@ export class LearningRepository {
     };
   }
 
+  deleteFamilyStudentLearningData({ familyId, studentId } = {}) {
+    const normalizedFamilyId = Number(familyId);
+    if (!Number.isInteger(normalizedFamilyId) || normalizedFamilyId <= 0) {
+      throw new LearningValidationError(
+        "FAMILY_ID_REQUIRED",
+        "缺少有效的家庭编号"
+      );
+    }
+    const normalizedStudentId = Number(studentId);
+    if (!Number.isInteger(normalizedStudentId) || normalizedStudentId <= 0) {
+      throw new LearningValidationError(
+        "STUDENT_ID_REQUIRED",
+        "缺少有效的孩子编号"
+      );
+    }
+    const student = this.db
+      .prepare("SELECT id FROM students WHERE id = ? AND family_id = ?")
+      .get(normalizedStudentId, normalizedFamilyId);
+    if (!student) {
+      throw new LearningValidationError("STUDENT_NOT_FOUND", "没有找到这个孩子");
+    }
+
+    const ownerWhere = "family_id = ? AND student_id = ?";
+    const ownerParameters = [normalizedFamilyId, normalizedStudentId];
+    const storageKeys = this.db
+      .prepare(
+        `SELECT storage_key
+         FROM learning_snapshot_assets
+         WHERE family_id = ? AND student_id = ?`
+      )
+      .all(...ownerParameters)
+      .map((row) => row.storage_key);
+    const deleted = {};
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const table of LEARNING_CHILD_DATA_DELETE_TABLES) {
+        deleted[table] = Number(
+          this.db
+            .prepare(
+              `SELECT COUNT(*) AS count FROM ${table} WHERE ${ownerWhere}`
+            )
+            .get(...ownerParameters).count || 0
+        );
+        this.db
+          .prepare(`DELETE FROM ${table} WHERE ${ownerWhere}`)
+          .run(...ownerParameters);
+      }
+      this.db
+        .prepare(
+          `UPDATE devices
+           SET cache_epoch = cache_epoch + 1, updated_at = ?
+           WHERE family_id = ? AND bound_student_id = ?`
+        )
+        .run(nowIso(), normalizedFamilyId, normalizedStudentId);
+      this.db
+        .prepare(
+          `INSERT INTO learning_cursor_revisions (
+             family_id, student_id, revision, updated_at
+           ) VALUES (?, ?, 1, ?)
+           ON CONFLICT(family_id, student_id) DO UPDATE SET
+             revision = revision + 1,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          normalizedFamilyId,
+          normalizedStudentId,
+          nowIso()
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.removeAttachmentFiles(storageKeys);
+    return {
+      familyId: normalizedFamilyId,
+      studentId: normalizedStudentId,
+      deleted,
+      total: Object.values(deleted).reduce((sum, value) => sum + value, 0)
+    };
+  }
+
   deleteAllLearningData({ familyId = getCurrentTenantContext()?.familyId ?? null } = {}) {
     if (familyId !== null && familyId !== undefined) {
       return this.deleteFamilyLearningData(familyId);
     }
     const tables = [
+      ...LEARNING_CHILD_DATA_DELETE_TABLES,
       "question_scan_import_items",
       "question_scan_import_batches",
       "candidate_failures",
@@ -12238,7 +12391,9 @@ export class LearningRepository {
       .prepare(
         `SELECT storage_key FROM attachments
          UNION ALL
-         SELECT storage_key FROM attachment_crops`
+         SELECT storage_key FROM attachment_crops
+         UNION ALL
+         SELECT storage_key FROM learning_snapshot_assets`
       )
       .all()
       .map((row) => row.storage_key);
@@ -12251,6 +12406,31 @@ export class LearningRepository {
             .count || 0
         );
         this.db.prepare(`DELETE FROM ${table}`).run();
+      }
+      this.db
+        .prepare(
+          `UPDATE devices
+           SET cache_epoch = cache_epoch + 1, updated_at = ?`
+        )
+        .run(nowIso());
+      const cursorStudents = this.db
+        .prepare("SELECT family_id, id FROM students")
+        .all();
+      const bumpCursorRevision = this.db.prepare(
+        `INSERT INTO learning_cursor_revisions (
+           family_id, student_id, revision, updated_at
+         ) VALUES (?, ?, 1, ?)
+         ON CONFLICT(family_id, student_id) DO UPDATE SET
+           revision = revision + 1,
+           updated_at = excluded.updated_at`
+      );
+      const cursorTimestamp = nowIso();
+      for (const student of cursorStudents) {
+        bumpCursorRevision.run(
+          Number(student.family_id),
+          Number(student.id),
+          cursorTimestamp
+        );
       }
       this.db.exec("COMMIT");
     } catch (error) {

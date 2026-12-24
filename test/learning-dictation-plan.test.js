@@ -845,7 +845,7 @@ test("到达时限后收到本轮作答仍先保存证据，再自动结束且�
         eventId: "evt_timing_last_001",
         kind: "submit_answer",
         payload: {
-          answerMode: "paper_self_check",
+          answerMode: "manual_check",
           result: "correct"
         }
       }

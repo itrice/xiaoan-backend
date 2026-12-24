@@ -92,19 +92,11 @@ export function saveAttachmentCrop({
       result.previousStorageKey &&
       result.previousStorageKey !== saved.storageKey
     ) {
-      try {
-        attachmentStore.delete(result.previousStorageKey);
-      } catch {
-        // Orphan-file GC retries a derived file that could not be removed now.
-      }
+      repository.removeAttachmentFiles([result.previousStorageKey]);
     }
     return repository.getAttachment(attachmentId);
   } catch (error) {
-    try {
-      attachmentStore.delete(saved.storageKey);
-    } catch {
-      // The original image was never touched; GC handles a failed cleanup.
-    }
+    repository.removeAttachmentFiles([saved.storageKey]);
     throw error;
   }
 }
@@ -123,11 +115,7 @@ export function clearAttachmentCrop({
   }
   const result = repository.deleteAttachmentCrop(attachmentId);
   if (result.storageKey) {
-    try {
-      attachmentStore.delete(result.storageKey);
-    } catch {
-      // Metadata is already reset; orphan-file GC retries the file.
-    }
+    repository.removeAttachmentFiles([result.storageKey]);
   }
   return repository.getAttachment(attachmentId);
 }
