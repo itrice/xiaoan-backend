@@ -1,4 +1,8 @@
 export const LEARNING_POLICY_VERSION = "m1-v2.0";
+export const DICTATION_POLICY_VERSION = "m1-dictation-v1.0";
+export const DICTATION_AUTO_WAIT_DEFAULT_SECONDS = 10;
+export const DICTATION_AUTO_WAIT_MIN_SECONDS = 3;
+export const DICTATION_AUTO_WAIT_MAX_SECONDS = 60;
 
 export const MASTERY_STAGES = Object.freeze([
   "NOT_STARTED",
@@ -64,6 +68,28 @@ export function addDaysIso(now, days) {
   return date.toISOString();
 }
 
+function nextShanghaiDayStartIso(occurredAt) {
+  const date = new Date(occurredAt);
+  if (Number.isNaN(date.getTime())) {
+    throw new TypeError("occurredAt 必须是有效时间");
+  }
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    })
+      .formatToParts(date)
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value])
+  );
+  const currentDayStart = Date.parse(
+    `${parts.year}-${parts.month}-${parts.day}T00:00:00+08:00`
+  );
+  return new Date(currentDayStart + 24 * 60 * 60 * 1000).toISOString();
+}
+
 /**
  * Deterministic mastery transition for one learning evidence record.
  *
@@ -101,6 +127,26 @@ export function evaluateMasteryTransition({
 
   const previous = asStage(previousStage);
   const highConfidence = confidence === "verified";
+
+  if (kind === "dictation") {
+    // Vocabulary dictation uses the child's self-assessment as the result.
+    // It must never promote historical mastery or enter the math-style
+    // 1/3/7/14/30-day interval ladder. The next dictation is always due on
+    // the next Asia/Shanghai calendar day.
+    const nextStage =
+      previous === "NOT_STARTED" ? "GUIDED" : previous;
+    return {
+      previousStage: previous,
+      nextStage,
+      masteryReached: false,
+      highConfidenceEvidence: false,
+      independentEvidence: false,
+      intervalDays: 1,
+      nextReviewAt: nextShanghaiDayStartIso(occurredAt),
+      policyVersion: DICTATION_POLICY_VERSION
+    };
+  }
+
   const canProvideIndependentEvidence =
     correct === true && independent === true && highConfidence;
 
@@ -116,7 +162,7 @@ export function evaluateMasteryTransition({
         : previous === "NOT_STARTED"
           ? "GUIDED"
           : previous;
-  } else if (kind === "math") {
+  } else {
     if (isRetention) {
       if (previous === "TRANSFER" || previous === "RETAINED") {
         nextStage = "RETAINED";
@@ -131,26 +177,6 @@ export function evaluateMasteryTransition({
           : previous === "INDEPENDENT"
             ? "TRANSFER"
             : "INDEPENDENT";
-    } else {
-      nextStage =
-        previous === "RETAINED" || previous === "TRANSFER"
-          ? previous
-          : "INDEPENDENT";
-    }
-  } else {
-    if (isRetention) {
-      if (
-        previous === "INDEPENDENT" ||
-        previous === "TRANSFER" ||
-        previous === "RETAINED"
-      ) {
-        nextStage = "RETAINED";
-        masteryReached = true;
-      } else {
-        nextStage = "INDEPENDENT";
-      }
-    } else if (isTransfer) {
-      nextStage = "TRANSFER";
     } else {
       nextStage =
         previous === "RETAINED" || previous === "TRANSFER"
@@ -204,70 +230,32 @@ export function deriveDictationEvidence({
   answerMode,
   submittedAnswer = "",
   selfReportedResult = null,
-  expectedAnswer,
-  hintLevel,
-  answerRevealed,
-  matches
 }) {
-  const normalizedMode = String(answerMode || "typed").trim();
-  const noHelp = Number(hintLevel || 0) === 0 && !answerRevealed;
-
-  if (normalizedMode === "paper_self_check") {
-    if (selfReportedResult !== "correct" && selfReportedResult !== "incorrect") {
-      throw new TypeError(
-        "paper_self_check 必须提供 selfReportedResult=correct 或 incorrect"
-      );
-    }
-    return {
-      correct: selfReportedResult === "correct",
-      independent: false,
-      confidence: "self_reported",
-      evidenceKind:
-        selfReportedResult === "correct"
-          ? "dictation_self_reported_correct"
-          : "dictation_self_reported_incorrect"
-    };
+  if (subject !== "chinese" && subject !== "english") {
+    throw new TypeError("听写会话 subject 必须为 chinese 或 english");
   }
-
-  if (normalizedMode === "trusted_review") {
-    if (selfReportedResult !== "correct" && selfReportedResult !== "incorrect") {
-      throw new TypeError(
-        "trusted_review 必须提供 selfReportedResult=correct 或 incorrect"
-      );
-    }
-    return {
-      correct: selfReportedResult === "correct",
-      // A trusted parent/guardian is recording a paper dictation review.
-      // The answer key is necessarily visible during the review; that does
-      // not turn the child's independently written answer into a hinted one.
-      independent: true,
-      confidence: "verified",
-      evidenceKind:
-        selfReportedResult === "correct"
-          ? "dictation_trusted_correct"
-          : "dictation_trusted_incorrect"
-    };
-  }
-
-  if (normalizedMode !== "typed") {
+  if (
+    selfReportedResult !== "correct" &&
+    selfReportedResult !== "incorrect"
+  ) {
     throw new TypeError(
-      "answerMode 只能是 typed、paper_self_check 或 trusted_review"
+      "听写必须提供用户自评结果 result=correct 或 incorrect"
     );
   }
-
-  const correct = matches(subject, submittedAnswer, expectedAnswer);
-  const verified = subject === "english";
+  const normalizedMode =
+    String(answerMode || "paper_self_check").trim() || "paper_self_check";
   return {
-    correct,
-    independent: verified && noHelp,
-    confidence: verified ? "verified" : "self_reported",
-    evidenceKind: verified
-      ? correct
-        ? "dictation_typed_verified"
-        : "dictation_typed_incorrect"
-      : correct
-        ? "dictation_digital_self_check"
-        : "dictation_digital_incorrect"
+    answerMode: normalizedMode,
+    correct: selfReportedResult === "correct",
+    // Typed text remains an auxiliary record only. It is never compared to
+    // the expected answer and never upgrades confidence or independence.
+    independent: false,
+    confidence: "self_reported",
+    evidenceKind:
+      selfReportedResult === "correct"
+        ? "dictation_self_reported_correct"
+        : "dictation_self_reported_incorrect",
+    submittedAnswer: String(submittedAnswer || "").trim()
   };
 }
 

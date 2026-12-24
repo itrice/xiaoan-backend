@@ -248,7 +248,7 @@ test("数学会话由服务端控制提示、证据、修复和幂等", () => {
   }
 });
 
-test("英语听写从低置信自评到独立键入再到延迟保持", () => {
+test("英语听写以用户自评结果为准并始终安排次日再次听写", () => {
   const fixture = createFixture();
   try {
     addEnglishWord(fixture.repository, fixture.student);
@@ -265,6 +265,19 @@ test("英语听写从低置信自评到独立键入再到延迟保持", () => {
       first.task.presentation.audioId
     );
     assert.equal(audio.term, "apple");
+    assert.equal(first.dictationFlow.autoWaitSeconds, 10);
+    assert.equal(first.allowedActions.includes("submit_answer"), false);
+
+    const grading = fixture.service.appendEvent(
+      fixture.context,
+      first.session.id,
+      {
+        eventId: "evt_dictation_begin_1",
+        kind: "begin_grading"
+      }
+    );
+    assert.equal(grading.task.answerRevealed, true);
+    assert.equal(grading.allowedActions.includes("submit_answer"), true);
 
     const selfReport = submit(
       fixture.service,
@@ -277,55 +290,42 @@ test("英语听写从低置信自评到独立键入再到延迟保持", () => {
     assert.equal(selfReport.result.independent, false);
     assert.equal(selfReport.result.nextStage, "GUIDED");
     assert.equal(selfReport.result.intervalDays, 1);
-    assert.equal(selfReport.task.taskKind, "dictation_repair");
-    assert.match(selfReport.task.presentation.audioId, /^aud_/);
-    const repairAudio = fixture.service.authorizeAudio(
-      fixture.context,
-      selfReport.task.presentation.audioId
-    );
-    assert.equal(repairAudio.term, "apple");
+    assert.equal(selfReport.completed, true);
+    assert.equal(selfReport.dictationResult.summary.correctCount, 1);
 
-    const repair = submit(
-      fixture.service,
-      fixture.context,
-      first.session.id,
-      "evt_dictation_0002",
-      { answerMode: "typed", answer: "APPLE" }
-    );
-    assert.equal(repair.result.confidence, "verified");
-    assert.equal(repair.result.independent, true);
-    assert.equal(repair.result.nextStage, "INDEPENDENT");
-    assert.equal(repair.result.intervalDays, 3);
-    assert.equal(repair.completed, true);
-
-    fixture.setNow("2026-12-21T02:00:00.000Z");
+    fixture.setNow("2026-12-19T02:00:00.000Z");
     const retest = fixture.service.createSession(fixture.context, {
       kind: "dictation",
       subject: "english"
     });
     assert.equal(retest.task.taskKind, "dictation_retest");
-    const retained = submit(
+    const retestGrading = fixture.service.appendEvent(
+      fixture.context,
+      retest.session.id,
+      { eventId: "evt_dictation_retest_begin", kind: "begin_grading" }
+    );
+    assert.equal(retestGrading.task.answerRevealed, true);
+    const nextDay = submit(
       fixture.service,
       fixture.context,
       retest.session.id,
       "evt_dictation_0003",
-      { answerMode: "typed", answer: "apple" }
+      { answerMode: "typed", answer: "completely-different", result: "correct" }
     );
-    assert.equal(retained.result.previousStage, "INDEPENDENT");
-    assert.equal(retained.result.nextStage, "RETAINED");
-    assert.equal(retained.result.masteryReached, true);
-    assert.equal(retained.result.intervalDays, 30);
+    assert.equal(nextDay.result.nextStage, "GUIDED");
+    assert.equal(nextDay.result.masteryReached, false);
+    assert.equal(nextDay.result.intervalDays, 1);
 
     const mastery = fixture.service.listMastery(fixture.context);
     assert.equal(mastery.length, 1);
-    assert.equal(mastery[0].stage, "RETAINED");
-    assert.equal(mastery[0].nextReviewAt, "2027-01-20T02:00:00.000Z");
+    assert.equal(mastery[0].stage, "GUIDED");
+    assert.equal(mastery[0].nextReviewAt, "2026-12-19T16:00:00.000Z");
   } finally {
     fixture.repository.close();
   }
 });
 
-test("语文键入不被当成纸笔独立证据，且家庭间音频与会话彻底隔离", () => {
+test("语文键入仅作辅助记录，结果以自评为准且家庭间音频与会话彻底隔离", () => {
   const fixture = createFixture();
   const otherFamily = fixture.repository.createFamily({
     name: "另一个家庭"
@@ -359,31 +359,24 @@ test("语文键入不被当成纸笔独立证据，且家庭间音频与会话�
       (error) => error instanceof LearningCoreError && error.status === 404
     );
 
+    fixture.service.appendEvent(
+      fixture.context,
+      session.session.id,
+      { eventId: "evt_reveal_0001", kind: "reveal_answer" }
+    );
     const typed = submit(
       fixture.service,
       fixture.context,
       session.session.id,
       "evt_chinese_0001",
-      { answerMode: "typed", answer: "朋友" }
+      { answerMode: "typed", answer: "完全不同的输入", result: "correct" }
     );
     assert.equal(typed.result.correct, true);
     assert.equal(typed.result.confidence, "self_reported");
     assert.equal(typed.result.independent, false);
     assert.equal(typed.result.nextStage, "GUIDED");
     assert.equal(typed.result.intervalDays, 1);
-    assert.equal(typed.completed, false);
-    assert.equal(typed.task.taskKind, "dictation_repair");
-
-    const revealed = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      {
-        eventId: "evt_reveal_0001",
-        kind: "reveal_answer"
-      }
-    );
-    assert.equal(revealed.task.answerRevealed, true);
-    assert.equal(revealed.task.presentation.answer, "朋友");
+    assert.equal(typed.completed, true);
   } finally {
     fixture.repository.close();
   }
@@ -427,7 +420,8 @@ test("Agent 内部身份只能通过显式孩子归属创建会话，暂停与�
       }
     );
     assert.equal(resumed.session.status, "active");
-    assert.ok(resumed.allowedActions.includes("submit_answer"));
+    assert.ok(resumed.allowedActions.includes("begin_grading"));
+    assert.equal(resumed.allowedActions.includes("submit_answer"), false);
     const replay = fixture.service.appendEvent(
       internalContext,
       created.session.id,
@@ -492,8 +486,8 @@ test("Agent 内部身份只能通过显式孩子归属创建会话，暂停与�
         ),
       (error) =>
         error instanceof LearningCoreError &&
-        error.status === 403 &&
-        error.code === "LEARNING_REVIEW_FORBIDDEN"
+        error.status === 409 &&
+        error.code === "LEARNING_DICTATION_GRADING_REQUIRED"
     );
   } finally {
     fixture.repository.close();
@@ -610,7 +604,7 @@ test("会话创建支持 requestId 幂等，事件标识按孩子隔离", () => 
   }
 });
 
-test("家长可信复核纸笔听写可作为独立证据，内部服务不能自行复核", () => {
+test("家长复核标签不改写用户自评结果，也不再产生独立掌握证据", () => {
   const fixture = createFixture();
   try {
     addEnglishWord(fixture.repository, fixture.student, "friend");
@@ -631,15 +625,15 @@ test("家长可信复核纸笔听写可作为独立证据，内部服务不能�
       "evt_trusted_review_1",
       { answerMode: "trusted_review", result: "correct" }
     );
-    assert.equal(reviewed.result.confidence, "verified");
-    assert.equal(reviewed.result.independent, true);
-    assert.equal(reviewed.result.nextStage, "INDEPENDENT");
+    assert.equal(reviewed.result.confidence, "self_reported");
+    assert.equal(reviewed.result.independent, false);
+    assert.equal(reviewed.result.nextStage, "GUIDED");
   } finally {
     fixture.repository.close();
   }
 });
 
-test("最后一项听写收到“下一个”时自动完成并保留幂等结果", () => {
+test("最后一项听写的“下一个”严格禁用，不用它伪装完成会话", () => {
   const fixture = createFixture();
   try {
     addEnglishWord(fixture.repository, fixture.student, "friend");
@@ -661,30 +655,23 @@ test("最后一项听写收到“下一个”时自动完成并保留幂等结�
     assert.equal(second.allowedActions.includes("complete_session"), true);
     assert.equal(second.isLastTask, true);
 
-    const finished = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      { eventId: "evt_auto_finish_next_2", kind: "next_item" }
+    assert.throws(
+      () =>
+        fixture.service.appendEvent(
+          fixture.context,
+          session.session.id,
+          { eventId: "evt_auto_finish_next_2", kind: "next_item" }
+        ),
+      (error) =>
+        error instanceof LearningCoreError &&
+        error.status === 409 &&
+        error.code === "LEARNING_NO_NEXT_ITEM"
     );
-    assert.equal(finished.session.status, "completed");
-    assert.equal(finished.completed, true);
-    assert.equal(finished.isLastTask, false);
-    assert.equal(finished.task, null);
     assert.equal(
-      fixture.repository.db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM learning_tasks WHERE session_id = ? AND status = 'skipped'"
-        )
-        .get(session.session.id).count,
-      2
+      fixture.service.getSession(fixture.context, session.session.id).session
+        .status,
+      "active"
     );
-
-    const replayed = fixture.service.appendEvent(
-      fixture.context,
-      session.session.id,
-      { eventId: "evt_auto_finish_next_2", kind: "next_item" }
-    );
-    assert.deepEqual(replayed, finished);
   } finally {
     fixture.repository.close();
   }

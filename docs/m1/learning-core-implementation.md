@@ -1,9 +1,11 @@
 # M1 学习核心实现说明
 
-> 状态：P0 数学闭环、P1 家长端、扫码动态绑定、平台管理与完整听写计划已实现，待最终部署与真机复验
+> 状态：P0 数学闭环、P1 家长端、扫码动态绑定、平台管理、完整听写计划及 ADR-0006/ADR-0007 听写流程已实现，待最终部署与真机复验
 > 日期：2026-12-18
 > 分支：`codex/m1-learning-core`
 > 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
+
+> **ADR-0006、ADR-0007 已实施**：[ADR-0006](../../../xiaoan/docs/decisions/ADR-0006-dictation-user-judgment.md) 的词汇听写改为用户自评直接为准、正确词次日复测、只有错词当次重做一次；[ADR-0007](../../../xiaoan/docs/decisions/ADR-0007-dictation-wait-and-grading-flow.md) 的自动听写等待时间按“孩子 × 学科”由家长配置（默认 10 秒，整数 3–60 秒），写入会话快照；核对批改点击“正确/错误”后幂等保存并自动前进，错误词先入队、第一遍核对结束后在场次末尾统一重做一次；首个“上一个”和末个“下一个”严格禁用且不得循环。新听写证据使用 `policy_version=m1-dictation-v1.0`；迁移 v42 为加法迁移，旧 `vocab_review_events`、历史掌握和归档考试数据保留原含义，不回写为新规则。
 
 ## 1. 基线与复用决策
 
@@ -29,12 +31,13 @@
 | `src/learning/http.js` | 浏览器 API、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33/v34/v36/v37 | 加法建立 `learning_*`、音频授权、页面授权和终端扫码绑定；v36 增加语文固定组词听写，v37 增加数学流程阶段与知识缺口 |
+| `src/migrations.js` v33/v34/v36/v37/v42 | 加法建立 `learning_*`、音频授权、页面授权和终端扫码绑定；v36 增加语文固定组词听写，v37 增加数学流程阶段与知识缺口，v42 增加按孩子和学科保存的听写等待设置 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
 | `test/learning-core-http.test.js` | 家庭会话、内部 Agent 契约、设备绑定、幂等和音频授权 |
 | `test/learning-dictation-plan.test.js` | 听写选题顺序、每日配额、训练计划、暂停恢复、时间限额与慢速音频拒绝 |
+| `test/learning-dictation-flow.test.js` | 自评后自动前进、错词末尾统一重做、首尾导航、暂停倒计时与设置快照 |
 | `test/eink-learning-page.test.js` | 学习页面排版、帧长度、极性和超页拒绝 |
 
 旧政策测试保留在 `test/learning-policy.test.js`，没有因新增测试而删除历史回归覆盖。
@@ -76,12 +79,19 @@ v37 新增：
 - 前置关系从现有知识卡 `prerequisites_json` 读取，在到期、掌握阶段相同的候选中优先选择上游前置缺口；
 - `device_pairing_claims` 保存终端发起、家长确认、终端单次领取的短时绑定申请；数据库只存轮询密钥哈希，长期设备令牌仍只在领取响应中出现一次。
 
+v42 新增：
+
+- `learning_dictation_settings` 按 `family_id × student_id × subject` 保存 `auto_wait_seconds`，数据库约束为 3–60 秒；无记录时服务端返回默认 10 秒；
+- 新听写会话把当前等待秒数写入 `learning_sessions.focus_json.dictationFlow.autoWaitSeconds`，形成不可变场次快照；家长中途修改只影响后续新会话；
+- `dictationFlow` 同步保存阶段（`dictation / grading / retry / result`）、第一遍词表与结果、当前索引、错词重做任务队列、下次复习时间和暂停时剩余倒计时；
+- 重做任务以 `dictation_repair` 追加在会话末尾并签发自己的音频授权，第一遍错词不插队、不改写原核对顺序。
+
 关键约束：
 
 - `event_id` 与 `request_id` 的唯一性按家庭/孩子作用域隔离，不使用跨租户全局唯一值；
 - `request_id` 相同、但会话类型不同的重放返回 `LEARNING_REQUEST_ID_CONFLICT`；
 - 所有学习数据同时带 `family_id`、`student_id`，查询经过当前租户上下文；
-- 历史 `vocab_review_events`、旧 `mastery_evidence` 和旧 `review_schedule` 不改写，不自动提升为新掌握。
+- v42 只新增设置表；历史 `vocab_review_events`、旧 `mastery_evidence`、旧 `review_schedule` 和已有会话 `focus_json` 不改写，不自动提升为新掌握。
 
 ## 3. 政策与证据
 
@@ -98,15 +108,16 @@ v37 新增：
 
 ### 3.2 英语单词与语文词语听写
 
-- `paper_self_check` 是低置信自评，不能直接提升独立阶段；
-- 英语 `typed` 由服务端确定性比对，无提示且未揭示时是 `verified` 独立证据；
-- 语文 `typed` 可能受输入法联想影响，默认仍标记为 `self_reported`，不得伪装成纸笔独立证据；
-- `trusted_review` 仅允许家长会话提交，视为对纸笔听写的可信复核；Agent/设备服务不能自行提交可信复核；
-- 错词会生成 `dictation_repair` 任务和新的不透明音频授权；
-- 订正任务紧跟当前错词插入，后续待做项顺延一位；同一单元内同一个词条的多个来源只计一次；
+- 对错只接受用户自评 `result=correct|incorrect`；键入、OCR、家长复核或 Agent 标签都不参与自动判题、置信度或复习日期，所有新听写证据统一记录为 `self_reported` 且不生成独立掌握结论；
+- 自评正确不在当天追加或重做，直接安排次日再次听写；自评错误先进入会话内待重做队列，第一遍核对继续向后，不在点击“错误”的瞬间插队；
+- 全部词完成第一遍核对后，无错词直接进入结果页；有错词则按原顺序追加 `dictation_repair` 任务和新的不透明音频授权，每个错词在本场次末尾只重做一次；
+- 重做后不再循环，正确词与错词都安排次日再次听写；新政策不进入 3/7/14/30 天间隔，也不提升或降级历史词汇掌握阶段，`policy_version` 为 `m1-dictation-v1.0`；
+- 核对批改点击“正确/错误”后，服务端在同一幂等事务中记录本次自评并返回下一状态；重复 `event_id` 不会重复计数或越过下一项。用户可用“上一个”返回旧词并重新自评；
+- 第一遍和重做阶段均遵守有序词表边界：第一项无“上一个”、最后一项无“下一个”，单项两者都无；`next_item` 在末项返回 `409 LEARNING_NO_NEXT_ITEM`，不冒充完成会话；
+- 家长按“孩子 × 学科”读取或更新等待时间（默认 10 秒，整数 3–60 秒）；新会话保存快照，暂停时保存剩余秒数，继续后恢复，手动切词清空当前倒计时；
 - 听写队列复用现有 `vocab_items`、教材词书和标准音频目录，不新增第二套词书数据；
 - 相同教材相同单元的词语包含某生字时，该生字不单独出题；未覆盖生字使用 occurrence 上固定组词，不由模型临时组词；
-- 听写队列顺序固定为“多次错词的到期复习 → 其他到期复习 → 近期未修复错词 → 家长计划或未学过的新词”；
+- 听写队列仍优先“多次错词的到期复习 → 其他到期复习 → 近期且当天未出现的错词 → 家长计划或未学过的新词”；当天已自评过的词不再被“近期错词”分支重复拉进下一场；
 - `vocab_settings.daily_limit` 控制同一自然日（Asia/Shanghai）内不同有效词条的总上限；同一天多个会话共享已用配额，错词订正、重复提交和同一词条再次出现不重复占名额；
 - 单场听写最多选择 24 项；每日上限大于 24 时，剩余配额留到后续会话。进入队列的答案必须能在 `dictation_complete` 固定版式（27px、单栏 318px）中完整显示，超宽英文对白或短语不进入听写队列，也不占用本场名额；
 - 有已保存训练计划时，新词数仍受当日剩余配额约束：按天数模式取“计划剩余日均新词数”，按每日词数模式取家长设置的固定每日新词数；无计划时从当前有效教材的未学过词补充；
@@ -124,6 +135,8 @@ POST /api/learning/v2/sessions/{session_id}/events
 GET  /api/learning/v2/audio/{audio_id}?format=mp3|ogg
 GET  /api/learning/v2/progress
 GET  /api/learning/v2/reports/weekly?to=<ISO time>
+GET  /api/parent/children/{child_id}/dictation-settings/{chinese|english}
+PATCH /api/parent/children/{child_id}/dictation-settings/{chinese|english}
 ```
 
 浏览器会话视图包含：
@@ -134,6 +147,8 @@ GET  /api/learning/v2/reports/weekly?to=<ISO time>
 - `allowedActions`；
 - `result`（仅在提交事件响应中）：是否独立、置信度、阶段/间隔变化和反馈。
 - `dictationPlan`（仅听写会话）：日期、教材/词书、数量与时间限额、可用/已计划/顺延数量、活跃时间进度和自动完成原因；不包含答案或原文；
+- `dictationFlow`（仅听写会话）：政策版本、`phase`、场次等待快照、暂停剩余秒数、第一遍与重做计数、当前索引、首尾禁用标记和次日复习时间；
+- `dictationResult`（听写完成后）：安全答案列表及 `summary`，含总数、自评正确/错误数、已重做错词数、重做任务数和次日复习时间；
 - 数学会话另有 `mathFlow`：当前阶段、最小缺口与原因、已执行步骤和下一复习安排。
 
 浏览器请求体目前使用领域字段：
@@ -141,10 +156,16 @@ GET  /api/learning/v2/reports/weekly?to=<ISO time>
 ```json
 {
   "eventId": "evt_web_0001",
-  "kind": "submit_answer",
-  "payload": { "answerMode": "typed", "answer": "apple" }
+  "kind": "record_repair",
+  "payload": {
+    "answerMode": "paper_self_check",
+    "result": "correct",
+    "answer": "apple"
+  }
 }
 ```
+
+其中 `answer` 只作辅助展示记录，不能改变 `result`。进入核对时提交 `begin_grading` 或 `reveal_answer`；第一遍核对提交 `submit_answer`，错词重做提交 `record_repair`。家长设置 PATCH 请求体为 `{"autoWaitSeconds": 10}`，响应中的 `appliesTo` 固定为 `next_session`。
 
 ## 5. Agent 内部契约
 
@@ -194,7 +215,8 @@ GET  /internal/v1/learning/pages/{page_id}
     "request_audio_replay",
     "request_hint",
     "reveal_answer",
-    "submit_result",
+    "begin_grading",
+    "next_item",
     "pause_session",
     "complete_session",
     "end_session"
@@ -204,7 +226,41 @@ GET  /internal/v1/learning/pages/{page_id}
     "rate": "normal",
     "page_id": "page_..."
   },
+  "dictation_flow": {
+    "policy_version": "m1-dictation-v1.0",
+    "phase": "dictation",
+    "auto_wait_seconds": 10,
+    "auto_wait_remaining_seconds": null,
+    "first_pass_total": 5,
+    "first_pass_completed": 0,
+    "retry_total": 0,
+    "retry_completed": 0,
+    "pending_retry_count": 0,
+    "current_index": 0,
+    "current_total": 5,
+    "is_first": true,
+    "is_last": false,
+    "next_review_at": null
+  },
   "speech": "先听一遍，再把听到的单词或词语写下来。"
+}
+```
+
+听写完成后会话视图附加 `dictation_result`，内部协议字段固定为 snake_case，
+供 Agent 严格解析且不包含答案原文：
+
+```json
+{
+  "dictation_result": {
+    "summary": {
+      "total": 2,
+      "correct_count": 1,
+      "incorrect_count": 1,
+      "repaired_count": 1,
+      "retry_count": 1,
+      "next_review_at": "2026-12-18T16:00:00.000Z"
+    }
+  }
 }
 ```
 
@@ -239,14 +295,18 @@ GET  /internal/v1/learning/pages/{page_id}
 | `request_hint` | `request_hint` |
 | `reveal_answer` | `reveal_answer` |
 | `submit_result` / `submit_answer` | `submit_answer` |
+| `begin_grading` | `begin_grading` |
+| `record_repair` | `record_repair` |
+| `next_item` | `next_item` |
+| `previous_item` | `previous_item` |
 | `request_audio_replay` | `request_audio_replay`（仅 `rate=normal`） |
 
 提交载荷：
 
 - 数学：`{"source":"device","answer":"1"}`；
-- 英语/语文键入：`{"source":"device","answerMode":"typed","answer":"apple"}`；
-- 纸笔听写自评：`{"source":"device","answerMode":"paper_self_check","result":"correct|incorrect","errorCategory":"..."}`；
-- `trusted_review` 只能由家长浏览器会话使用，Agent 服务不能提交。
+- 英语/语文第一遍自评：`{"source":"device","answerMode":"typed","answer":"apple","result":"correct|incorrect","errorCategory":"..."}`；`answer` 仅作辅助记录，结果始终由 `result` 决定；
+- 错词重做：`{"source":"device","answerMode":"paper_self_check","result":"correct"}`，或使用 `name=record_repair`；
+- 不允许 Agent/设备提交独立掌握、置信度、复习日期或系统判题结果；`trusted_review`、OCR 和键入内容均不会改变用户自评。
 
 事件响应：
 
@@ -310,7 +370,7 @@ If-None-Match: "<last-etag>"   # 可选
 - 数学诊断、最小知识缺口、提示修补、独立练习、同知识点不同题的真实变式、延迟保持与下次复习展示；
 - 数学当前任务生成、提示阶梯、答案门控、确定性判题、独立/提示证据、练习后动态推进任务；
 - `/api/learning/v2/progress` 与周报汇总 `learning_evidence / learning_mastery / learning_review_items`，输出稳定知识点、优先缺口、家长行动和真实数据边界；
-- 英语与语文听写任务、标准音频授权、低置信自评、键入校验、错词修复、延迟保持和隔离；
+- 英语与语文听写任务、标准音频授权、用户自评、第一遍自动前进、末尾错词统一重做、可配置等待时间、首尾导航和隔离；
 - 暂停、恢复、结束、主动完成和重听事件；
 - 会话请求幂等、事件幂等、设备绑定和跨家庭隔离；
 - 家长端孩子管理、设备管理、进度、周报、手动配对码 UI，以及终端发起/家长确认/终端单次领取的扫码动态绑定；
@@ -323,13 +383,14 @@ If-None-Match: "<last-etag>"   # 可选
 - 跨知识点迁移题和更高难度的变式生成策略；
 - 跨设备同时打开多个听写会话的配额预留仲裁；当前每日配额按已提交的有效词条扣除，正常顺序恢复/继续学习不会超额；
 - 图片型数学题、答案反馈页和更多题型的自定义页面排版；当前无安全文字题面的图片题不签发页面，需后续复用照片路径补齐；本轮未开放的页面类型必须返回明确错误或省略 `page_id`；
-- 可信家长复核的独立浏览器 UI；慢速音频按 ADR-0005 不在本轮 M1 范围；
+- 慢速音频按 ADR-0005 不在本轮 M1 范围；
 - 真实固件编译、烧录后的扫码配对、心跳、断网复连、P95 延迟和极端内存测试；本机开发环境没有 ESP-IDF，需在已安装 ESP-IDF 的机器完成。
 
 ## 7. 迁移、回滚与上线
 
 - v33 是加法迁移：不改写旧错题、词书、复习事件和掌握表；
 - v38 新增独立的听写核对页授权表，不改写既有页面授权或学习证据；
+- v42 只新增 `learning_dictation_settings` 与对应服务逻辑；不改写已有会话、证据或历史词汇复习事件；
 - 迁移前沿用仓库一致性备份；生产数据升级后若回滚镜像，旧服务必须能够忽略新表；
 - 新学习链路应先灰度和影子验证，不与旧复习接口同时为同一事件写掌握；
 - 一旦新会话开始产生生产证据，回滚前必须停止相关写入并备份 v33 数据；

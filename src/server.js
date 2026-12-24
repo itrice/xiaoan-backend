@@ -1135,6 +1135,34 @@ async function handleTenantApi(request, response, url) {
     return;
   }
 
+  const dictationSettingsMatch = url.pathname.match(
+    /^\/api\/parent\/children\/(\d+)\/dictation-settings\/([^/]+)$/
+  );
+  if (dictationSettingsMatch && request.method === "GET") {
+    return sendJson(
+      response,
+      200,
+      learningService.getDictationSettings(
+        request.tenantContext,
+        parseId(dictationSettingsMatch[1]),
+        dictationSettingsMatch[2]
+      )
+    );
+  }
+  if (dictationSettingsMatch && request.method === "PATCH") {
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      learningService.updateDictationSettings(
+        request.tenantContext,
+        parseId(dictationSettingsMatch[1]),
+        dictationSettingsMatch[2],
+        { autoWaitSeconds: body.autoWaitSeconds }
+      )
+    );
+  }
+
   if (request.method === "GET" && url.pathname === "/api/health") {
     const build = await getBuildInfo();
     return sendJson(response, 200, {

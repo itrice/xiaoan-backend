@@ -504,16 +504,31 @@ test("M1 语文听写会话过滤覆盖生字并用固定组词授权音频和�
       payload: {
         source: "device",
         answerMode: "typed",
-        answer: "拜访"
+        answer: "拜访",
+        result: "incorrect"
       }
     });
-    assert.equal(corrected.result.correct, true);
+    assert.equal(corrected.result.correct, false);
     assert.equal(corrected.result.confidence, "self_reported");
     assert.equal(corrected.task.contentType, "vocabulary");
-    assert.equal(corrected.task.taskKind, "dictation_repair");
+    assert.equal(corrected.task.taskKind, "dictation_new");
+    assert.equal(corrected.dictationFlow.phase, "grading");
+    assert.equal(corrected.dictationFlow.pendingRetryCount, 1);
+
+    const retry = service.appendEvent(context, created.session.id, {
+      eventId: "evt-zh-group-submit-2",
+      kind: "submit_answer",
+      payload: {
+        source: "device",
+        answerMode: "typed",
+        answer: "尽力",
+        result: "correct"
+      }
+    });
+    assert.equal(retry.task.taskKind, "dictation_repair");
     const repairAudio = service.authorizeAudio(
       context,
-      corrected.task.presentation.audioId
+      retry.task.presentation.audioId
     );
     assert.equal(repairAudio.term, "拜访");
   });

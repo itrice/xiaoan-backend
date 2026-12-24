@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DICTATION_POLICY_VERSION,
   LEARNING_POLICY_VERSION,
   deriveDictationEvidence,
   deriveMathAttemptEvidence,
@@ -122,7 +123,7 @@ test("延迟保持失败会降级并提前复习", () => {
   assert.equal(failed.intervalDays, 1);
 });
 
-test("英语与语文听写按声音与输入方式区分证据置信度", () => {
+test("英语与语文听写只以用户自评作为结果，不采用键入或复核置信度", () => {
   assert.equal(dictationAnswersMatch("english", " Apple ", "apple"), true);
   assert.equal(dictationAnswersMatch("english", "apples", "apple"), false);
   assert.equal(dictationAnswersMatch("chinese", " 朋友 ", "朋友"), true);
@@ -130,37 +131,27 @@ test("英语与语文听写按声音与输入方式区分证据置信度", () =>
   const englishTyped = deriveDictationEvidence({
     subject: "english",
     answerMode: "typed",
-    submittedAnswer: "apple",
-    expectedAnswer: "apple",
-    hintLevel: 0,
-    answerRevealed: false,
-    matches: dictationAnswersMatch
+    submittedAnswer: "definitely-wrong",
+    selfReportedResult: "correct"
   });
   assert.equal(englishTyped.correct, true);
-  assert.equal(englishTyped.independent, true);
-  assert.equal(englishTyped.confidence, "verified");
+  assert.equal(englishTyped.independent, false);
+  assert.equal(englishTyped.confidence, "self_reported");
 
   const chineseTyped = deriveDictationEvidence({
     subject: "chinese",
     answerMode: "typed",
     submittedAnswer: "朋友",
-    expectedAnswer: "朋友",
-    hintLevel: 0,
-    answerRevealed: false,
-    matches: dictationAnswersMatch
+    selfReportedResult: "incorrect"
   });
-  assert.equal(chineseTyped.correct, true);
+  assert.equal(chineseTyped.correct, false);
   assert.equal(chineseTyped.independent, false);
   assert.equal(chineseTyped.confidence, "self_reported");
 
   const paper = deriveDictationEvidence({
     subject: "chinese",
     answerMode: "paper_self_check",
-    selfReportedResult: "correct",
-    expectedAnswer: "朋友",
-    hintLevel: 0,
-    answerRevealed: false,
-    matches: dictationAnswersMatch
+    selfReportedResult: "correct"
   });
   assert.equal(paper.correct, true);
   assert.equal(paper.confidence, "self_reported");
@@ -169,14 +160,25 @@ test("英语与语文听写按声音与输入方式区分证据置信度", () =>
   const trusted = deriveDictationEvidence({
     subject: "chinese",
     answerMode: "trusted_review",
-    selfReportedResult: "correct",
-    expectedAnswer: "朋友",
-    hintLevel: 0,
-    answerRevealed: false,
-    matches: dictationAnswersMatch
+    selfReportedResult: "correct"
   });
-  assert.equal(trusted.confidence, "verified");
-  assert.equal(trusted.independent, true);
+  assert.equal(trusted.confidence, "self_reported");
+  assert.equal(trusted.independent, false);
+
+  const transition = evaluateMasteryTransition({
+    kind: "dictation",
+    subject: "english",
+    previousStage: "INDEPENDENT",
+    correct: true,
+    independent: false,
+    confidence: "self_reported",
+    occurredAt: "2026-12-18T02:00:00.000Z"
+  });
+  assert.equal(transition.nextStage, "INDEPENDENT");
+  assert.equal(transition.masteryReached, false);
+  assert.equal(transition.intervalDays, 1);
+  assert.equal(transition.nextReviewAt, "2026-12-18T16:00:00.000Z");
+  assert.equal(transition.policyVersion, DICTATION_POLICY_VERSION);
 });
 
 test("数学作答证据由提示等级和答案揭示状态推导", () => {
