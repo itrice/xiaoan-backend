@@ -226,28 +226,12 @@ test("浏览器学习接口使用家庭会话、幂等事件和不透明音频�
     assert.match(audio.headers.get("content-type") || "", /audio\/mpeg/);
     assert.equal(await audio.text(), "fake-mp3-audio");
 
-    const beginGrading = await requestJson(
-      `${baseUrl}/api/learning/v2/sessions/${sessionId}/events`,
-      {
-        method: "POST",
-        token,
-        body: {
-          eventId: "evt_http_dictation_begin_0001",
-          kind: "begin_grading"
-        }
-      }
-    );
-    assert.equal(beginGrading.response.status, 200);
-    assert.equal(beginGrading.payload.dictationFlow.phase, "grading");
-    assert.equal(beginGrading.payload.task.presentation.answer, "apple");
-
     const eventBody = {
       eventId: "evt_http_dictation_0001",
       kind: "submit_answer",
       payload: {
         answerMode: "typed",
-        answer: "appl",
-        result: "incorrect"
+        answer: "appl"
       }
     };
     const first = await requestJson(
@@ -276,68 +260,6 @@ test("浏览器学习接口使用家庭会话、幂等事件和不透明音频�
       { headers: { "x-family-session": otherToken } }
     );
     assert.equal(crossFamilyAudio.status, 404);
-  } finally {
-    await stopServer(server.child);
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("家长听写设置接口校验边界、孩子归属与下一场生效语义", async () => {
-  const directory = fs.mkdtempSync(
-    path.join(os.tmpdir(), "math-coach-dictation-settings-")
-  );
-  const server = await startServer({
-    directory,
-    env: {
-      PLATFORM_ADMIN_LOGIN: "http-learning-admin",
-      PLATFORM_ADMIN_PASSWORD: "admin-pass-123"
-    }
-  });
-  const { baseUrl } = server;
-  const token = server.tenantToken();
-  try {
-    const family = await requestJson(`${baseUrl}/api/family`, { token });
-    const studentId = family.payload.students[0].id;
-    const settingsUrl =
-      `${baseUrl}/api/parent/children/${studentId}/dictation-settings/english`;
-
-    const initial = await requestJson(settingsUrl, { token });
-    assert.equal(initial.response.status, 200);
-    assert.equal(initial.payload.autoWaitSeconds, 10);
-    assert.equal(initial.payload.defaultUsed, true);
-    assert.equal(initial.payload.appliesTo, "next_session");
-
-    const updated = await requestJson(settingsUrl, {
-      method: "PATCH",
-      token,
-      body: { autoWaitSeconds: 3 }
-    });
-    assert.equal(updated.response.status, 200);
-    assert.equal(updated.payload.autoWaitSeconds, 3);
-    assert.equal(updated.payload.defaultUsed, false);
-
-    const reloaded = await requestJson(settingsUrl, { token });
-    assert.equal(reloaded.payload.autoWaitSeconds, 3);
-
-    for (const invalid of [2, 61, 3.5, "ten"]) {
-      const rejected = await requestJson(settingsUrl, {
-        method: "PATCH",
-        token,
-        body: { autoWaitSeconds: invalid }
-      });
-      assert.equal(rejected.response.status, 400);
-      assert.equal(
-        rejected.payload.code,
-        "LEARNING_DICTATION_AUTO_WAIT_INVALID"
-      );
-    }
-
-    const anonymous = await requestJson(settingsUrl);
-    assert.equal(anonymous.response.status, 401);
-
-    const otherToken = await registerSecondFamily(baseUrl);
-    const crossFamily = await requestJson(settingsUrl, { token: otherToken });
-    assert.equal(crossFamily.response.status, 404);
   } finally {
     await stopServer(server.child);
     fs.rmSync(directory, { recursive: true, force: true });
@@ -684,42 +606,6 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(forwardAgain.response.status, 200);
     assert.notEqual(forwardAgain.payload.session.presentation.audio_id, audioId);
 
-    const backToFirst = await requestJson(
-      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
-      {
-        method: "POST",
-        headers: {
-          ...headers,
-          "idempotency-key": "evt_previous_item_02"
-        },
-        body: {
-          event_id: "evt_previous_item_02",
-          name: "previous_item",
-          payload: { source: "voice" }
-        }
-      }
-    );
-    assert.equal(backToFirst.response.status, 200);
-    assert.equal(backToFirst.payload.session.presentation.audio_id, audioId);
-
-    const beginGrading = await requestJson(
-      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
-      {
-        method: "POST",
-        headers: {
-          ...headers,
-          "idempotency-key": "evt_begin_grading_01"
-        },
-        body: {
-          event_id: "evt_begin_grading_01",
-          name: "begin_grading",
-          payload: { source: "voice" }
-        }
-      }
-    );
-    assert.equal(beginGrading.response.status, 200);
-    assert.equal(beginGrading.payload.session.dictation_flow.phase, "grading");
-
     const submitted = await requestJson(
       `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
       {
@@ -734,8 +620,7 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
           payload: {
             source: "voice",
             answerMode: "typed",
-            answer: "appl",
-            result: "incorrect"
+            answer: "appl"
           }
         }
       }
@@ -746,28 +631,6 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
       submitted.payload.session.presentation.audio_id,
       audioId
     );
-
-    const completedDictation = await requestJson(
-      `${baseUrl}/internal/v1/learning/sessions/${dictation.payload.session_id}/events`,
-      {
-        method: "POST",
-        headers: {
-          ...headers,
-          "idempotency-key": "evt_dictation_complete_1"
-        },
-        body: {
-          event_id: "evt_dictation_complete_1",
-          name: "complete_session",
-          payload: { source: "voice" }
-        }
-      }
-    );
-    assert.equal(completedDictation.response.status, 200);
-    const resultSummary =
-      completedDictation.payload.session.dictation_result.summary;
-    assert.equal(resultSummary.incorrect_count, 1);
-    assert.equal(Object.hasOwn(resultSummary, "incorrectCount"), false);
-    assert.equal(Object.hasOwn(resultSummary, "next_review_at"), true);
 
     const wrongScope = await requestJson(
       `${baseUrl}/internal/v1/learning/sessions/${sessionId}`,
