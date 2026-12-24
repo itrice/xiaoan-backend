@@ -83,6 +83,7 @@ import { createLearningHttpHandlers } from "./learning/http.js";
 import { createLearningPageService } from "./learning/pages.js";
 import { createCompanionMemoryService } from "./companion/memory-service.js";
 import { createCompanionHttpHandlers } from "./companion/http.js";
+import { createFeatureFlagService } from "./platform/feature-flags.js";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, "..");
@@ -103,7 +104,8 @@ const attachmentsDirectory = process.env.ATTACHMENTS_DIR
 const repository = createRepository(databasePath, {
   attachmentDirectory: attachmentsDirectory
 });
-const authService = createAuthService({ repository });
+const featureFlagService = createFeatureFlagService({ repository });
+const authService = createAuthService({ repository, featureFlagService });
 const deviceService = createDeviceService({
   repository,
   webBaseUrl:
@@ -609,6 +611,14 @@ function parseVocabTrainingDuration(value) {
     throw new HttpError(400, "背诵天数必须是 1～3650 的整数");
   }
   return days;
+}
+
+function parseVocabTrainingDailyCount(value) {
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    throw new HttpError(400, "每日新词数必须是 1～100 的整数");
+  }
+  return count;
 }
 
 function parseVocabPageNumber(value) {
@@ -1605,6 +1615,123 @@ async function handleTenantApi(request, response, url) {
     });
   }
 
+  if (request.method === "GET" && url.pathname === "/api/admin/families") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.listPlatformFamilies(adminContext, {
+        limit: Number(url.searchParams.get("limit") || 100)
+      })
+    );
+  }
+
+  const adminFamilyMatch = url.pathname.match(
+    /^\/api\/admin\/families\/(\d+)$/
+  );
+  if (adminFamilyMatch && request.method === "GET") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.getPlatformFamily(
+        adminContext,
+        parseId(adminFamilyMatch[1])
+      )
+    );
+  }
+
+  const adminFamilyStatusMatch = url.pathname.match(
+    /^\/api\/admin\/families\/(\d+)\/status$/
+  );
+  if (adminFamilyStatusMatch && request.method === "PATCH") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.setPlatformFamilyStatus(
+        adminContext,
+        parseId(adminFamilyStatusMatch[1]),
+        { status: body.status }
+      )
+    );
+  }
+
+  const adminDeviceRevokeMatch = url.pathname.match(
+    /^\/api\/admin\/devices\/(\d+)\/revoke$/
+  );
+  if (adminDeviceRevokeMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.revokePlatformDevice(
+        adminContext,
+        parseId(adminDeviceRevokeMatch[1])
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/admin/feature-flags") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.listPlatformFeatureFlags(adminContext)
+    );
+  }
+
+  const adminFeatureFlagMatch = url.pathname.match(
+    /^\/api\/admin\/feature-flags\/([a-z0-9_]+)$/
+  );
+  if (adminFeatureFlagMatch && request.method === "PATCH") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const body = await readJson(request);
+    return sendJson(
+      response,
+      200,
+      authService.setPlatformFeatureFlag(
+        adminContext,
+        adminFeatureFlagMatch[1],
+        { enabled: body.enabled }
+      )
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/admin/audit") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.listPlatformAudit(adminContext, {
+        limit: Number(url.searchParams.get("limit") || 50),
+        action: url.searchParams.get("action")
+      })
+    );
+  }
+
   if (request.method === "POST" && url.pathname === "/api/admin/invite-codes") {
     const adminContext = resolvePlatformAdminContext({
       repository,
@@ -1665,7 +1792,26 @@ async function handleTenantApi(request, response, url) {
       response,
       200,
       authService.updateFamilyQuota(adminContext, parseId(adminFamilyQuotaMatch[1]), {
-        maxChildren: body.maxChildren
+        maxChildren: body.maxChildren,
+        maxDevices: body.maxDevices
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/admin/question-bank") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    const subjectValue = url.searchParams.get("subject");
+    return sendJson(
+      response,
+      200,
+      authService.listPublicQuestions(adminContext, {
+        subject: subjectValue ? parseQuestionSubject(subjectValue) : null,
+        grade: url.searchParams.get("grade"),
+        includeRetired: url.searchParams.get("includeRetired") === "true",
+        limit: Number(url.searchParams.get("limit") || 100)
       })
     );
   }
@@ -1739,6 +1885,24 @@ async function handleTenantApi(request, response, url) {
       authService.publishPublicQuestion(
         adminContext,
         parseId(adminQuestionPublishMatch[1])
+      )
+    );
+  }
+
+  const adminQuestionRetireMatch = url.pathname.match(
+    /^\/api\/admin\/question-bank\/(\d+)\/retire$/
+  );
+  if (adminQuestionRetireMatch && request.method === "POST") {
+    const adminContext = resolvePlatformAdminContext({
+      repository,
+      headers: request.headers
+    });
+    return sendJson(
+      response,
+      200,
+      authService.retirePublicQuestion(
+        adminContext,
+        parseId(adminQuestionRetireMatch[1])
       )
     );
   }
@@ -4135,6 +4299,14 @@ async function handleTenantApi(request, response, url) {
       body.subject === undefined || body.subject === null
         ? "english"
         : parseVocabSubject(body.subject);
+    const hasDurationInput = body.durationDays !== undefined;
+    const hasDailyNewCountInput = body.dailyNewCount !== undefined;
+    if (hasDurationInput === hasDailyNewCountInput) {
+      throw new HttpError(
+        400,
+        "durationDays 和 dailyNewCount 必须且只能提供一个"
+      );
+    }
     return sendJson(
       response,
       200,
@@ -4142,7 +4314,15 @@ async function handleTenantApi(request, response, url) {
         studentId: currentVocabStudentId(),
         subject,
         textbookId: parseVocabItemId(body.textbookId, "词书编号"),
-        durationDays: parseVocabTrainingDuration(body.durationDays)
+        ...(hasDurationInput
+          ? {
+              durationDays: parseVocabTrainingDuration(body.durationDays)
+            }
+          : {
+              dailyNewCount: parseVocabTrainingDailyCount(
+                body.dailyNewCount
+              )
+            })
       })
     );
   }
@@ -4545,6 +4725,23 @@ async function serveStatic(request, response, pathname, extraHeaders = {}) {
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url || "/", `http://${request.headers.host}`);
   try {
+    if (
+      (url.pathname.startsWith("/api/companion/") ||
+        url.pathname.startsWith("/internal/v1/companion/")) &&
+      !featureFlagService.isEnabled("companion")
+    ) {
+      throw new HttpError(403, "伙伴能力已由平台关闭", {
+        code: "FEATURE_DISABLED"
+      });
+    }
+    if (
+      url.pathname.startsWith("/api/eink/") &&
+      !featureFlagService.isEnabled("legacy_eink_compat")
+    ) {
+      throw new HttpError(403, "旧墨水屏兼容接口已由平台关闭", {
+        code: "FEATURE_DISABLED"
+      });
+    }
     if (
       url.pathname.startsWith("/internal/v1/learning/")
     ) {

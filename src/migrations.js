@@ -3653,6 +3653,53 @@ const M1_RESULT_PAGES_CHECKSUM_SOURCE = JSON.stringify({
   payload: "dictation_answer_snapshot"
 });
 
+const PLATFORM_FEATURE_FLAGS_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS platform_feature_flags (
+    key TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    updated_by_admin_id INTEGER,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(updated_by_admin_id) REFERENCES platform_admins(id)
+  );
+
+  INSERT OR IGNORE INTO platform_feature_flags (
+    key, enabled, updated_by_admin_id, updated_at
+  ) VALUES
+    ('companion', 1, NULL, '2026-12-18T00:00:00.000Z'),
+    ('legacy_eink_compat', 1, NULL, '2026-12-18T00:00:00.000Z');
+`;
+
+const PLATFORM_FEATURE_FLAGS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: PLATFORM_FEATURE_FLAGS_SCHEMA_SQL,
+  optionalFlags: ["companion", "legacy_eink_compat"],
+  coreFlagsMutable: false
+});
+
+const DEVICE_CACHE_EPOCH_SCHEMA_SQL = `
+  ALTER TABLE devices
+    ADD COLUMN cache_epoch INTEGER NOT NULL DEFAULT 1;
+`;
+
+const DEVICE_CACHE_EPOCH_CHECKSUM_SOURCE = JSON.stringify({
+  schema: DEVICE_CACHE_EPOCH_SCHEMA_SQL,
+  invalidation: ["rebind", "revoke", "family_learning_data_delete"]
+});
+
+const VOCAB_TRAINING_PLAN_MODES_SCHEMA_SQL = `
+  ALTER TABLE vocab_training_plans
+    ADD COLUMN plan_mode TEXT NOT NULL DEFAULT 'duration'
+      CHECK (plan_mode IN ('duration', 'daily'));
+
+  ALTER TABLE vocab_training_plans
+    ADD COLUMN daily_new_count INTEGER
+      CHECK (daily_new_count BETWEEN 1 AND 100);
+`;
+
+const VOCAB_TRAINING_PLAN_MODES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_TRAINING_PLAN_MODES_SCHEMA_SQL,
+  defaultMode: "duration"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4479,6 +4526,41 @@ export const SCHEMA_MIGRATIONS = [
         "render_layout_version",
         "render_payload_json",
         "expires_at"
+      ]);
+    }
+  },
+  {
+    version: 39,
+    name: "platform_operator_controls",
+    checksumSource: PLATFORM_FEATURE_FLAGS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(PLATFORM_FEATURE_FLAGS_SCHEMA_SQL);
+      assertRequiredColumns(db, "platform_feature_flags", [
+        "key",
+        "enabled",
+        "updated_by_admin_id",
+        "updated_at"
+      ]);
+    }
+  },
+  {
+    version: 40,
+    name: "device_cache_epoch",
+    checksumSource: DEVICE_CACHE_EPOCH_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(DEVICE_CACHE_EPOCH_SCHEMA_SQL);
+      assertRequiredColumns(db, "devices", ["cache_epoch"]);
+    }
+  },
+  {
+    version: 41,
+    name: "vocab_training_plan_modes",
+    checksumSource: VOCAB_TRAINING_PLAN_MODES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_TRAINING_PLAN_MODES_SCHEMA_SQL);
+      assertRequiredColumns(db, "vocab_training_plans", [
+        "plan_mode",
+        "daily_new_count"
       ]);
     }
   }

@@ -209,7 +209,21 @@ function toProtocolSession(domainView, context = null, pageService = null) {
     is_last_task: domainView.isLastTask === true,
     allowed_actions: protocolActions(domainView),
     presentation,
-    speech: protocolSpeech(domainView)
+    speech: protocolSpeech(domainView),
+    ...(domainView.dictationPlan
+      ? {
+          dictation_plan: {
+            date: domainView.dictationPlan.date,
+            textbook_id: domainView.dictationPlan.textbookId,
+            textbook_name: domainView.dictationPlan.textbookName,
+            limits: domainView.dictationPlan.limits,
+            available: domainView.dictationPlan.available,
+            planned: domainView.dictationPlan.planned,
+            deferred: domainView.dictationPlan.deferred,
+            timing: domainView.dictationPlan.timing
+          }
+        }
+      : {})
   };
 }
 
@@ -517,6 +531,9 @@ export function createLearningHttpHandlers({
         ETag: page.etag,
         "X-Etag": page.etag,
         "X-Layout-Version": page.layoutVersion,
+        "X-Page-Type": page.pageType,
+        "X-Page-Expires-At": page.expiresAt,
+        "X-Cache-Epoch": String(page.cacheEpoch),
         "Cache-Control": "private, no-cache, no-transform",
         "X-Content-Type-Options": "nosniff"
       };

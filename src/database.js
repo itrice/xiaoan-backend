@@ -154,6 +154,19 @@ function mapInviteCodeRow(row) {
   };
 }
 
+function mapPlatformFeatureFlagRow(row) {
+  if (!row) return null;
+  return {
+    key: row.key,
+    enabled: Boolean(row.enabled),
+    updatedByAdminId:
+      row.updated_by_admin_id === null || row.updated_by_admin_id === undefined
+        ? null
+        : Number(row.updated_by_admin_id),
+    updatedAt: row.updated_at
+  };
+}
+
 function mapDeviceRow(row) {
   if (!row) return null;
   return {
@@ -164,6 +177,7 @@ function mapDeviceRow(row) {
     kind: row.kind,
     boundStudentId: Number(row.bound_student_id),
     status: row.status,
+    cacheEpoch: Number(row.cache_epoch ?? 1),
     pairedAt: row.paired_at,
     lastSeenAt: row.last_seen_at || null,
     createdAt: row.created_at,
@@ -236,6 +250,20 @@ function mapAuditEventRow(row) {
     familyId: Number(row.family_id),
     actorType: row.actor_type,
     actorId: row.actor_id === null ? null : Number(row.actor_id),
+    action: row.action,
+    targetType: row.target_type,
+    targetId: row.target_id === null ? null : Number(row.target_id),
+    before: parseJsonObject(row.before_json),
+    after: parseJsonObject(row.after_json),
+    createdAt: row.created_at
+  };
+}
+
+function mapPlatformAuditEventRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    adminId: row.admin_id === null ? null : Number(row.admin_id),
     action: row.action,
     targetType: row.target_type,
     targetId: row.target_id === null ? null : Number(row.target_id),
@@ -1313,6 +1341,34 @@ export class LearningRepository {
     return mapFamilyRow(row);
   }
 
+  listFamilies({ limit = 100 } = {}) {
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 200));
+    return this.db
+      .prepare(
+        `SELECT id, name, status, timezone, created_at, updated_at
+         FROM families
+         ORDER BY id DESC LIMIT ?`
+      )
+      .all(safeLimit)
+      .map(mapFamilyRow);
+  }
+
+  setFamilyStatus({ familyId, status } = {}) {
+    const normalized = String(status || "");
+    if (!["active", "disabled"].includes(normalized)) {
+      throw new Error("家庭状态无效");
+    }
+    const before = this.getFamily(familyId);
+    if (!before) throw new Error("家庭不存在");
+    const timestamp = nowIso();
+    this.db
+      .prepare(
+        "UPDATE families SET status = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(normalized, timestamp, before.id);
+    return { before, after: this.getFamily(before.id) };
+  }
+
   questionBankVisibilityClause(context = getCurrentTenantContext()) {
     if (!context) {
       return { clause: "1 = 1", parameters: [] };
@@ -1652,6 +1708,34 @@ export class LearningRepository {
     return this.getQuestionBankQuestion(question.id, { includeContent: true });
   }
 
+  retireQuestionBankQuestion(
+    questionId,
+    { retiredByType = "admin", retiredById = null } = {}
+  ) {
+    const question = this.getQuestionBankQuestion(questionId, {
+      includeContent: false
+    });
+    if (!question) throw new Error("题目不存在或无权访问");
+    if (question.scope !== "public") {
+      throw new Error("只有公共题可以由平台下架");
+    }
+    const timestamp = nowIso();
+    const result = this.db
+      .prepare(
+        `UPDATE questions
+         SET status = 'retired', updated_at = ?
+         WHERE id = ? AND scope = 'public' AND status != 'retired'`
+      )
+      .run(timestamp, question.id);
+    return {
+      before: question,
+      after: this.getQuestionBankQuestion(question.id, { includeContent: true }),
+      changed: Number(result.changes) > 0,
+      retiredByType,
+      retiredById
+    };
+  }
+
   listQuestionBankQuestions({
     scope = null,
     subject = null,
@@ -1931,6 +2015,19 @@ export class LearningRepository {
         timestamp
       );
     return this.getFamilyUser(Number(result.lastInsertRowid));
+  }
+
+  listFamilyUsers(familyId) {
+    return this.db
+      .prepare(
+        `SELECT id, family_id, login_name, role, status, last_login_at,
+                created_at, updated_at
+         FROM family_users
+         WHERE family_id = ?
+         ORDER BY id`
+      )
+      .all(Number(familyId))
+      .map(mapFamilyUserRow);
   }
 
   createFamilySession({
@@ -2555,10 +2652,20 @@ export class LearningRepository {
     this.db
       .prepare(
         `UPDATE devices
-         SET bound_student_id = ?, updated_at = ?
+         SET cache_epoch = CASE
+               WHEN bound_student_id IS NOT ? THEN cache_epoch + 1
+               ELSE cache_epoch
+             END,
+             bound_student_id = ?, updated_at = ?
          WHERE id = ? AND family_id = ?`
       )
-      .run(Number(studentId), timestamp, Number(deviceId), Number(familyId));
+      .run(
+        Number(studentId),
+        Number(studentId),
+        timestamp,
+        Number(deviceId),
+        Number(familyId)
+      );
     return {
       before: device,
       after: this.getDevice(deviceId, familyId),
@@ -2578,7 +2685,11 @@ export class LearningRepository {
     this.db
       .prepare(
         `UPDATE devices
-         SET status = 'revoked', revoked_at = ?, updated_at = ?
+         SET cache_epoch = CASE
+               WHEN status <> 'revoked' THEN cache_epoch + 1
+               ELSE cache_epoch
+             END,
+             status = 'revoked', revoked_at = ?, updated_at = ?
          WHERE id = ? AND family_id = ?`
       )
       .run(timestamp, timestamp, Number(deviceId), Number(familyId));
@@ -2664,17 +2775,28 @@ export class LearningRepository {
   setFamilyQuota({
     familyId,
     maxChildren,
+    maxDevices,
     updatedByType = "system",
     updatedById = null
   } = {}) {
-    const value = Number(maxChildren);
-    if (!Number.isInteger(value) || value <= 0) {
-      throw new Error("孩子配额必须是正整数");
-    }
     const family = this.getFamily(familyId);
     if (!family) throw new Error("家庭不存在");
     const timestamp = nowIso();
     const before = this.getFamilyQuota(family.id);
+    const nextMaxChildren =
+      maxChildren === undefined
+        ? before?.maxChildren ?? DEFAULT_CHILD_QUOTA
+        : Number(maxChildren);
+    const nextMaxDevices =
+      maxDevices === undefined
+        ? before?.maxDevices ?? DEFAULT_DEVICE_QUOTA
+        : Number(maxDevices);
+    if (!Number.isInteger(nextMaxChildren) || nextMaxChildren <= 0) {
+      throw new Error("孩子配额必须是正整数");
+    }
+    if (!Number.isInteger(nextMaxDevices) || nextMaxDevices <= 0) {
+      throw new Error("设备配额必须是正整数");
+    }
     this.db
       .prepare(
         `INSERT INTO family_quotas (
@@ -2690,8 +2812,8 @@ export class LearningRepository {
       )
       .run(
         family.id,
-        value,
-        before?.maxDevices || DEFAULT_DEVICE_QUOTA,
+        nextMaxChildren,
+        nextMaxDevices,
         updatedByType,
         updatedById,
         timestamp
@@ -3322,6 +3444,75 @@ export class LearningRepository {
         JSON.stringify(after || {}),
         createdAt
       );
+  }
+
+  listPlatformAuditEvents({ limit = 50, action = null } = {}) {
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+    const normalizedAction =
+      action === null || action === undefined
+        ? null
+        : String(action).trim() || null;
+    const rows = normalizedAction
+      ? this.db
+          .prepare(
+            `SELECT * FROM platform_audit_events
+             WHERE action = ?
+             ORDER BY id DESC LIMIT ?`
+          )
+          .all(normalizedAction, safeLimit)
+      : this.db
+          .prepare(
+            `SELECT * FROM platform_audit_events
+             ORDER BY id DESC LIMIT ?`
+          )
+          .all(safeLimit);
+    return rows.map(mapPlatformAuditEventRow);
+  }
+
+  listPlatformFeatureFlags() {
+    return this.db
+      .prepare(
+        `SELECT key, enabled, updated_by_admin_id, updated_at
+         FROM platform_feature_flags
+         ORDER BY key`
+      )
+      .all()
+      .map(mapPlatformFeatureFlagRow);
+  }
+
+  getPlatformFeatureFlag(key) {
+    const row = this.db
+      .prepare(
+        `SELECT key, enabled, updated_by_admin_id, updated_at
+         FROM platform_feature_flags WHERE key = ?`
+      )
+      .get(String(key || ""));
+    return mapPlatformFeatureFlagRow(row);
+  }
+
+  setPlatformFeatureFlag({
+    key,
+    enabled,
+    adminId = null,
+    updatedAt = nowIso()
+  } = {}) {
+    this.db
+      .prepare(
+        `INSERT INTO platform_feature_flags (
+           key, enabled, updated_by_admin_id, updated_at
+         ) VALUES (?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           enabled = excluded.enabled,
+           updated_by_admin_id = excluded.updated_by_admin_id,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        String(key || ""),
+        enabled ? 1 : 0,
+        adminId === null ? null : Number(adminId),
+        updatedAt
+      );
+    return this.getPlatformFeatureFlag(key);
   }
 
   getStudent(studentId = null, context = null) {
@@ -11985,6 +12176,13 @@ export class LearningRepository {
         );
         this.db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...parameters);
       }
+      this.db
+        .prepare(
+          `UPDATE devices
+           SET cache_epoch = cache_epoch + 1, updated_at = ?
+           WHERE family_id = ?`
+        )
+        .run(nowIso(), normalizedFamilyId);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
