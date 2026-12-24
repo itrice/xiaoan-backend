@@ -12,12 +12,8 @@ export function cleanupStaleAttachments({
   const staleStorageKeys = repository.deleteStaleUnboundAttachments(cutoffIso);
   const deletedFiles = new Set();
 
-  for (const storageKey of staleStorageKeys) {
-    try {
-      if (attachmentStore.delete(storageKey)) deletedFiles.add(storageKey);
-    } catch {
-      // The orphan-file sweep below retries files that could not be deleted.
-    }
+  for (const storageKey of repository.removeAttachmentFiles(staleStorageKeys)) {
+    deletedFiles.add(storageKey);
   }
 
   const orphanFiles = attachmentStore.cleanupUnreferenced({

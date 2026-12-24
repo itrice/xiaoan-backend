@@ -1,7 +1,8 @@
-// M1 learning-core policy v2. Legacy m6-v1 policy tests remain in learning-policy.test.js.
+// M1 learning-core policy v3. Legacy m6-v1 policy tests remain in learning-policy.test.js.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  LEGACY_LEARNING_POLICY_VERSION,
   LEARNING_POLICY_VERSION,
   deriveDictationEvidence,
   deriveMathAttemptEvidence,
@@ -20,6 +21,7 @@ test("数学掌握必须依次取得独立、迁移和延迟保持证据", () =>
     correct: true,
     independent: true,
     confidence: "verified",
+    verification: "system_check",
     occurredAt: AT
   });
   assert.equal(independent.nextStage, "INDEPENDENT");
@@ -33,6 +35,7 @@ test("数学掌握必须依次取得独立、迁移和延迟保持证据", () =>
     correct: true,
     independent: true,
     confidence: "verified",
+    verification: "system_check",
     isRetention: true,
     occurredAt: AT
   });
@@ -46,6 +49,7 @@ test("数学掌握必须依次取得独立、迁移和延迟保持证据", () =>
     correct: true,
     independent: true,
     confidence: "verified",
+    verification: "system_check",
     isTransfer: true,
     occurredAt: AT
   });
@@ -59,6 +63,7 @@ test("数学掌握必须依次取得独立、迁移和延迟保持证据", () =>
     correct: true,
     independent: true,
     confidence: "verified",
+    verification: "system_check",
     isRetention: true,
     occurredAt: AT
   });
@@ -68,42 +73,97 @@ test("数学掌握必须依次取得独立、迁移和延迟保持证据", () =>
   assert.equal(retained.policyVersion, LEARNING_POLICY_VERSION);
 });
 
-test("提示后做对、查看答案和自评正确不能提升为高置信掌握", () => {
-  const guided = evaluateMasteryTransition({
+test("提示、揭示和实质协助只能降权，不能产生独立掌握证据", () => {
+  const hinted = evaluateMasteryTransition({
     kind: "math",
     subject: "math",
     previousStage: "NOT_STARTED",
     correct: true,
     independent: false,
     confidence: "verified",
+    verification: "system_check",
     occurredAt: AT
   });
-  assert.equal(guided.nextStage, "GUIDED");
-  assert.equal(guided.intervalDays, 1);
+  assert.equal(hinted.nextStage, "GUIDED");
+  assert.equal(hinted.highConfidenceEvidence, false);
+  assert.equal(hinted.intervalDays, 1);
 
-  const selfReported = evaluateMasteryTransition({
-    kind: "dictation",
-    subject: "english",
+  const assisted = evaluateMasteryTransition({
+    kind: "math",
+    subject: "math",
     previousStage: "INDEPENDENT",
     correct: true,
-    independent: false,
-    confidence: "self_reported",
+    independent: true,
+    confidence: "verified",
+    verification: "system_check",
+    assistance: "explanation",
     occurredAt: AT
   });
-  assert.equal(selfReported.nextStage, "INDEPENDENT");
-  assert.equal(selfReported.highConfidenceEvidence, false);
-  assert.equal(selfReported.intervalDays, 1);
+  assert.equal(assisted.nextStage, "GUIDED");
+  assert.equal(assisted.highConfidenceEvidence, false);
+  assert.equal(assisted.intervalDays, 1);
+});
 
-  const firstSelfReport = evaluateMasteryTransition({
+test("manual_check 与操作者无关，只能保留或延迟推进，不能伪装成系统验证", () => {
+  const firstManual = evaluateMasteryTransition({
     kind: "dictation",
     subject: "chinese",
     previousStage: "NOT_STARTED",
     correct: true,
-    independent: false,
+    independent: true,
     confidence: "self_reported",
+    verification: "manual_check",
     occurredAt: AT
   });
-  assert.equal(firstSelfReport.nextStage, "GUIDED");
+  assert.equal(firstManual.nextStage, "GUIDED");
+  assert.equal(firstManual.manualCheckEvidence, true);
+  assert.equal(firstManual.highConfidenceEvidence, false);
+  assert.equal(firstManual.intervalDays, 1);
+
+  const preserveIndependent = evaluateMasteryTransition({
+    kind: "dictation",
+    subject: "chinese",
+    previousStage: "INDEPENDENT",
+    correct: true,
+    independent: true,
+    confidence: "self_reported",
+    verification: "manual_check",
+    occurredAt: AT
+  });
+  assert.equal(preserveIndependent.nextStage, "INDEPENDENT");
+  assert.equal(preserveIndependent.highConfidenceEvidence, false);
+  assert.equal(preserveIndependent.intervalDays, 1);
+
+  const delayedManual = evaluateMasteryTransition({
+    kind: "dictation",
+    subject: "chinese",
+    previousStage: "INDEPENDENT",
+    correct: true,
+    independent: true,
+    confidence: "self_reported",
+    verification: "manual_check",
+    isRetention: true,
+    occurredAt: AT
+  });
+  assert.equal(delayedManual.nextStage, "RETAINED");
+  assert.equal(delayedManual.masteryReached, true);
+  assert.equal(delayedManual.delayedManualEvidence, true);
+  assert.equal(delayedManual.highConfidenceEvidence, false);
+  assert.equal(delayedManual.intervalDays, 30);
+
+  const assistedManual = evaluateMasteryTransition({
+    kind: "dictation",
+    subject: "chinese",
+    previousStage: "INDEPENDENT",
+    correct: true,
+    independent: true,
+    confidence: "self_reported",
+    verification: "manual_check",
+    assistance: "prompt",
+    occurredAt: AT
+  });
+  assert.equal(assistedManual.nextStage, "GUIDED");
+  assert.equal(assistedManual.intervalDays, 1);
 });
 
 test("延迟保持失败会降级并提前复习", () => {
@@ -114,6 +174,7 @@ test("延迟保持失败会降级并提前复习", () => {
     correct: false,
     independent: false,
     confidence: "verified",
+    verification: "system_check",
     isRetention: true,
     occurredAt: AT
   });
@@ -122,7 +183,7 @@ test("延迟保持失败会降级并提前复习", () => {
   assert.equal(failed.intervalDays, 1);
 });
 
-test("英语与语文听写按声音与输入方式区分证据置信度", () => {
+test("新策略听写证据只接受 typed 和 manual_check，并统一人工核对置信度", () => {
   assert.equal(dictationAnswersMatch("english", " Apple ", "apple"), true);
   assert.equal(dictationAnswersMatch("english", "apples", "apple"), false);
   assert.equal(dictationAnswersMatch("chinese", " 朋友 ", "朋友"), true);
@@ -139,6 +200,7 @@ test("英语与语文听写按声音与输入方式区分证据置信度", () =>
   assert.equal(englishTyped.correct, true);
   assert.equal(englishTyped.independent, true);
   assert.equal(englishTyped.confidence, "verified");
+  assert.equal(englishTyped.verification, "system_check");
 
   const chineseTyped = deriveDictationEvidence({
     subject: "chinese",
@@ -152,7 +214,52 @@ test("英语与语文听写按声音与输入方式区分证据置信度", () =>
   assert.equal(chineseTyped.correct, true);
   assert.equal(chineseTyped.independent, false);
   assert.equal(chineseTyped.confidence, "self_reported");
+  assert.equal(chineseTyped.verification, "manual_check");
 
+  const manual = deriveDictationEvidence({
+    subject: "chinese",
+    answerMode: "manual_check",
+    selfReportedResult: "correct",
+    expectedAnswer: "朋友",
+    hintLevel: 0,
+    answerRevealed: false,
+    matches: dictationAnswersMatch
+  });
+  assert.equal(manual.correct, true);
+  assert.equal(manual.confidence, "self_reported");
+  assert.equal(manual.verification, "manual_check");
+  assert.equal(manual.independent, true);
+
+  const assistedManual = deriveDictationEvidence({
+    subject: "english",
+    answerMode: "manual_check",
+    selfReportedResult: "correct",
+    expectedAnswer: "apple",
+    hintLevel: 0,
+    answerRevealed: false,
+    assistance: "answer",
+    matches: dictationAnswersMatch
+  });
+  assert.equal(assistedManual.independent, false);
+
+  for (const answerMode of ["paper_self_check", "trusted_review"]) {
+    assert.throws(
+      () =>
+        deriveDictationEvidence({
+          subject: "chinese",
+          answerMode,
+          selfReportedResult: "correct",
+          expectedAnswer: "朋友",
+          hintLevel: 0,
+          answerRevealed: false,
+          matches: dictationAnswersMatch
+        }),
+      /typed 或 manual_check/
+    );
+  }
+});
+
+test("历史 m1-v2.0 策略保持旧复核语义，不随新策略改写", () => {
   const paper = deriveDictationEvidence({
     subject: "chinese",
     answerMode: "paper_self_check",
@@ -160,11 +267,11 @@ test("英语与语文听写按声音与输入方式区分证据置信度", () =>
     expectedAnswer: "朋友",
     hintLevel: 0,
     answerRevealed: false,
-    matches: dictationAnswersMatch
+    matches: dictationAnswersMatch,
+    policyVersion: LEGACY_LEARNING_POLICY_VERSION
   });
-  assert.equal(paper.correct, true);
   assert.equal(paper.confidence, "self_reported");
-  assert.equal(paper.independent, false);
+  assert.equal(paper.verification, "legacy_paper_self_check");
 
   const trusted = deriveDictationEvidence({
     subject: "chinese",
@@ -172,14 +279,30 @@ test("英语与语文听写按声音与输入方式区分证据置信度", () =>
     selfReportedResult: "correct",
     expectedAnswer: "朋友",
     hintLevel: 0,
-    answerRevealed: false,
-    matches: dictationAnswersMatch
+    answerRevealed: true,
+    matches: dictationAnswersMatch,
+    policyVersion: LEGACY_LEARNING_POLICY_VERSION
   });
   assert.equal(trusted.confidence, "verified");
   assert.equal(trusted.independent, true);
+  assert.equal(trusted.verification, "legacy_trusted_review");
+
+  const transition = evaluateMasteryTransition({
+    kind: "dictation",
+    subject: "chinese",
+    previousStage: "NOT_STARTED",
+    correct: true,
+    independent: true,
+    confidence: "verified",
+    occurredAt: AT,
+    policyVersion: LEGACY_LEARNING_POLICY_VERSION
+  });
+  assert.equal(transition.nextStage, "INDEPENDENT");
+  assert.equal(transition.manualCheckEvidence, false);
+  assert.equal(transition.policyVersion, LEGACY_LEARNING_POLICY_VERSION);
 });
 
-test("数学作答证据由提示等级和答案揭示状态推导", () => {
+test("数学作答证据由提示等级、答案揭示和协助状态推导", () => {
   const assisted = deriveMathAttemptEvidence({
     submittedAnswer: "120元",
     expectedAnswer: "120元",
@@ -190,6 +313,25 @@ test("数学作答证据由提示等级和答案揭示状态推导", () => {
   assert.equal(assisted.correct, true);
   assert.equal(assisted.independent, false);
   assert.equal(assisted.evidenceKind, "math_hint_assisted");
+
+  const revealed = deriveMathAttemptEvidence({
+    submittedAnswer: "120元",
+    expectedAnswer: "120元",
+    hintLevel: 0,
+    answerRevealed: true,
+    matches: (left, right) => left === right
+  });
+  assert.equal(revealed.independent, false);
+
+  const collaborated = deriveMathAttemptEvidence({
+    submittedAnswer: "120元",
+    expectedAnswer: "120元",
+    hintLevel: 0,
+    answerRevealed: false,
+    assistance: "co_work",
+    matches: (left, right) => left === right
+  });
+  assert.equal(collaborated.independent, false);
 
   const errorCategory = normalizeErrorCategory("homophone", "english");
   assert.equal(errorCategory, "unknown");

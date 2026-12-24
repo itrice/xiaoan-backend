@@ -142,7 +142,7 @@ async function api(baseUrl, pathname, { method = "GET", body, headers = {} } = {
 test("v25 迁移创建异步状态、失败项、追溯与导入批次结构", () => {
   const repository = new LearningRepository(":memory:");
   try {
-  assert.equal(repository.getSchemaVersion(), 42);
+  assert.equal(repository.getSchemaVersion(), 43);
     const taskColumns = new Set(
       repository.db
         .prepare("PRAGMA table_info(question_scan_tasks)")

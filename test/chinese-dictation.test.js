@@ -508,14 +508,10 @@ test("M1 语文听写会话过滤覆盖生字并用固定组词授权音频和�
       }
     });
     assert.equal(corrected.result.correct, true);
-    assert.equal(corrected.result.confidence, "self_reported");
-    assert.equal(corrected.task.contentType, "vocabulary");
-    assert.equal(corrected.task.taskKind, "dictation_repair");
-    const repairAudio = service.authorizeAudio(
-      context,
-      corrected.task.presentation.audioId
-    );
-    assert.equal(repairAudio.term, "拜访");
+    assert.equal(corrected.result.confidence, "manual_check");
+    assert.equal(corrected.result.verification, "manual_check");
+    assert.equal(corrected.task, null);
+    assert.equal(corrected.completed, true);
   });
 });
 

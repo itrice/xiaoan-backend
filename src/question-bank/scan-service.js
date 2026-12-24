@@ -640,11 +640,7 @@ async function createCandidateAttachment({
   try {
     return repository.insertAttachment(saved);
   } catch (error) {
-    try {
-      attachmentStore.delete(saved.storageKey);
-    } catch {
-      // Orphan cleanup handles a file that cannot be removed immediately.
-    }
+    repository.removeAttachmentFiles([saved.storageKey]);
     throw error;
   }
 }
@@ -1583,9 +1579,9 @@ export async function importQuestionScan({
         for (const created of [attachment, answerAttachment].filter(Boolean)) {
           const removed = repository.deleteUnboundAttachment(created.id);
           if (!removed.bound) {
-            for (const storageKey of removed.storageKeys || []) {
-              attachmentStore.delete(storageKey);
-            }
+            repository.removeAttachmentFiles(
+              removed.storageKeys || [removed.storageKey]
+            );
           }
         }
         results.push({
@@ -1618,9 +1614,9 @@ export async function importQuestionScan({
         try {
           const removed = repository.deleteUnboundAttachment(created.id);
           if (!removed.bound) {
-            for (const storageKey of removed.storageKeys || []) {
-              attachmentStore.delete(storageKey);
-            }
+            repository.removeAttachmentFiles(
+              removed.storageKeys || [removed.storageKey]
+            );
           }
         } catch {
           // A retained attachment can be removed by the next cleanup pass.
