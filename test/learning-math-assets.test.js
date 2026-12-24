@@ -7,6 +7,7 @@ import {
   makeTinyPng
 } from "./helpers/learning-core-fixture.js";
 import { safeMathQuestionBody } from "../src/learning/pages.js";
+import { saveAttachmentCrop } from "../src/attachment-crop.js";
 
 function addMathParts(fixture, mistakeId, layouts = {}) {
   const insert = fixture.repository.db.prepare(
@@ -69,7 +70,7 @@ test("数学图片题向当前学习任务返回不透明附件引用并只读�
     assert.equal(task.presentation.question, "1. 计算下面各题。");
     assert.equal(task.presentation.assets.length, 1);
     assert.equal(task.presentation.assets[0].mimeType, "image/png");
-    assert.equal(task.presentation.assets[0].altText, "原题图片 1");
+    assert.equal(task.presentation.assets[0].altText, "完整原题图片 1");
     const serialized = JSON.stringify(created);
     assert.equal(serialized.includes(`"id":${attachment.id}`), false);
     assert.doesNotMatch(serialized, /storageKey|storage_key|\/api\/attachments/);
@@ -120,6 +121,124 @@ test("数学图片题向当前学习任务返回不透明附件引用并只读�
       (error) =>
         error.status === 404 && error.code === "LEARNING_ASSET_NOT_FOUND"
     );
+  } finally {
+    fixture.close();
+  }
+});
+
+test("数学任务快照始终保留完整原图，不能用派生裁剪图替代", () => {
+  const fixture = createLearningCoreFixture();
+  try {
+    const mistakeId = addMathMistake(fixture, {
+      question: "1. 计算下面各题。",
+      correctAnswer: "按完整原图中的算式依次计算",
+      knowledgePoint: "分数四则运算"
+    });
+    const originalBytes = makeTinyPng(320, 180);
+    const cropBytes = makeTinyPng(120, 80);
+    const { attachment, saved } = addQuestionAttachment(
+      fixture,
+      mistakeId,
+      originalBytes,
+      "question"
+    );
+    saveAttachmentCrop({
+      repository: fixture.repository,
+      attachmentStore: fixture.attachmentStore,
+      attachmentId: attachment.id,
+      buffer: cropBytes,
+      declaredMime: "image/png",
+      crop: {
+        x: 20,
+        y: 20,
+        width: 120,
+        height: 80,
+        rotation: 0,
+        sourceWidth: 320,
+        sourceHeight: 180
+      }
+    });
+    const storedAttachment = fixture.repository.getAttachment(attachment.id);
+    assert.equal(storedAttachment.hasCrop, true);
+    assert.match(storedAttachment.displayUrl, /variant=crop/);
+
+    const created = fixture.service.createSession(fixture.context, {
+      kind: "math",
+      subject: "math"
+    });
+    assert.equal(created.task.presentation.assets.length, 1);
+    assert.equal(
+      created.task.presentation.assets[0].altText,
+      "完整原题图片 1"
+    );
+
+    const snapshotAsset = fixture.repository.db
+      .prepare(
+        `SELECT *
+         FROM learning_snapshot_assets
+         WHERE snapshot_task_id = ?`
+      )
+      .get(created.task.id);
+    assert.equal(snapshotAsset.storage_key, saved.storageKey);
+
+    const asset = fixture.service.getTaskAsset(
+      fixture.context,
+      created.session.id,
+      created.task.id,
+      created.task.presentation.assets[0].assetRef
+    );
+    assert.deepEqual(asset.bytes, originalBytes);
+    assert.notDeepEqual(asset.bytes, cropBytes);
+
+    const legacyCrop = fixture.repository.db
+      .prepare(
+        `SELECT storage_key, mime_type
+         FROM attachment_crops
+         WHERE attachment_id = ?`
+      )
+      .get(attachment.id);
+    fixture.repository.db
+      .prepare(
+        `DELETE FROM learning_snapshot_assets
+         WHERE asset_ref = ?`
+      )
+      .run(snapshotAsset.asset_ref);
+    fixture.repository.db
+      .prepare(
+        `INSERT INTO learning_snapshot_assets (
+          asset_ref, family_id, student_id, snapshot_task_id, storage_key,
+          mime_type, alt_text, sort_order, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        snapshotAsset.asset_ref,
+        snapshotAsset.family_id,
+        snapshotAsset.student_id,
+        snapshotAsset.snapshot_task_id,
+        legacyCrop.storage_key,
+        legacyCrop.mime_type,
+        snapshotAsset.alt_text,
+        snapshotAsset.sort_order,
+        snapshotAsset.created_at
+      );
+    const compatibleActiveAsset = fixture.service.getTaskAsset(
+      fixture.context,
+      created.session.id,
+      created.task.id,
+      created.task.presentation.assets[0].assetRef
+    );
+    assert.deepEqual(compatibleActiveAsset.bytes, originalBytes);
+
+    fixture.repository.db
+      .prepare("UPDATE learning_tasks SET status = 'completed' WHERE id = ?")
+      .run(created.task.id);
+    const frozenCompletedAsset = fixture.service.getTaskAsset(
+      fixture.context,
+      created.session.id,
+      created.task.id,
+      created.task.presentation.assets[0].assetRef
+    );
+    assert.deepEqual(frozenCompletedAsset.bytes, cropBytes);
   } finally {
     fixture.close();
   }
