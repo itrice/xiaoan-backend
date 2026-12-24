@@ -3725,7 +3725,12 @@ const learningSessionSchema = {
                 "timeBudgetSeconds"
               ],
               properties: {
-                count: { type: "integer", minimum: 5, maximum: 100 },
+                count: {
+                  type: "integer",
+                  minimum: 5,
+                  maximum: 24,
+                  description: "单场听写实际会话上限"
+                },
                 dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
                 dailyUsedBefore: { type: "integer", minimum: 0 },
                 dailyRemainingBefore: { type: "integer", minimum: 0 },
