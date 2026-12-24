@@ -3700,6 +3700,32 @@ const VOCAB_TRAINING_PLAN_MODES_CHECKSUM_SOURCE = JSON.stringify({
   defaultMode: "duration"
 });
 
+const M1_DICTATION_FLOW_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_dictation_settings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('chinese', 'english')),
+    auto_wait_seconds INTEGER NOT NULL DEFAULT 10
+      CHECK (auto_wait_seconds BETWEEN 3 AND 60),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(family_id, student_id, subject),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_dictation_settings_owner
+  ON learning_dictation_settings(family_id, student_id, subject);
+`;
+
+const M1_DICTATION_FLOW_CHECKSUM_SOURCE = JSON.stringify({
+  schema: M1_DICTATION_FLOW_SCHEMA_SQL,
+  defaultAutoWaitSeconds: 10,
+  allowedAutoWaitSeconds: "3-60-integer",
+  sessionSnapshot: "focus_json.dictationFlow"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4561,6 +4587,23 @@ export const SCHEMA_MIGRATIONS = [
       assertRequiredColumns(db, "vocab_training_plans", [
         "plan_mode",
         "daily_new_count"
+      ]);
+    }
+  },
+  {
+    version: 42,
+    name: "m1_dictation_flow",
+    checksumSource: M1_DICTATION_FLOW_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_DICTATION_FLOW_SCHEMA_SQL);
+      assertRequiredColumns(db, "learning_dictation_settings", [
+        "id",
+        "family_id",
+        "student_id",
+        "subject",
+        "auto_wait_seconds",
+        "created_at",
+        "updated_at"
       ]);
     }
   }

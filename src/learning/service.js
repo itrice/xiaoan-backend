@@ -13,11 +13,14 @@ import {
 } from "../vocab/chinese-dictation.js";
 import { createVocabStore } from "../vocab/store.js";
 import {
+  DICTATION_AUTO_WAIT_DEFAULT_SECONDS,
+  DICTATION_AUTO_WAIT_MAX_SECONDS,
+  DICTATION_AUTO_WAIT_MIN_SECONDS,
+  DICTATION_POLICY_VERSION,
   LEARNING_POLICY_VERSION,
   addDaysIso,
   deriveDictationEvidence,
   deriveMathAttemptEvidence,
-  dictationAnswersMatch,
   evaluateMasteryTransition,
   normalizeErrorCategory
 } from "./policy.js";
@@ -167,6 +170,14 @@ function taskCategory(taskKind) {
 }
 
 function feedbackForEvidence({ kind, nextStage, correct, confidence, intervalDays }) {
+  if (kind === "dictation") {
+    if (!correct) {
+      return "已记录错误。完成本场一次订正后，明天再次听写。";
+    }
+    return confidence === "verified" || nextStage !== "GUIDED"
+      ? "已记录本次结果，明天再次听写。"
+      : "已记录本次自评结果，明天再次听写。";
+  }
   if (!correct) {
     return `这次还没有独立完成，已安排 ${intervalDays} 天后重测。先完成一次订正。`;
   }
@@ -242,6 +253,143 @@ export function createLearningService({
       fail(404, "STUDENT_NOT_FOUND", "当前家庭中没有这个孩子");
     }
     return student;
+  }
+
+  function requireParentChild(context, childId) {
+    if (context.source !== "parent_session") {
+      fail(
+        403,
+        "LEARNING_PARENT_SETTING_FORBIDDEN",
+        "只有家长会话可以设置听写节奏"
+      );
+    }
+    const normalizedChildId = positiveInteger(childId, "孩子编号");
+    const student = repository.getStudent(normalizedChildId, context);
+    if (!student || student.familyId !== Number(context.familyId)) {
+      fail(404, "STUDENT_NOT_FOUND", "当前家庭中没有这个孩子");
+    }
+    return student;
+  }
+
+  function parseDictationSettingsSubject(value) {
+    const subject = String(value || "").trim();
+    if (subject !== "chinese" && subject !== "english") {
+      fail(
+        400,
+        "LEARNING_DICTATION_SUBJECT_INVALID",
+        "听写学科只能是 chinese 或 english"
+      );
+    }
+    return subject;
+  }
+
+  function parseDictationAutoWaitSeconds(value) {
+    const seconds = Number(value);
+    if (
+      !Number.isInteger(seconds) ||
+      seconds < DICTATION_AUTO_WAIT_MIN_SECONDS ||
+      seconds > DICTATION_AUTO_WAIT_MAX_SECONDS
+    ) {
+      fail(
+        400,
+        "LEARNING_DICTATION_AUTO_WAIT_INVALID",
+        `autoWaitSeconds 必须是 ${DICTATION_AUTO_WAIT_MIN_SECONDS}～${DICTATION_AUTO_WAIT_MAX_SECONDS} 的整数秒`
+      );
+    }
+    return seconds;
+  }
+
+  function readDictationAutoWaitSeconds(familyId, studentId, subject) {
+    const row = db
+      .prepare(
+        `SELECT auto_wait_seconds
+         FROM learning_dictation_settings
+         WHERE family_id = ? AND student_id = ? AND subject = ?`
+      )
+      .get(familyId, studentId, subject);
+    const seconds = Number(row?.auto_wait_seconds);
+    return Number.isInteger(seconds) &&
+      seconds >= DICTATION_AUTO_WAIT_MIN_SECONDS &&
+      seconds <= DICTATION_AUTO_WAIT_MAX_SECONDS
+      ? seconds
+      : DICTATION_AUTO_WAIT_DEFAULT_SECONDS;
+  }
+
+  function getDictationSettings(context, childId, subjectValue) {
+    return withContext(context, () => {
+      const student = requireParentChild(context, childId);
+      const subject = parseDictationSettingsSubject(subjectValue);
+      const row = db
+        .prepare(
+          `SELECT auto_wait_seconds, updated_at
+           FROM learning_dictation_settings
+           WHERE family_id = ? AND student_id = ? AND subject = ?`
+        )
+        .get(context.familyId, student.id, subject);
+      return {
+        childId: student.id,
+        subject,
+        autoWaitSeconds: row
+          ? Number(row.auto_wait_seconds)
+          : DICTATION_AUTO_WAIT_DEFAULT_SECONDS,
+        updatedAt: row?.updated_at || null,
+        defaultUsed: !row,
+        appliesTo: "next_session"
+      };
+    });
+  }
+
+  function updateDictationSettings(
+    context,
+    childId,
+    subjectValue,
+    input = {}
+  ) {
+    return withContext(context, () => {
+      const student = requireParentChild(context, childId);
+      const subject = parseDictationSettingsSubject(subjectValue);
+      const autoWaitSeconds = parseDictationAutoWaitSeconds(
+        input.autoWaitSeconds
+      );
+      const before = getDictationSettings(context, student.id, subject);
+      const updatedAt = now().toISOString();
+      db.prepare(
+        `INSERT INTO learning_dictation_settings (
+          family_id, student_id, subject, auto_wait_seconds,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(family_id, student_id, subject) DO UPDATE SET
+          auto_wait_seconds = excluded.auto_wait_seconds,
+          updated_at = excluded.updated_at`
+      ).run(
+        context.familyId,
+        student.id,
+        subject,
+        autoWaitSeconds,
+        updatedAt,
+        updatedAt
+      );
+      if (typeof repository.insertAuditEvent === "function") {
+        repository.insertAuditEvent({
+          familyId: context.familyId,
+          actorType: "parent",
+          actorId: context.userId,
+          action: "student.dictation_settings_updated",
+          targetType: "student",
+          targetId: student.id,
+          before: { subject, autoWaitSeconds: before.autoWaitSeconds },
+          after: { subject, autoWaitSeconds }
+        });
+      }
+      return {
+        childId: student.id,
+        subject,
+        autoWaitSeconds,
+        updatedAt,
+        defaultUsed: false,
+        appliesTo: "next_session"
+      };
+    });
   }
 
   function resolveInternalContext({
@@ -768,6 +916,7 @@ export function createLearningService({
     const recentErrorCandidates = scopedItems
       .flatMap((item) => {
         if (!item.id) return [];
+        if (dailyCountedIds.has(Number(item.id))) return [];
         const latest = latestEvidenceByContentId.get(Number(item.id));
         if (!latest || latest.correct) return [];
         return [
@@ -1397,20 +1546,6 @@ export function createLearningService({
     };
   }
 
-  function nextPendingTask(sessionId, currentTaskId) {
-    const currentTask = getTaskRow(currentTaskId);
-    if (!currentTask) return null;
-    return (
-      db
-        .prepare(
-          `SELECT id, position FROM learning_tasks
-           WHERE session_id = ? AND status = 'pending' AND position > ?
-           ORDER BY position ASC LIMIT 1`
-        )
-        .get(sessionId, currentTask.position) || null
-    );
-  }
-
   function mathFlowForSession(session) {
     if (session.kind !== "math") return null;
     const rows = db
@@ -1489,18 +1624,320 @@ export function createLearningService({
     };
   }
 
-  function previousTask(sessionId, currentTaskId) {
-    const currentTask = getTaskRow(currentTaskId);
-    if (!currentTask) return null;
-    return (
+  function dictationFlowForSession(session) {
+    if (session.kind !== "dictation") return null;
+    const raw =
+      session.focus?.dictationFlow &&
+      typeof session.focus.dictationFlow === "object"
+        ? session.focus.dictationFlow
+        : {};
+    const fallbackFirstPassTaskIds = db
+      .prepare(
+        `SELECT id FROM learning_tasks
+         WHERE session_id = ? AND task_kind != 'dictation_repair'
+         ORDER BY position, id`
+      )
+      .all(session.id)
+      .map((row) => row.id);
+    const firstPassTaskIds = Array.isArray(raw.firstPassTaskIds)
+      ? raw.firstPassTaskIds.map(String)
+      : fallbackFirstPassTaskIds;
+    const retryTasks = Array.isArray(raw.retryTasks)
+      ? raw.retryTasks.filter(
+          (entry) =>
+            entry &&
+            typeof entry === "object" &&
+            entry.taskId &&
+            entry.sourceTaskId
+        )
+      : [];
+    const rawPhase = String(raw.phase || "").trim();
+    const phase = ["dictation", "grading", "retry", "result"].includes(
+      rawPhase
+    )
+      ? rawPhase
+      : session.status === "completed"
+        ? "result"
+        : "dictation";
+    const snapshotWait = Number(raw.autoWaitSeconds);
+    const autoWaitSeconds =
+      Number.isInteger(snapshotWait) &&
+      snapshotWait >= DICTATION_AUTO_WAIT_MIN_SECONDS &&
+      snapshotWait <= DICTATION_AUTO_WAIT_MAX_SECONDS
+        ? snapshotWait
+        : DICTATION_AUTO_WAIT_DEFAULT_SECONDS;
+    const remainingWait =
+      raw.autoWaitRemainingSeconds === null ||
+      raw.autoWaitRemainingSeconds === undefined
+        ? null
+        : Number(raw.autoWaitRemainingSeconds);
+    const results =
+      raw.results && typeof raw.results === "object" ? { ...raw.results } : {};
+    return {
+      policyVersion: DICTATION_POLICY_VERSION,
+      phase,
+      autoWaitSeconds,
+      autoWaitRemainingSeconds:
+        remainingWait !== null &&
+        Number.isFinite(remainingWait) &&
+        remainingWait >= 0
+          ? Math.min(autoWaitSeconds, Math.round(remainingWait))
+          : null,
+      firstPassTaskIds,
+      gradingIndex: Math.max(0, Number(raw.gradingIndex) || 0),
+      results,
+      retryTasks,
+      retryIndex: Math.max(0, Number(raw.retryIndex) || 0),
+      nextReviewAt: raw.nextReviewAt || null
+    };
+  }
+
+  function persistDictationFlow(session, flow, updatedAt) {
+    if (session.kind !== "dictation") return session;
+    const nextFocus = {
+      ...(session.focus && typeof session.focus === "object"
+        ? session.focus
+        : {}),
+      dictationFlow: flow
+    };
+    db.prepare(
+      `UPDATE learning_sessions
+       SET focus_json = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(JSON.stringify(nextFocus), updatedAt, session.id);
+    return {
+      ...session,
+      focus: nextFocus,
+      updatedAt
+    };
+  }
+
+  function dictationFlowView(session, flow = dictationFlowForSession(session)) {
+    if (!flow) return null;
+    const phaseTaskIds =
+      flow.phase === "retry"
+        ? flow.retryTasks.map((entry) => entry.taskId)
+        : flow.firstPassTaskIds;
+    const currentIndex = phaseTaskIds.indexOf(String(session.currentTaskId || ""));
+    const retryBySource = new Map(
+      flow.retryTasks.map((entry) => [entry.sourceTaskId, entry.taskId])
+    );
+    const incorrectTaskIds = flow.firstPassTaskIds.filter(
+      (taskId) => flow.results[taskId] === "incorrect"
+    );
+    const retryCompletedCount = flow.retryTasks.filter(
+      (entry) => Boolean(flow.results[entry.taskId])
+    ).length;
+    return {
+      policyVersion: flow.policyVersion,
+      phase: flow.phase,
+      autoWaitSeconds: flow.autoWaitSeconds,
+      autoWaitRemainingSeconds: flow.autoWaitRemainingSeconds,
+      firstPassTotal: flow.firstPassTaskIds.length,
+      firstPassCompleted: flow.firstPassTaskIds.filter(
+        (taskId) => flow.results[taskId] === "correct" ||
+          flow.results[taskId] === "incorrect"
+      ).length,
+      retryTotal: flow.retryTasks.length,
+      retryCompleted: retryCompletedCount,
+      pendingRetryCount: Math.max(
+        0,
+        incorrectTaskIds.length - retryCompletedCount
+      ),
+      retrySources: incorrectTaskIds.map((taskId) => ({
+        sourceTaskId: taskId,
+        retryTaskId: retryBySource.get(taskId) || null
+      })),
+      currentIndex:
+        currentIndex >= 0
+          ? currentIndex
+          : flow.phase === "retry"
+            ? flow.retryIndex
+            : flow.gradingIndex,
+      currentTotal: phaseTaskIds.length,
+      isFirst: currentIndex <= 0,
+      isLast: currentIndex >= Math.max(phaseTaskIds.length - 1, 0),
+      nextReviewAt: flow.nextReviewAt || null
+    };
+  }
+
+  function appendDictationRetryTasks(session, flow, sourceTaskIds, receivedAt) {
+    if (flow.retryTasks.length || !sourceTaskIds.length) return flow;
+    let lastPosition = Number(
       db
         .prepare(
-          `SELECT id, position FROM learning_tasks
-           WHERE session_id = ? AND position < ?
-           ORDER BY position DESC LIMIT 1`
+          "SELECT COALESCE(MAX(position), -1) AS position FROM learning_tasks WHERE session_id = ?"
         )
-        .get(sessionId, currentTask.position) || null
+        .get(session.id).position
     );
+    const retryTasks = [...flow.retryTasks];
+    for (const sourceTaskId of sourceTaskIds) {
+      const sourceTask = getTaskRow(sourceTaskId);
+      if (!sourceTask || sourceTask.sessionId !== session.id) continue;
+      lastPosition += 1;
+      const retryTaskId = insertTask({
+        sessionId: session.id,
+        familyId: session.familyId,
+        studentId: session.studentId,
+        position: lastPosition,
+        taskKind: "dictation_repair",
+        contentType: sourceTask.contentType,
+        contentId: sourceTask.contentId,
+        learningPhase: "repair",
+        createdAt: receivedAt
+      });
+      if (sourceTask.contentType === "vocabulary") {
+        const sourceAudio = getActiveAudioGrant(sourceTask.id);
+        const content = loadVocabularyContent(
+          session.studentId,
+          session.subject,
+          sourceTask.contentId
+        );
+        insertAudioGrant({
+          sessionId: session.id,
+          taskId: retryTaskId,
+          familyId: session.familyId,
+          studentId: session.studentId,
+          subject: session.subject,
+          term: sourceAudio?.term || content.term,
+          displayTerm: sourceAudio?.displayTerm || content.term,
+          phonetic: sourceAudio?.phonetic || content.phonetic,
+          nowDate: new Date(receivedAt)
+        });
+      }
+      retryTasks.push({
+        sourceTaskId,
+        taskId: retryTaskId,
+        contentId: sourceTask.contentId
+      });
+    }
+    return { ...flow, retryTasks, retryIndex: 0 };
+  }
+
+  function openDictationTask(
+    session,
+    taskId,
+    { revealAnswer = false, receivedAt }
+  ) {
+    db.prepare(
+      `UPDATE learning_tasks
+       SET status = 'presented',
+           presented_at = COALESCE(presented_at, ?),
+           completed_at = NULL,
+           answer_revealed = CASE WHEN ? THEN 1 ELSE answer_revealed END
+       WHERE id = ? AND session_id = ?`
+    ).run(receivedAt, revealAnswer ? 1 : 0, taskId, session.id);
+    db.prepare(
+      `UPDATE learning_sessions
+       SET current_task_id = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(taskId, receivedAt, session.id);
+    return {
+      ...session,
+      currentTaskId: taskId,
+      updatedAt: receivedAt
+    };
+  }
+
+  function finishDictationFlow(
+    session,
+    flow,
+    timing,
+    completedAt,
+    completionReason = "completed"
+  ) {
+    const nextFlow = { ...flow, phase: "result" };
+    const nextFocus = {
+      ...(session.focus && typeof session.focus === "object"
+        ? session.focus
+        : {}),
+      dictationFlow: nextFlow,
+      dictationTiming: {
+        ...timing,
+        activeSince: null
+      },
+      dictationCompletionReason: completionReason,
+      dictationCompletedAt: completedAt
+    };
+    db.prepare(
+      `UPDATE learning_sessions
+       SET current_task_id = NULL, status = 'completed',
+           focus_json = ?, completed_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      JSON.stringify(nextFocus),
+      completedAt,
+      completedAt,
+      session.id
+    );
+    return {
+      ...session,
+      currentTaskId: null,
+      status: "completed",
+      focus: nextFocus,
+      completedAt,
+      updatedAt: completedAt
+    };
+  }
+
+  function advanceDictationAfterAssessment({
+    session,
+    flow,
+    timing,
+    receivedAt
+  }) {
+    const nextFirstPassTaskId = flow.firstPassTaskIds.find(
+      (taskId) => !flow.results[taskId]
+    );
+    if (nextFirstPassTaskId) {
+      const nextFlow = {
+        ...flow,
+        phase: "grading",
+        gradingIndex: flow.firstPassTaskIds.indexOf(nextFirstPassTaskId),
+        retryIndex: 0
+      };
+      let updatedSession = persistDictationFlow(
+        session,
+        nextFlow,
+        receivedAt
+      );
+      updatedSession = openDictationTask(
+        updatedSession,
+        nextFirstPassTaskId,
+        { revealAnswer: true, receivedAt }
+      );
+      return updatedSession;
+    }
+
+    const incorrectTaskIds = flow.firstPassTaskIds.filter(
+      (taskId) => flow.results[taskId] === "incorrect"
+    );
+    const retryFlow = appendDictationRetryTasks(
+      session,
+      flow,
+      incorrectTaskIds,
+      receivedAt
+    );
+    if (!retryFlow.retryTasks.length) {
+      return finishDictationFlow(
+        session,
+        { ...retryFlow, phase: "result" },
+        timing,
+        receivedAt
+      );
+    }
+    const firstRetryTaskId = retryFlow.retryTasks[0].taskId;
+    let updatedSession = persistDictationFlow(
+      session,
+      { ...retryFlow, phase: "retry", retryIndex: 0 },
+      receivedAt
+    );
+    updatedSession = openDictationTask(
+      updatedSession,
+      firstRetryTaskId,
+      { revealAnswer: true, receivedAt }
+    );
+    return updatedSession;
   }
 
   function dictationCompletionForSession(session) {
@@ -1509,7 +1946,12 @@ export function createLearningService({
     }
     const tasks = db
       .prepare(
-        `SELECT t.id, t.content_type, t.content_id,
+        `SELECT t.id, t.task_kind, t.status, t.content_type, t.content_id,
+                (SELECT le.correct
+                 FROM learning_evidence le
+                 WHERE le.task_id = t.id
+                 ORDER BY le.id DESC
+                 LIMIT 1) AS result_correct,
                 (SELECT ag.term
                  FROM learning_audio_grants ag
                  WHERE ag.task_id = t.id
@@ -1522,8 +1964,15 @@ export function createLearningService({
       .all(session.id, session.familyId, session.studentId);
     const seen = new Set();
     const answers = [];
+    const retryTasks = [];
+    const firstPassTasks = [];
     for (const task of tasks) {
       if (task.content_type !== "vocabulary") continue;
+      if (task.task_kind === "dictation_repair") {
+        retryTasks.push(task);
+      } else {
+        firstPassTasks.push(task);
+      }
       let answer = String(task.audio_term || "").trim();
       if (!answer) {
         answer = String(
@@ -1536,10 +1985,33 @@ export function createLearningService({
       }
       if (!answer || seen.has(answer)) continue;
       seen.add(answer);
-      answers.push(answer);
-      if (answers.length >= 24) break;
+      if (answers.length < 24) answers.push(answer);
     }
-    return answers.length ? { answers } : null;
+    if (!answers.length) return null;
+    const flow = dictationFlowForSession(session);
+    const correctCount = firstPassTasks.filter(
+      (task) => Number(task.result_correct) === 1
+    ).length;
+    const incorrectCount = firstPassTasks.filter(
+      (task) =>
+        task.result_correct !== null &&
+        task.result_correct !== undefined &&
+        Number(task.result_correct) === 0
+    ).length;
+    const repairedCount = retryTasks.filter((task) =>
+      Boolean(flow.results[task.id])
+    ).length;
+    return {
+      answers,
+      summary: {
+        total: firstPassTasks.length,
+        correctCount,
+        incorrectCount,
+        repairedCount,
+        retryCount: retryTasks.length,
+        nextReviewAt: flow.nextReviewAt || null
+      }
+    };
   }
 
   function roundSeconds(value) {
@@ -1629,6 +2101,10 @@ export function createLearningService({
       ...(session.focus && typeof session.focus === "object"
         ? session.focus
         : {}),
+      dictationFlow: {
+        ...(dictationFlowForSession(session) || {}),
+        phase: "result"
+      },
       dictationTiming: {
         ...timing,
         activeSince: null
@@ -1681,6 +2157,14 @@ export function createLearningService({
     const mathFlow = mathFlowForSession(session);
     const dictationResult = dictationCompletionForSession(session);
     const dictationPlan = dictationPlanView(session);
+    const dictationFlowRecord =
+      session.kind === "dictation"
+        ? dictationFlowForSession(session)
+        : null;
+    const dictationFlow = dictationFlowView(
+      session,
+      dictationFlowRecord
+    );
     const dictationCompletionReason =
       session.kind === "dictation"
         ? session.focus?.dictationCompletionReason || null
@@ -1704,38 +2188,59 @@ export function createLearningService({
         task: null,
         ...(mathFlow ? { mathFlow } : {}),
         ...(dictationPlan ? { dictationPlan } : {}),
+        ...(dictationFlow ? { dictationFlow } : {}),
         ...(dictationResult ? { dictationResult } : {}),
         isLastTask: false,
         allowedActions: [],
         completed: session.status === "completed"
       };
     }
+    const dictationTaskIds = dictationFlowRecord
+      ? dictationFlowRecord.phase === "retry"
+        ? dictationFlowRecord.retryTasks.map((entry) => entry.taskId)
+        : dictationFlowRecord.firstPassTaskIds
+      : [];
+    const dictationTaskIndex = dictationTaskIds.indexOf(String(task.id));
     const hasNextDictationTask =
       session.kind === "dictation" &&
-      Boolean(nextPendingTask(session.id, session.currentTaskId));
+      dictationTaskIndex >= 0 &&
+      dictationTaskIndex < dictationTaskIds.length - 1;
     const hasPreviousDictationTask =
-      session.kind === "dictation" &&
-      Boolean(previousTask(session.id, session.currentTaskId));
+      session.kind === "dictation" && dictationTaskIndex > 0;
     const isLastTask =
       session.kind === "dictation"
-        ? !hasNextDictationTask
+        ? dictationTaskIndex === dictationTaskIds.length - 1
         : session.kind === "math" &&
           MATH_FINAL_PHASES.has(task.learningPhase);
-    const allowedActions =
-      session.status === "paused"
-        ? ["resume", "end_session"]
-        : session.status === "active"
-          ? [
-              "request_hint",
-              "reveal_answer",
-              "submit_answer",
-              "pause",
-              "end_session",
-              ...(hasPreviousDictationTask ? ["previous_item"] : []),
-              ...(hasNextDictationTask ? ["next_item"] : []),
-              ...(session.kind === "dictation" ? ["complete_session"] : [])
-            ]
-          : [];
+    let allowedActions = [];
+    if (session.status === "paused") {
+      allowedActions = ["resume", "end_session"];
+    } else if (session.status === "active") {
+      allowedActions = [
+        "request_hint",
+        "reveal_answer",
+        "pause",
+        "end_session"
+      ];
+      if (session.kind === "math") {
+        allowedActions.push("submit_answer");
+      } else {
+        allowedActions.push("complete_session");
+        if (hasPreviousDictationTask) {
+          allowedActions.push("previous_item");
+        }
+        if (hasNextDictationTask) {
+          allowedActions.push("next_item");
+        }
+        if (dictationFlowRecord.phase === "dictation") {
+          allowedActions.push("begin_grading");
+        } else if (dictationFlowRecord.phase === "grading") {
+          allowedActions.push("submit_answer");
+        } else if (dictationFlowRecord.phase === "retry") {
+          allowedActions.push("submit_answer", "record_repair");
+        }
+      }
+    }
     return {
       session: {
         id: session.id,
@@ -1754,6 +2259,8 @@ export function createLearningService({
       task: buildTaskPresentation(session, task),
       ...(mathFlow ? { mathFlow } : {}),
       ...(dictationPlan ? { dictationPlan } : {}),
+      ...(dictationFlow ? { dictationFlow } : {}),
+      ...(dictationResult ? { dictationResult } : {}),
       isLastTask,
       allowedActions,
       completed: session.status === "completed"
@@ -1828,6 +2335,7 @@ export function createLearningService({
       let taskIds = [];
       let mathFocus = null;
       let dictationPlan = null;
+      let dictationFlow = null;
 
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -1836,6 +2344,10 @@ export function createLearningService({
           db.exec("COMMIT");
           return racedExisting;
         }
+        const sessionPolicyVersion =
+          kind === "dictation"
+            ? DICTATION_POLICY_VERSION
+            : LEARNING_POLICY_VERSION;
         db.prepare(
           `INSERT INTO learning_sessions (
             id, family_id, student_id, kind, subject, status,
@@ -1850,7 +2362,7 @@ export function createLearningService({
           kind,
           subject,
           timeBudgetSeconds,
-          LEARNING_POLICY_VERSION,
+          sessionPolicyVersion,
           requestId,
           context.source,
           context.userId ?? null,
@@ -1869,6 +2381,30 @@ export function createLearningService({
           });
           taskIds = createdDictation.taskIds;
           dictationPlan = createdDictation.dictationPlan;
+          const autoWaitSeconds = readDictationAutoWaitSeconds(
+            actor.familyId,
+            actor.id,
+            subject
+          );
+          dictationPlan = {
+            ...dictationPlan,
+            limits: {
+              ...dictationPlan.limits,
+              autoWaitSeconds
+            }
+          };
+          dictationFlow = {
+            policyVersion: DICTATION_POLICY_VERSION,
+            phase: "dictation",
+            autoWaitSeconds,
+            autoWaitRemainingSeconds: null,
+            firstPassTaskIds: [...taskIds],
+            gradingIndex: 0,
+            results: {},
+            retryTasks: [],
+            retryIndex: 0,
+            nextReviewAt: null
+          };
         } else {
           const createdMath = createMathTask({
             sessionId,
@@ -1907,6 +2443,7 @@ export function createLearningService({
             kind === "dictation"
               ? {
                   dictationPlan,
+                  dictationFlow,
                   dictationTiming: {
                     elapsedActiveSeconds: 0,
                     activeSince: createdAt
@@ -2056,6 +2593,7 @@ export function createLearningService({
         ? previous.consecutiveTrustedCorrect + 1
         : 0;
     const reviewCount =
+      transition.policyVersion === DICTATION_POLICY_VERSION ||
       transition.highConfidenceEvidence
         ? previous.reviewCount + 1
         : previous.reviewCount;
@@ -2328,84 +2866,6 @@ export function createLearningService({
     });
   }
 
-  function appendRepairIfNeeded({
-    session,
-    task,
-    correct,
-    independent,
-    confidence,
-    receivedAt
-  }) {
-    if (session.kind === "math") {
-      return appendNextMathTask({
-        session,
-        task,
-        correct,
-        independent,
-        confidence,
-        receivedAt
-      });
-    }
-    if (correct && confidence === "verified" && independent) return;
-    const category = taskCategory(task.taskKind);
-    const existing = db
-      .prepare(
-        `SELECT id FROM learning_tasks
-         WHERE session_id = ? AND content_type = ? AND content_id = ?
-           AND task_kind = ? AND status IN ('pending', 'presented')
-         LIMIT 1`
-      )
-      .get(
-        session.id,
-        task.contentType,
-        task.contentId,
-        category.repairKind
-      );
-    if (existing) return;
-    const followingTasks = db
-      .prepare(
-        `SELECT id
-         FROM learning_tasks
-         WHERE session_id = ? AND position > ?
-         ORDER BY position DESC`
-      )
-      .all(session.id, task.position);
-    for (const following of followingTasks) {
-      db.prepare(
-        "UPDATE learning_tasks SET position = position + 1 WHERE id = ?"
-      ).run(following.id);
-    }
-    const repairTaskId = insertTask({
-      sessionId: session.id,
-      familyId: session.familyId,
-      studentId: session.studentId,
-      position: task.position + 1,
-      taskKind: category.repairKind,
-      contentType: task.contentType,
-      contentId: task.contentId,
-      createdAt: receivedAt
-    });
-    if (task.contentType === "vocabulary") {
-      const sourceAudio = getActiveAudioGrant(task.id);
-      const content = loadVocabularyContent(
-        session.studentId,
-        session.subject,
-        task.contentId
-      );
-      insertAudioGrant({
-        sessionId: session.id,
-        taskId: repairTaskId,
-        familyId: session.familyId,
-        studentId: session.studentId,
-        subject: session.subject,
-        term: sourceAudio?.term || content.term,
-        displayTerm: sourceAudio?.displayTerm || content.term,
-        phonetic: sourceAudio?.phonetic || content.phonetic,
-        nowDate: new Date(receivedAt)
-      });
-    }
-  }
-
   function appendEvent(context, sessionId, input = {}) {
     return withContext(context, () => {
       const actor = requireActor(context, input.studentId);
@@ -2483,6 +2943,41 @@ export function createLearningService({
               timing,
               receivedAt
             );
+            const payload =
+              input.payload && typeof input.payload === "object"
+                ? input.payload
+                : {};
+            if (
+              eventKind === "pause" &&
+              Object.hasOwn(payload, "autoWaitRemainingSeconds")
+            ) {
+              const flow = dictationFlowForSession(session);
+              const rawRemaining = payload.autoWaitRemainingSeconds;
+              const remaining =
+                rawRemaining === null || rawRemaining === undefined
+                  ? null
+                  : Number(rawRemaining);
+              if (
+                remaining !== null &&
+                (!Number.isInteger(remaining) ||
+                  remaining < 0 ||
+                  remaining > flow.autoWaitSeconds)
+              ) {
+                fail(
+                  400,
+                  "LEARNING_DICTATION_COUNTDOWN_INVALID",
+                  "autoWaitRemainingSeconds 必须在 0 到本场等待秒数之间"
+                );
+              }
+              session = persistDictationFlow(
+                session,
+                {
+                  ...flow,
+                  autoWaitRemainingSeconds: remaining
+                },
+                receivedAt
+              );
+            }
           }
           const nextStatus = eventKind === "pause" ? "paused" : "active";
           db.prepare(
@@ -2533,6 +3028,14 @@ export function createLearningService({
               stoppedTiming,
               receivedAt
             );
+            session = persistDictationFlow(
+              session,
+              {
+                ...dictationFlowForSession(session),
+                phase: "result"
+              },
+              receivedAt
+            );
           }
           db.prepare(
             `UPDATE learning_tasks
@@ -2565,6 +3068,8 @@ export function createLearningService({
 
         const supportedEventKinds = new Set([
           "submit_answer",
+          "begin_grading",
+          "record_repair",
           "next_item",
           "previous_item",
           "request_slow_audio",
@@ -2585,7 +3090,7 @@ export function createLearningService({
 
         if (
           timeLimitReached &&
-          eventKind !== "submit_answer"
+          !["submit_answer", "record_repair"].includes(eventKind)
         ) {
           const limited = finishDictationAtLimit(
             session,
@@ -2624,56 +3129,40 @@ export function createLearningService({
           if (session.kind !== "dictation") {
             fail(422, "LEARNING_NEXT_ITEM_UNSUPPORTED", "只有听写会话支持“下一个”");
           }
-          const nextTask = nextPendingTask(session.id, task.id);
-          if (!nextTask) {
-            db.prepare(
-              `UPDATE learning_tasks
-               SET status = 'skipped', completed_at = ?
-               WHERE session_id = ? AND status IN ('pending', 'presented')`
-            ).run(receivedAt, session.id);
-            db.prepare(
-              `UPDATE learning_sessions
-               SET current_task_id = NULL, status = 'completed',
-                   completed_at = ?, updated_at = ?
-               WHERE id = ?`
-            ).run(receivedAt, receivedAt, session.id);
-            const result = buildSessionView({
-              ...session,
-              currentTaskId: null,
-              status: "completed",
-              completedAt: receivedAt,
-              updatedAt: receivedAt
-            });
-            writeReceipt({
-              eventId,
-              session,
-              taskId: task.id,
-              eventKind,
-              result,
-              createdAt: receivedAt
-            });
-            db.exec("COMMIT");
-            return result;
+          const flow = dictationFlowForSession(session);
+          if (flow.phase === "result") {
+            fail(409, "LEARNING_NO_NEXT_ITEM", "本次听写已经进入结果页");
           }
-          db.prepare(
-            `UPDATE learning_tasks
-             SET status = 'skipped', completed_at = ?
-             WHERE id = ? AND status IN ('pending', 'presented')`
-          ).run(receivedAt, task.id);
-          db.prepare(
-            `UPDATE learning_tasks
-             SET status = 'presented', presented_at = COALESCE(presented_at, ?)
-             WHERE id = ? AND status = 'pending'`
-          ).run(receivedAt, nextTask.id);
-          db.prepare(
-            `UPDATE learning_sessions SET current_task_id = ?, updated_at = ?
-             WHERE id = ?`
-          ).run(nextTask.id, receivedAt, session.id);
-          const result = buildSessionView({
-            ...session,
-            currentTaskId: nextTask.id,
-            updatedAt: receivedAt
-          });
+          const orderedIds =
+            flow.phase === "retry"
+              ? flow.retryTasks.map((entry) => entry.taskId)
+              : flow.firstPassTaskIds;
+          const currentIndex = orderedIds.indexOf(task.id);
+          const nextTaskId = orderedIds[currentIndex + 1];
+          if (!nextTaskId) {
+            fail(409, "LEARNING_NO_NEXT_ITEM", "当前已经是最后一项");
+          }
+          const nextFlow = {
+            ...flow,
+            autoWaitRemainingSeconds: null,
+            ...(flow.phase === "retry"
+              ? { retryIndex: currentIndex + 1 }
+              : { gradingIndex: currentIndex + 1 })
+          };
+          let updatedSession = persistDictationFlow(
+            session,
+            nextFlow,
+            receivedAt
+          );
+          updatedSession = openDictationTask(
+            updatedSession,
+            nextTaskId,
+            {
+              revealAnswer: flow.phase !== "dictation",
+              receivedAt
+            }
+          );
+          const result = buildSessionView(updatedSession);
           writeReceipt({
             eventId,
             session,
@@ -2690,33 +3179,92 @@ export function createLearningService({
           if (session.kind !== "dictation") {
             fail(422, "LEARNING_PREVIOUS_ITEM_UNSUPPORTED", "只有听写会话支持“上一个”");
           }
-          const previous = previousTask(session.id, task.id);
-          if (!previous) {
+          const flow = dictationFlowForSession(session);
+          if (flow.phase === "result") {
+            fail(409, "LEARNING_NO_PREVIOUS_ITEM", "本次听写已经进入结果页");
+          }
+          const orderedIds =
+            flow.phase === "retry"
+              ? flow.retryTasks.map((entry) => entry.taskId)
+              : flow.firstPassTaskIds;
+          const currentIndex = orderedIds.indexOf(task.id);
+          const previousTaskId = orderedIds[currentIndex - 1];
+          if (!previousTaskId) {
             fail(409, "LEARNING_NO_PREVIOUS_ITEM", "当前已经是第一项");
           }
-          // Re-open the current item so “下一个” can move forward again, and
-          // present the preceding task for replay/review. Mastery evidence is
-          // stored separately and is not changed by navigation.
-          db.prepare(
-            `UPDATE learning_tasks
-             SET status = 'pending', presented_at = NULL, completed_at = NULL
-             WHERE id = ? AND session_id = ?`
-          ).run(task.id, session.id);
-          db.prepare(
-            `UPDATE learning_tasks
-             SET status = 'presented',
-                 presented_at = COALESCE(presented_at, ?),
-                 completed_at = NULL
-             WHERE id = ? AND session_id = ?`
-          ).run(receivedAt, previous.id, session.id);
-          db.prepare(
-            "UPDATE learning_sessions SET current_task_id = ?, updated_at = ? WHERE id = ?"
-          ).run(previous.id, receivedAt, session.id);
-          const result = buildSessionView({
-            ...session,
-            currentTaskId: previous.id,
-            updatedAt: receivedAt
+          const nextFlow = {
+            ...flow,
+            autoWaitRemainingSeconds: null,
+            ...(flow.phase === "retry"
+              ? { retryIndex: currentIndex - 1 }
+              : { gradingIndex: currentIndex - 1 })
+          };
+          let updatedSession = persistDictationFlow(
+            session,
+            nextFlow,
+            receivedAt
+          );
+          updatedSession = openDictationTask(
+            updatedSession,
+            previousTaskId,
+            {
+              revealAnswer: flow.phase !== "dictation",
+              receivedAt
+            }
+          );
+          const result = buildSessionView(updatedSession);
+          writeReceipt({
+            eventId,
+            session,
+            taskId: task.id,
+            eventKind,
+            result,
+            createdAt: receivedAt
           });
+          db.exec("COMMIT");
+          return result;
+        }
+
+        if (eventKind === "begin_grading") {
+          if (session.kind !== "dictation") {
+            fail(
+              422,
+              "LEARNING_BEGIN_GRADING_UNSUPPORTED",
+              "只有听写会话支持进入核对批改"
+            );
+          }
+          const flow = dictationFlowForSession(session);
+          if (flow.phase === "retry" || flow.phase === "result") {
+            fail(409, "LEARNING_GRADING_NOT_AVAILABLE", "当前不在第一遍核对阶段");
+          }
+          const currentTaskId = String(task.id);
+          const nextTaskId =
+            flow.firstPassTaskIds.includes(currentTaskId) &&
+            !flow.results[currentTaskId]
+              ? currentTaskId
+              : flow.firstPassTaskIds.find(
+                  (taskId) => !flow.results[taskId]
+                );
+          if (!nextTaskId) {
+            fail(409, "LEARNING_GRADING_COMPLETED", "第一遍核对已经结束");
+          }
+          const nextIndex = flow.firstPassTaskIds.indexOf(nextTaskId);
+          let updatedSession = persistDictationFlow(
+            session,
+            {
+              ...flow,
+              phase: "grading",
+              gradingIndex: nextIndex,
+              autoWaitRemainingSeconds: null
+            },
+            receivedAt
+          );
+          updatedSession = openDictationTask(
+            updatedSession,
+            nextTaskId,
+            { revealAnswer: true, receivedAt }
+          );
+          const result = buildSessionView(updatedSession);
           writeReceipt({
             eventId,
             session,
@@ -2771,20 +3319,38 @@ export function createLearningService({
         }
 
         if (eventKind === "reveal_answer") {
-          db.prepare(
-            `UPDATE learning_tasks
-             SET answer_revealed = 1, status = 'presented',
-                 presented_at = COALESCE(presented_at, ?)
-             WHERE id = ?`
-          ).run(receivedAt, task.id);
-          const updatedTask = { ...task, answerRevealed: true };
-          const result = {
-            ...buildSessionView({
-              ...session,
-              currentTaskId: task.id
-            }),
-            task: buildTaskPresentation(session, updatedTask)
-          };
+          let updatedSession = session;
+          if (session.kind === "dictation") {
+            const flow = dictationFlowForSession(session);
+            if (flow.phase === "dictation") {
+              updatedSession = persistDictationFlow(
+                updatedSession,
+                {
+                  ...flow,
+                  phase: "grading",
+                  gradingIndex: Math.max(
+                    0,
+                    flow.firstPassTaskIds.indexOf(task.id)
+                  ),
+                  autoWaitRemainingSeconds: null
+                },
+                receivedAt
+              );
+            }
+            updatedSession = openDictationTask(
+              updatedSession,
+              task.id,
+              { revealAnswer: true, receivedAt }
+            );
+          } else {
+            db.prepare(
+              `UPDATE learning_tasks
+               SET answer_revealed = 1, status = 'presented',
+                   presented_at = COALESCE(presented_at, ?)
+               WHERE id = ?`
+            ).run(receivedAt, task.id);
+          }
+          const result = buildSessionView(updatedSession);
           writeReceipt({
             eventId,
             session,
@@ -2797,27 +3363,72 @@ export function createLearningService({
           return result;
         }
 
-        if (eventKind !== "submit_answer") {
+        if (!["submit_answer", "record_repair"].includes(eventKind)) {
           fail(400, "LEARNING_EVENT_KIND_INVALID", "不支持的学习事件类型");
         }
 
         const payload = input.payload && typeof input.payload === "object"
           ? input.payload
           : {};
-        const answerMode = String(payload.answerMode || "typed").trim();
+        const isRepairEvent = eventKind === "record_repair";
+        const dictationFlow =
+          session.kind === "dictation"
+            ? dictationFlowForSession(session)
+            : null;
+        if (isRepairEvent && session.kind !== "dictation") {
+          fail(
+            422,
+            "LEARNING_RECORD_REPAIR_UNSUPPORTED",
+            "只有听写会话支持记录错词重做"
+          );
+        }
+        const answerMode = String(
+          payload.answerMode ||
+            (isRepairEvent ? "record_repair" : "paper_self_check")
+        ).trim();
         const submittedAnswer = String(payload.answer || "").trim();
-        const selfReportedResult =
+        let selfReportedResult =
           payload.result === "correct" || payload.result === "incorrect"
             ? payload.result
             : null;
-        if (answerMode === "typed" && !submittedAnswer) {
+        if (session.kind === "math" && !submittedAnswer) {
           fail(400, "LEARNING_ANSWER_REQUIRED", "请填写本次答案");
         }
-        if (
-          answerMode === "trusted_review" &&
-          context.source !== "parent_session"
-        ) {
-          fail(403, "LEARNING_REVIEW_FORBIDDEN", "当前身份不能复核听写结果");
+        if (session.kind === "dictation") {
+          if (
+            dictationFlow.phase !== "grading" &&
+            dictationFlow.phase !== "retry"
+          ) {
+            fail(
+              409,
+              "LEARNING_DICTATION_GRADING_REQUIRED",
+              "请先进入核对批改，再提交正确或错误"
+            );
+          }
+          if (isRepairEvent && dictationFlow.phase !== "retry") {
+            fail(
+              409,
+              "LEARNING_DICTATION_RETRY_REQUIRED",
+              "当前不在错词重做阶段"
+            );
+          }
+          if (!task.answerRevealed) {
+            fail(
+              409,
+              "LEARNING_ANSWER_NOT_REVEALED",
+              "请先查看参考答案，再提交用户自评结果"
+            );
+          }
+          if (isRepairEvent && !selfReportedResult) {
+            selfReportedResult = "correct";
+          }
+          if (!selfReportedResult) {
+            fail(
+              400,
+              "LEARNING_DICTATION_RESULT_REQUIRED",
+              "听写必须提交 result=correct 或 incorrect"
+            );
+          }
         }
 
         const content =
@@ -2828,10 +3439,6 @@ export function createLearningService({
                 session.subject,
                 task.contentId
               );
-        const expectedDictationAnswer =
-          task.contentType === "vocabulary"
-            ? getActiveAudioGrant(task.id)?.term || content.term
-            : content.correctAnswer;
         const evidence =
           session.kind === "math"
             ? deriveMathAttemptEvidence({
@@ -2845,11 +3452,7 @@ export function createLearningService({
                 subject: session.subject,
                 answerMode,
                 submittedAnswer,
-                selfReportedResult,
-                expectedAnswer: expectedDictationAnswer,
-                hintLevel: task.hintLevel,
-                answerRevealed: task.answerRevealed,
-                matches: dictationAnswersMatch
+                selfReportedResult
               });
         const trackKey =
           task.contentType === "mistake"
@@ -2857,9 +3460,7 @@ export function createLearningService({
             : trackKeyForVocab(session.subject, content.termId);
         const previous = getMasteryRow(session, trackKey);
         const isTransfer = task.taskKind === "math_transfer";
-        const isRetention =
-          task.taskKind === "math_retention" ||
-          task.taskKind === "dictation_retest";
+        const isRetention = task.taskKind === "math_retention";
         const transition = evaluateMasteryTransition({
           kind: session.kind,
           subject: session.subject,
@@ -2915,7 +3516,7 @@ export function createLearningService({
           transition.previousStage,
           transition.nextStage,
           transition.intervalDays,
-          LEARNING_POLICY_VERSION,
+          transition.policyVersion,
           parseIsoTime(payload.occurredAt, "occurredAt") || receivedAt,
           receivedAt
         );
@@ -2953,8 +3554,8 @@ export function createLearningService({
             stoppedTiming,
             receivedAt
           );
-        } else {
-          appendRepairIfNeeded({
+        } else if (session.kind === "math") {
+          appendNextMathTask({
             session,
             task,
             correct: evidence.correct,
@@ -3001,6 +3602,66 @@ export function createLearningService({
           if (nextTask) {
             presentCurrentTask(updatedSession, current);
           }
+        } else {
+          if (dictationFlow.phase === "retry") {
+            const nextFlow = {
+              ...dictationFlow,
+              results: {
+                ...dictationFlow.results,
+                [task.id]: evidence.correct ? "correct" : "incorrect"
+              }
+            };
+            const nextRetry = nextFlow.retryTasks.find(
+              (entry) => !nextFlow.results[entry.taskId]
+            );
+            if (nextRetry) {
+              const nextRetryIndex = nextFlow.retryTasks.findIndex(
+                (entry) => entry.taskId === nextRetry.taskId
+              );
+              updatedSession = persistDictationFlow(
+                session,
+                {
+                  ...nextFlow,
+                  phase: "retry",
+                  retryIndex: nextRetryIndex,
+                  autoWaitRemainingSeconds: null
+                },
+                receivedAt
+              );
+              updatedSession = openDictationTask(
+                updatedSession,
+                nextRetry.taskId,
+                { revealAnswer: true, receivedAt }
+              );
+            } else {
+              updatedSession = finishDictationFlow(
+                session,
+                nextFlow,
+                stoppedTiming,
+                receivedAt
+              );
+            }
+          } else {
+            const nextFlow = {
+              ...dictationFlow,
+              results: {
+                ...dictationFlow.results,
+                [task.id]: evidence.correct ? "correct" : "incorrect"
+              },
+              nextReviewAt: transition.nextReviewAt
+            };
+            updatedSession = persistDictationFlow(
+              session,
+              nextFlow,
+              receivedAt
+            );
+            updatedSession = advanceDictationAfterAssessment({
+              session: updatedSession,
+              flow: nextFlow,
+              timing: stoppedTiming,
+              receivedAt
+            });
+          }
         }
         const result = {
           ...buildSessionView(updatedSession),
@@ -3014,13 +3675,16 @@ export function createLearningService({
             intervalDays: transition.intervalDays,
             nextReviewAt: transition.nextReviewAt,
             policyVersion: transition.policyVersion,
-            feedback: feedbackForEvidence({
-              kind: session.kind,
-              nextStage: transition.nextStage,
-              correct: evidence.correct,
-              confidence: evidence.confidence,
-              intervalDays: transition.intervalDays
-            })
+            feedback:
+              task.taskKind === "dictation_repair"
+                ? "已记录本次订正，明天再次听写。"
+                : feedbackForEvidence({
+                    kind: session.kind,
+                    nextStage: transition.nextStage,
+                    correct: evidence.correct,
+                    confidence: evidence.confidence,
+                    intervalDays: transition.intervalDays
+                  })
           }
         };
         writeReceipt({
@@ -3521,6 +4185,8 @@ export function createLearningService({
 
   return {
     resolveInternalContext,
+    getDictationSettings,
+    updateDictationSettings,
     createSession,
     getSession,
     appendEvent,
@@ -3533,6 +4199,10 @@ export function createLearningService({
 }
 
 export {
+  DICTATION_AUTO_WAIT_DEFAULT_SECONDS,
+  DICTATION_AUTO_WAIT_MAX_SECONDS,
+  DICTATION_AUTO_WAIT_MIN_SECONDS,
+  DICTATION_POLICY_VERSION,
   LEARNING_POLICY_VERSION,
   MASTERY_STAGES,
   REVIEW_INTERVALS_DAYS

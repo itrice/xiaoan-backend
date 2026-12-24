@@ -25,6 +25,8 @@ const INTERNAL_EVENT_KINDS = Object.freeze({
   submit_result: "submit_answer",
   submit_answer: "submit_answer",
   request_audio_replay: "request_audio_replay",
+  begin_grading: "begin_grading",
+  record_repair: "record_repair",
   next_item: "next_item",
   previous_item: "previous_item"
 });
@@ -170,6 +172,13 @@ function protocolSpeech(domainView) {
   if (status === "expired") return "这次学习已经过期，请重新开始。";
   if (status === "abandoned") return "这次学习已经结束。";
   const presentation = domainView.task?.presentation || {};
+  const dictationPhase = domainView.dictationFlow?.phase;
+  if (domainView.session?.kind === "dictation" && dictationPhase === "grading") {
+    return "请核对参考答案，由孩子选择正确或错误。";
+  }
+  if (domainView.session?.kind === "dictation" && dictationPhase === "retry") {
+    return "请重听这个词，查看字词形并订正，完成后继续。";
+  }
   if (presentation.hint) return `提示：${presentation.hint}`;
   if (domainView.session?.kind === "dictation") {
     return "先听一遍，再把听到的单词或词语写下来。";
@@ -221,6 +230,51 @@ function toProtocolSession(domainView, context = null, pageService = null) {
             planned: domainView.dictationPlan.planned,
             deferred: domainView.dictationPlan.deferred,
             timing: domainView.dictationPlan.timing
+          }
+        }
+      : {})
+    ,
+    ...(domainView.dictationFlow
+      ? {
+          dictation_flow: {
+            policy_version: domainView.dictationFlow.policyVersion,
+            phase: domainView.dictationFlow.phase,
+            auto_wait_seconds:
+              domainView.dictationFlow.autoWaitSeconds,
+            auto_wait_remaining_seconds:
+              domainView.dictationFlow.autoWaitRemainingSeconds,
+            first_pass_total:
+              domainView.dictationFlow.firstPassTotal,
+            first_pass_completed:
+              domainView.dictationFlow.firstPassCompleted,
+            retry_total: domainView.dictationFlow.retryTotal,
+            retry_completed: domainView.dictationFlow.retryCompleted,
+            pending_retry_count:
+              domainView.dictationFlow.pendingRetryCount,
+            current_index: domainView.dictationFlow.currentIndex,
+            current_total: domainView.dictationFlow.currentTotal,
+            is_first: domainView.dictationFlow.isFirst,
+            is_last: domainView.dictationFlow.isLast,
+            next_review_at: domainView.dictationFlow.nextReviewAt
+          }
+        }
+      : {}),
+    ...(domainView.dictationResult
+      ? {
+          dictation_result: {
+            summary: {
+              total: domainView.dictationResult.summary.total,
+              correct_count:
+                domainView.dictationResult.summary.correctCount,
+              incorrect_count:
+                domainView.dictationResult.summary.incorrectCount,
+              repaired_count:
+                domainView.dictationResult.summary.repairedCount,
+              retry_count:
+                domainView.dictationResult.summary.retryCount,
+              next_review_at:
+                domainView.dictationResult.summary.nextReviewAt
+            }
           }
         }
       : {})
