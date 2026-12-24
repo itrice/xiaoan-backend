@@ -194,4 +194,16 @@ test("听写完成页一屏显示最多 24 项长单词和四字成语答案", a
       error instanceof EinkLearningPageError &&
       error.code === "LEARNING_PAGE_TEXT_TOO_LONG"
   );
+  assert.throws(
+    () =>
+      buildLearningPageSvg({
+        variant: "dictation_answers",
+        headerLeft: "英语单词听写 · 已完成",
+        headerRight: "共 1 项",
+        answers: ["Where did you go over the summer holidays, Binbin?"]
+      }),
+    (error) =>
+      error instanceof EinkLearningPageError &&
+      error.code === "LEARNING_PAGE_TEXT_TOO_LONG"
+  );
 });

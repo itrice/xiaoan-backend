@@ -13,6 +13,10 @@ import {
 } from "../vocab/chinese-dictation.js";
 import { createVocabStore } from "../vocab/store.js";
 import {
+  DICTATION_ANSWER_LAYOUT,
+  dictationAnswerFits
+} from "../eink/dictation-layout.js";
+import {
   DICTATION_AUTO_WAIT_DEFAULT_SECONDS,
   DICTATION_AUTO_WAIT_MAX_SECONDS,
   DICTATION_AUTO_WAIT_MIN_SECONDS,
@@ -764,6 +768,10 @@ export function createLearningService({
       1,
       Math.min(100, Number(settings.dailyLimit) || 25)
     );
+    const sessionLimit = Math.min(
+      dailyLimit,
+      DICTATION_ANSWER_LAYOUT.maxItems
+    );
     const dayBounds = shanghaiDayBounds(todayKey);
     const dailyCountedIds = new Set(
       db
@@ -797,7 +805,11 @@ export function createLearningService({
       studentId: student.id,
       subject,
       textbookId
-    });
+    }).filter((item) =>
+      dictationAnswerFits(
+        dictationCandidateForItem(item, "dictation_new").audioTerm
+      )
+    );
 
     const reviewRows = db
       .prepare(
@@ -943,39 +955,36 @@ export function createLearningService({
     const hasTrainingPlan = Boolean(trainingPlan?.durationDays);
     const newWordCandidates = [];
     let newWordQuota = 0;
+    const eligibleNewItems = scopedItems.filter((item) => {
+      if (
+        item.status !== "active" ||
+        oldLearnedIds.has(Number(item.id)) ||
+        latestEvidenceByContentId.has(Number(item.id)) ||
+        dailyCountedIds.has(Number(item.id))
+      ) {
+        return false;
+      }
+      return true;
+    });
 
     if (hasTrainingPlan) {
       newWordQuota = Math.max(
         0,
         Math.min(dailyLimit, Number(trainingPlan.todayNewCount) || 0)
       );
-      for (const item of trainingPlan.todayNewWords || []) {
-        const audioTerm = item.dictationWord || item.targetTerm || item.term;
-        const displayTerm = item.dictationDisplay || item.word || audioTerm;
+      for (const item of eligibleNewItems) {
+        if (newWordCandidates.length >= newWordQuota) break;
         newWordCandidates.push({
+          ...dictationCandidateForItem(item, "dictation_new"),
           itemId: item.itemId ? Number(item.itemId) : null,
-          termId: Number(item.termId),
           sourceOccurrenceId: item.sourceOccurrenceId
             ? Number(item.sourceOccurrenceId)
-            : null,
-          taskKind: "dictation_new",
-          audioTerm: audioTerm || "",
-          displayTerm: displayTerm || audioTerm || "",
-          phonetic:
-            item.dictationPinyin || item.pinyin || item.phonetic || ""
+            : null
         });
       }
     } else {
       newWordQuota = dailyLimit;
-      for (const item of scopedItems) {
-        if (
-          item.status !== "active" ||
-          oldLearnedIds.has(Number(item.id)) ||
-          latestEvidenceByContentId.has(Number(item.id)) ||
-          dailyCountedIds.has(Number(item.id))
-        ) {
-          continue;
-        }
+      for (const item of eligibleNewItems) {
         newWordCandidates.push({
           ...dictationCandidateForItem(item, "dictation_new"),
           itemId: null,
@@ -986,7 +995,11 @@ export function createLearningService({
       }
     }
 
-    const newWordOffer = Math.min(newWordQuota, newWordCandidates.length);
+    const newWordOffer = Math.min(
+      sessionLimit,
+      newWordQuota,
+      newWordCandidates.length
+    );
     const selected = [];
     const selectedItemIds = new Set();
     const selectedTermIds = new Set();
@@ -998,7 +1011,7 @@ export function createLearningService({
     };
 
     function addCandidate(candidate, group) {
-      if (selected.length >= dailyLimit) return false;
+      if (selected.length >= sessionLimit) return false;
       if (
         candidate.itemId !== null &&
         selectedItemIds.has(Number(candidate.itemId))
@@ -1033,7 +1046,7 @@ export function createLearningService({
     for (const candidate of newWordCandidates) {
       if (plannedNewWords >= newWordOffer) break;
       if (
-        selected.length >= dailyLimit ||
+        selected.length >= sessionLimit ||
         selectedTermIds.has(Number(candidate.termId))
       ) {
         continue;
@@ -1112,7 +1125,7 @@ export function createLearningService({
       textbookId,
       textbookName: textbook?.name || null,
       limits: {
-        count: dailyLimit,
+        count: sessionLimit,
         dailyLimit,
         dailyUsedBefore,
         dailyRemainingBefore,
@@ -1985,7 +1998,7 @@ export function createLearningService({
       }
       if (!answer || seen.has(answer)) continue;
       seen.add(answer);
-      if (answers.length < 24) answers.push(answer);
+      answers.push(answer);
     }
     if (!answers.length) return null;
     const flow = dictationFlowForSession(session);
