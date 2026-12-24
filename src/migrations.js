@@ -3956,6 +3956,21 @@ const M1_DAILY_LEARNING_DETAIL_CHECKSUM_SOURCE = JSON.stringify({
   cursor: "hmac_scoped_revisioned"
 });
 
+const MISTAKE_PART_CALCULATION_LAYOUT_SCHEMA_SQL = `
+  ALTER TABLE mistake_parts
+    ADD COLUMN calculation_layout TEXT
+    CHECK (
+      calculation_layout IS NULL OR
+      calculation_layout IN ('horizontal', 'vertical', 'stepwise')
+    );
+`;
+
+const MISTAKE_PART_CALCULATION_LAYOUT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: MISTAKE_PART_CALCULATION_LAYOUT_SCHEMA_SQL,
+  scope: "part_level_math_calculation_form",
+  compatibility: "question_level_layout_is_legacy_fallback"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4901,6 +4916,15 @@ export const SCHEMA_MIGRATIONS = [
         "student_id",
         "revision"
       ]);
+    }
+  },
+  {
+    version: 44,
+    name: "mistake_part_calculation_layout",
+    checksumSource: MISTAKE_PART_CALCULATION_LAYOUT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(MISTAKE_PART_CALCULATION_LAYOUT_SCHEMA_SQL);
+      assertRequiredColumns(db, "mistake_parts", ["calculation_layout"]);
     }
   }
 ];

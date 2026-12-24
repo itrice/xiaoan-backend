@@ -1506,7 +1506,12 @@ export async function importQuestionScan({
         context,
         candidate
       });
-      if (candidate.calculationLayout === "vertical") {
+      if (
+        candidate.calculationLayout === "vertical" ||
+        candidate.parts?.some(
+          (part) => part.calculationLayout === "vertical"
+        )
+      ) {
         answerAttachment = await createCandidateAttachment({
           repository,
           attachmentStore,
@@ -1535,6 +1540,7 @@ export async function importQuestionScan({
         studentAnswer: part.studentAnswer || "",
         answerType: part.answerType || "auto",
         comparisonRule: "auto",
+        calculationLayout: part.calculationLayout || null,
         acceptedAnswers: splitAcceptedAnswers(part.suggestedAnswer)
       }));
       const studentAnswer = parts

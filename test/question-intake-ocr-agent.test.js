@@ -142,7 +142,7 @@ async function api(baseUrl, pathname, { method = "GET", body, headers = {} } = {
 test("v25 迁移创建异步状态、失败项、追溯与导入批次结构", () => {
   const repository = new LearningRepository(":memory:");
   try {
-  assert.equal(repository.getSchemaVersion(), 43);
+  assert.equal(repository.getSchemaVersion(), 44);
     const taskColumns = new Set(
       repository.db
         .prepare("PRAGMA table_info(question_scan_tasks)")
@@ -547,6 +547,43 @@ test("HTTP 确认后幂等导入，写入标签与原图区域追溯", async () 
       );
       assert.equal(task.status, 200);
       const candidateId = task.body.candidates[0].id;
+
+      const invalidPartLayout = await api(
+        server.baseUrl,
+        `/api/questions/scans/${scan.id}/candidates/${candidateId}`,
+        {
+          method: "PATCH",
+          body: {
+            expectedVersion: task.body.candidates[0].version,
+            parts: [
+              {
+                label: "（1）",
+                prompt: "356 + 128",
+                studentAnswer: "484",
+                suggestedAnswer: "484",
+                answerType: "number",
+                calculationLayout: "diagonal"
+              }
+            ]
+          }
+        }
+      );
+      assert.equal(invalidPartLayout.status, 400);
+      assert.match(invalidPartLayout.body.error, /小问.*计算形式.*无效/);
+
+      const invalidQuestionLayout = await api(
+        server.baseUrl,
+        `/api/questions/scans/${scan.id}/candidates/${candidateId}`,
+        {
+          method: "PATCH",
+          body: {
+            expectedVersion: task.body.candidates[0].version,
+            calculationLayout: "diagonal"
+          }
+        }
+      );
+      assert.equal(invalidQuestionLayout.status, 400);
+      assert.match(invalidQuestionLayout.body.error, /计算形式.*无效/);
 
       const immutable = await api(
         server.baseUrl,

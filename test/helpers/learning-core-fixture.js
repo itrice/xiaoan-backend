@@ -178,7 +178,9 @@ export function addMathMistake(
   {
     question = "3/4 + 1/4 等于多少？",
     correctAnswer = "1",
-    knowledgePoint = "同分母分数加法"
+    knowledgePoint = "同分母分数加法",
+    questionType = "general",
+    calculationLayout = null
   } = {}
 ) {
   return Number(
@@ -187,8 +189,10 @@ export function addMathMistake(
         `INSERT INTO mistakes (
           student_id, subject, question, correct_answer, analysis,
           knowledge_point, error_type, hint, method_steps, common_errors,
-          diagnosis, status, due_at, created_at, updated_at
-        ) VALUES (?, 'math', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'practicing', ?, ?, ?)`
+          diagnosis, status, due_at, question_type, calculation_layout,
+          created_at, updated_at
+        ) VALUES (?, 'math', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'practicing', ?,
+                  ?, ?, ?, ?)`
       )
       .run(
         fixture.student.id,
@@ -202,6 +206,8 @@ export function addMathMistake(
         '["把分母也相加"]',
         "先确认分数单位相同。",
         "2026-12-18T00:00:00.000Z",
+        questionType,
+        calculationLayout,
         TIMESTAMP,
         TIMESTAMP
       ).lastInsertRowid

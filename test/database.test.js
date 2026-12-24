@@ -137,8 +137,8 @@ test("错题列表项包含小问摘要，可直接用于小问检索", () => {
 
   const listed = repository.listMistakes();
   assert.deepEqual(listed[0].parts, [
-    { label: "第一问", prompt: "先求表面积" },
-    { label: "第二问", prompt: "再求体积" }
+    { label: "第一问", prompt: "先求表面积", calculationLayout: null },
+    { label: "第二问", prompt: "再求体积", calculationLayout: null }
   ]);
   assert.equal(
     filterMistakes(listed, { query: "第一问" }).length,
