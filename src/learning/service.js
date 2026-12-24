@@ -2229,23 +2229,26 @@ export function createLearningService({
     if (session.status === "paused") {
       allowedActions = ["resume", "end_session"];
     } else if (session.status === "active") {
-      allowedActions = [
-        "request_hint",
-        "reveal_answer",
-        "pause",
-        "end_session"
-      ];
       if (session.kind === "math") {
-        allowedActions.push("submit_answer");
+        allowedActions = [
+          "request_hint",
+          "reveal_answer",
+          "pause",
+          "end_session",
+          "submit_answer"
+        ];
       } else {
-        allowedActions.push("complete_session");
+        allowedActions = ["pause", "end_session", "complete_session"];
         if (hasPreviousDictationTask) {
           allowedActions.push("previous_item");
         }
         if (hasNextDictationTask) {
           allowedActions.push("next_item");
         }
-        if (dictationFlowRecord.phase === "dictation") {
+        if (
+          dictationFlowRecord.phase === "dictation" &&
+          isLastTask
+        ) {
           allowedActions.push("begin_grading");
         } else if (dictationFlowRecord.phase === "grading") {
           allowedActions.push("submit_answer");
@@ -3247,27 +3250,29 @@ export function createLearningService({
             );
           }
           const flow = dictationFlowForSession(session);
-          if (flow.phase === "retry" || flow.phase === "result") {
+          if (flow.phase !== "dictation") {
             fail(409, "LEARNING_GRADING_NOT_AVAILABLE", "当前不在第一遍核对阶段");
           }
           const currentTaskId = String(task.id);
-          const nextTaskId =
-            flow.firstPassTaskIds.includes(currentTaskId) &&
-            !flow.results[currentTaskId]
-              ? currentTaskId
-              : flow.firstPassTaskIds.find(
-                  (taskId) => !flow.results[taskId]
-                );
-          if (!nextTaskId) {
-            fail(409, "LEARNING_GRADING_COMPLETED", "第一遍核对已经结束");
+          const lastFirstPassTaskId =
+            flow.firstPassTaskIds[flow.firstPassTaskIds.length - 1];
+          if (
+            !lastFirstPassTaskId ||
+            currentTaskId !== String(lastFirstPassTaskId)
+          ) {
+            fail(
+              409,
+              "LEARNING_DICTATION_NOT_COMPLETED",
+              "请先完成整组听写，再进入核对自评"
+            );
           }
-          const nextIndex = flow.firstPassTaskIds.indexOf(nextTaskId);
+          const nextTaskId = flow.firstPassTaskIds[0];
           let updatedSession = persistDictationFlow(
             session,
             {
               ...flow,
               phase: "grading",
-              gradingIndex: nextIndex,
+              gradingIndex: 0,
               autoWaitRemainingSeconds: null
             },
             receivedAt
@@ -3336,18 +3341,10 @@ export function createLearningService({
           if (session.kind === "dictation") {
             const flow = dictationFlowForSession(session);
             if (flow.phase === "dictation") {
-              updatedSession = persistDictationFlow(
-                updatedSession,
-                {
-                  ...flow,
-                  phase: "grading",
-                  gradingIndex: Math.max(
-                    0,
-                    flow.firstPassTaskIds.indexOf(task.id)
-                  ),
-                  autoWaitRemainingSeconds: null
-                },
-                receivedAt
+              fail(
+                409,
+                "LEARNING_DICTATION_NOT_COMPLETED",
+                "请先完成整组听写，再查看答案并核对自评"
               );
             }
             updatedSession = openDictationTask(
