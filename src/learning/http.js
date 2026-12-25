@@ -645,7 +645,10 @@ export function createLearningHttpHandlers({
       const page = await pageService.getPage(
         context,
         safeDecode(pageMatch[1]),
-        { ifNoneMatch: headerValue(request.headers, ["if-none-match"]) }
+        {
+          ifNoneMatch: headerValue(request.headers, ["if-none-match"]),
+          textScale: url.searchParams.get("text_scale")
+        }
       );
       const headers = {
         ETag: page.etag,
