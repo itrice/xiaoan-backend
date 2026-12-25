@@ -500,6 +500,14 @@ function buildGeneralSubjectDiagnosis(input, subject) {
 
 function mapDraft(row) {
   if (!row) return null;
+  const storedDiagnosis = parseJsonObject(row.diagnosis_json);
+  const draftMetadata =
+    storedDiagnosis._draft &&
+    typeof storedDiagnosis._draft === "object" &&
+    !Array.isArray(storedDiagnosis._draft)
+      ? storedDiagnosis._draft
+      : {};
+  const { _draft: _ignoredDraftMetadata, ...diagnosis } = storedDiagnosis;
   return {
     id: row.id,
     studentId: row.student_id,
@@ -509,7 +517,9 @@ function mapDraft(row) {
     analysis: row.analysis,
     knowledgePoint: row.knowledge_point,
     errorType: row.error_type,
-    diagnosis: parseJsonObject(row.diagnosis_json),
+    questionType: draftMetadata.questionType || "general",
+    calculationLayout: draftMetadata.calculationLayout || null,
+    diagnosis,
     parts: parseJson(row.parts_json),
     status: row.status,
     savedMistakeId: row.saved_mistake_id,
@@ -526,7 +536,15 @@ function splitAcceptedAnswers(value) {
     .filter(Boolean);
 }
 
-function normalizeParts(input) {
+function normalizePartCalculationLayout(questionType, value) {
+  if (value === undefined || value === null || value === "") return null;
+  return parseCalculationLayout(
+    questionType || "general",
+    String(value).trim()
+  );
+}
+
+function normalizeParts(input, { questionType = null } = {}) {
   const sourceParts =
     Array.isArray(input.parts) && input.parts.length
       ? input.parts
@@ -558,6 +576,10 @@ function normalizeParts(input) {
       knowledgePoint: String(part.knowledgePoint || "").trim(),
       hint: String(part.hint || "").trim(),
       explanation: String(part.explanation || "").trim(),
+      calculationLayout: normalizePartCalculationLayout(
+        questionType,
+        part.calculationLayout
+      ),
       acceptedAnswers
     };
   });
@@ -572,7 +594,8 @@ function mapPart(row, answers = [], { includeSolution = false } = {}) {
     studentAnswer: row.student_answer,
     answerType: row.answer_type,
     comparisonRule: row.comparison_rule,
-    knowledgePoint: row.knowledge_point
+    knowledgePoint: row.knowledge_point,
+    calculationLayout: row.calculation_layout || null
   };
   if (includeSolution) {
     part.hint = row.hint;
@@ -913,7 +936,8 @@ function normalizeScanCandidateParts(
     studentAnswer = "",
     suggestedAnswer = "",
     confidence = null,
-    pendingReasons = []
+    pendingReasons = [],
+    questionType = null
   } = {}
 ) {
   const source =
@@ -968,6 +992,10 @@ function normalizeScanCandidateParts(
       answerType: SCAN_ANSWER_TYPES.has(String(part?.answerType || "auto"))
         ? String(part?.answerType || "auto")
         : "auto",
+      calculationLayout: normalizePartCalculationLayout(
+        questionType,
+        part?.calculationLayout
+      ),
       confidence:
         part?.confidence !== null &&
         part?.confidence !== undefined &&
@@ -1132,7 +1160,7 @@ function mapQuestionSource(row) {
   };
 }
 
-const QUESTION_IS_MISTAKE_SQL = `(
+export const QUESTION_IS_MISTAKE_SQL = `(
   EXISTS (
     SELECT 1 FROM question_categories qc
     WHERE qc.question_id = m.id AND qc.category = 'mistake'
@@ -1189,7 +1217,8 @@ function mapQuestionScanCandidate(row, scanId, failures = []) {
           studentAnswer: analysis.studentAnswer,
           suggestedAnswer: analysis.suggestedAnswer,
           confidence: row.confidence,
-          pendingReasons: analysis.pendingReasons
+          pendingReasons: analysis.pendingReasons,
+          questionType: analysis.questionType || "general"
         });
   const solutionThought = String(
     analysis.solutionThought || analysis.analysis || ""
@@ -6346,7 +6375,12 @@ export class LearningRepository {
   createMistakeDraft(input) {
     assertToolWriteAllowed();
     const student = this.getStudent();
-    const parts = normalizeParts(input);
+    const questionType = parseQuestionType("math", input.questionType);
+    const calculationLayout = parseCalculationLayout(
+      questionType,
+      input.calculationLayout
+    );
+    const parts = normalizeParts(input, { questionType });
     for (const part of parts) {
       if (!part.knowledgePoint) continue;
       const resolvedPart = this.resolveDiagnosisKnowledgePoint(
@@ -6387,7 +6421,10 @@ export class LearningRepository {
         input.analysis || "",
         diagnosis.knowledgePoint,
         diagnosis.errorType,
-        JSON.stringify(diagnosis),
+        JSON.stringify({
+          ...diagnosis,
+          _draft: { questionType, calculationLayout }
+        }),
         JSON.stringify(parts),
         timestamp,
         timestamp,
@@ -6425,12 +6462,20 @@ export class LearningRepository {
     }
 
     const diagnosis = draft.diagnosis;
-    const parts = normalizeParts({
-      parts: draft.parts,
-      studentAnswer: draft.studentAnswer,
-      correctAnswer: draft.correctAnswer,
-      knowledgePoint: draft.knowledgePoint
-    });
+    const questionType = parseQuestionType("math", draft.questionType);
+    const calculationLayout = parseCalculationLayout(
+      questionType,
+      draft.calculationLayout
+    );
+    const parts = normalizeParts(
+      {
+        parts: draft.parts,
+        studentAnswer: draft.studentAnswer,
+        correctAnswer: draft.correctAnswer,
+        knowledgePoint: draft.knowledgePoint
+      },
+      { questionType }
+    );
     const draftStudent = this.getStudent(draft.studentId);
     for (const part of parts) {
       if (!part.knowledgePoint) continue;
@@ -6453,10 +6498,10 @@ export class LearningRepository {
             student_id, subject, question, student_answer, correct_answer, analysis,
             knowledge_point, textbook_id, curriculum_point_id,
             curriculum_status, error_type, hint, method_steps, common_errors,
-            diagnosis, question_type, status, due_at, created_at, updated_at
+            diagnosis, question_type, calculation_layout, status, due_at,
+            created_at, updated_at
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'general',
-            'new', ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?
           )`
         )
         .run(
@@ -6475,6 +6520,8 @@ export class LearningRepository {
           JSON.stringify(diagnosis.methodSteps || []),
           JSON.stringify(diagnosis.commonErrors || []),
           diagnosis.diagnosis || "",
+          questionType,
+          calculationLayout,
           timestamp,
           timestamp,
           timestamp
@@ -6605,7 +6652,7 @@ export class LearningRepository {
         "请填写题目或添加题目图片"
       );
     }
-    const parts = normalizeParts(input);
+    const parts = normalizeParts(input, { questionType });
     if (subject === "math") {
       for (const part of parts) {
         if (!part.knowledgePoint) continue;
@@ -6958,9 +7005,10 @@ export class LearningRepository {
     const insertPart = this.db.prepare(
       `INSERT INTO mistake_parts (
         mistake_id, part_no, label, prompt, student_answer, answer_type,
-        comparison_rule, knowledge_point, hint, explanation, active,
+        comparison_rule, knowledge_point, hint, explanation,
+        calculation_layout, active,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
     );
     const insertAnswer = this.db.prepare(
       `INSERT INTO accepted_answers (
@@ -6980,6 +7028,7 @@ export class LearningRepository {
         part.knowledgePoint || fallbackKnowledgePoint,
         part.hint,
         part.explanation,
+        part.calculationLayout || null,
         timestamp,
         timestamp
       );
@@ -7663,14 +7712,19 @@ export class LearningRepository {
       const placeholders = questionIds.map(() => "?").join(",");
       const partRows = this.db
         .prepare(
-          `SELECT mistake_id, label, prompt FROM mistake_parts
+          `SELECT mistake_id, label, prompt, calculation_layout
+           FROM mistake_parts
            WHERE active = 1 AND mistake_id IN (${placeholders})
            ORDER BY mistake_id, part_no, id`
         )
         .all(...questionIds);
       for (const part of partRows) {
         const list = partsByMistake.get(part.mistake_id) || [];
-        list.push({ label: part.label, prompt: part.prompt });
+        list.push({
+          label: part.label,
+          prompt: part.prompt,
+          calculationLayout: part.calculation_layout || null
+        });
         partsByMistake.set(part.mistake_id, list);
       }
       const tagRows = this.db
@@ -7997,7 +8051,8 @@ export class LearningRepository {
                   suggestedAnswer:
                     candidate.suggestedAnswer || candidate.answer,
                   confidence: candidate.confidence,
-                  pendingReasons: candidate.pendingReasons
+                  pendingReasons: candidate.pendingReasons,
+                  questionType: candidate.questionType || "general"
                 });
           const studentAnswer = parts
             .map((part) => part.studentAnswer)
@@ -8778,7 +8833,8 @@ export class LearningRepository {
                 suggestedAnswer:
                   candidate.suggestedAnswer || candidate.answer,
                 confidence: candidate.confidence,
-                pendingReasons: candidate.pendingReasons
+                pendingReasons: candidate.pendingReasons,
+                questionType: candidate.questionType || "general"
               });
         const studentAnswer = parts
           .map((part) => part.studentAnswer)
@@ -9383,7 +9439,8 @@ export class LearningRepository {
                 input.suggestedAnswer ?? currentAnalysis.suggestedAnswer,
               confidence: current.confidence,
               pendingReasons:
-                input.pendingReasons ?? currentAnalysis.pendingReasons
+                input.pendingReasons ?? currentAnalysis.pendingReasons,
+              questionType
             }
           );
     const studentAnswer =
@@ -9685,7 +9742,8 @@ export class LearningRepository {
         studentAnswer: candidateAnalysis.studentAnswer,
         suggestedAnswer: candidateAnalysis.suggestedAnswer,
         confidence: candidate.confidence,
-        pendingReasons: []
+        pendingReasons: [],
+        questionType: candidateAnalysis.questionType || "general"
       }
     );
     const candidateText = String(candidate.recognized_text || "").trim();
@@ -10045,7 +10103,8 @@ export class LearningRepository {
     const normalizedParts = normalizeScanCandidateParts(parts, {
       prompt: normalizedText,
       studentAnswer,
-      suggestedAnswer
+      suggestedAnswer,
+      questionType: safeQuestionType
     }).map((part) => ({
       ...part,
       origin: "user",
@@ -10996,6 +11055,10 @@ export class LearningRepository {
       ? normalizeAttachmentIds(input.attachmentIds)
       : (current.attachments || []).map((attachment) => attachment.id);
     const partsProvided = Array.isArray(input.parts);
+    const partLayoutCleared =
+      !partsProvided &&
+      questionType !== "calculation" &&
+      current.parts.some((part) => part.calculationLayout);
     const proposedParts = partsProvided
       ? normalizeParts({
           ...input,
@@ -11007,8 +11070,13 @@ export class LearningRepository {
               explanation: part.explanation ?? existing?.explanation ?? ""
             };
           })
-        })
-      : current.parts;
+        }, { questionType })
+      : partLayoutCleared
+        ? current.parts.map((part) => ({
+            ...part,
+            calculationLayout: null
+          }))
+        : current.parts;
     const combinedStudentAnswer = proposedParts
       .map((part) => part.studentAnswer)
       .join("；");
@@ -11095,10 +11163,11 @@ export class LearningRepository {
       answerType: part.answerType || "auto",
       comparisonRule: part.comparisonRule || "auto",
       knowledgePoint: part.knowledgePoint || "",
+      calculationLayout: part.calculationLayout || null,
       acceptedAnswers: part.acceptedAnswers || []
     });
     const partsContentChanged =
-      partsProvided &&
+      (partsProvided || partLayoutCleared) &&
       JSON.stringify(proposedParts.map(comparablePart)) !==
         JSON.stringify(current.parts.map(comparablePart));
     const partsMetadataChanged =
@@ -11272,6 +11341,15 @@ export class LearningRepository {
           timestamp,
           finalFields.knowledgePoint
         );
+      } else if (questionType !== "calculation") {
+        this.db
+          .prepare(
+            `UPDATE mistake_parts
+             SET calculation_layout = NULL, updated_at = ?
+             WHERE mistake_id = ? AND active = 1
+               AND calculation_layout IS NOT NULL`
+          )
+          .run(timestamp, id);
       } else if (
         current.parts.length === 1 &&
         (Object.hasOwn(input, "correctAnswer") ||

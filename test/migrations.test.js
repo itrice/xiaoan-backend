@@ -126,7 +126,7 @@ function createLegacyDatabase(filePath) {
 test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   const repository = new LearningRepository();
 
-  assert.equal(repository.getSchemaVersion(), 43);
+  assert.equal(repository.getSchemaVersion(), 44);
   assert.equal(repository.lastBackupPath, null);
   assert.equal(repository.getStudent().name, "六年级同学");
   assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -183,7 +183,8 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
       "device_cache_epoch",
       "vocab_training_plan_modes",
       "m1_dictation_flow",
-      "m1_daily_learning_detail"
+      "m1_daily_learning_detail",
+      "mistake_part_calculation_layout"
     ]
   );
   assert.equal(migrations[0].checksum.length, 64);
@@ -229,9 +230,10 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   assert.equal(migrations[40].checksum.length, 64);
   assert.equal(migrations[41].checksum.length, 64);
   assert.equal(migrations[42].checksum.length, 64);
+  assert.equal(migrations[43].checksum.length, 64);
   assert.equal(
     Number(repository.db.prepare("PRAGMA user_version").get().user_version),
-    43
+    44
   );
 
   for (const table of [
@@ -332,7 +334,7 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     createLegacyDatabase(databasePath);
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 43);
+    assert.equal(repository.getSchemaVersion(), 44);
     assert.ok(repository.lastBackupPath);
     assert.equal(fs.existsSync(repository.lastBackupPath), true);
     assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -383,13 +385,13 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     repository.close();
     const reopened = new LearningRepository(databasePath);
     assert.equal(reopened.lastBackupPath, null);
-    assert.equal(reopened.getSchemaVersion(), 43);
+    assert.equal(reopened.getSchemaVersion(), 44);
     assert.equal(reopened.listMistakes().length, 1);
     assert.equal(
       reopened.db
         .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
         .get().count,
-      43
+      44
     );
 
     try {
@@ -466,8 +468,8 @@ test("已有 v1 数据库可以增量升级到最新版本", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 1);
-  assert.equal(result.toVersion, 43);
-  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+  assert.equal(result.toVersion, 44);
+  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
   assert.equal(
     db
       .prepare(
@@ -491,7 +493,7 @@ test("已有训练计划升级到最新版本后默认保留按完成天数模�
   ).run(timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
+  assert.equal(result.toVersion, 44);
   const plan = db
     .prepare(
       `SELECT plan_mode, daily_new_count, duration_days
@@ -511,8 +513,8 @@ test("已有 v2 数据库可以增量升级到最新数据模型", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 2);
-  assert.equal(result.toVersion, 43);
-  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+  assert.equal(result.toVersion, 44);
+  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
   const toolColumns = new Set(
     db
       .prepare('PRAGMA table_info("tool_calls")')
@@ -538,8 +540,8 @@ test("已有 v3 数据库可以增量升级到最新数据模型", () => {
   assert.equal(getSchemaVersion(db), 3);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
-  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+  assert.equal(result.toVersion, 44);
+  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
   const mistakeColumns = new Set(
     db
       .prepare('PRAGMA table_info("mistakes")')
@@ -564,8 +566,8 @@ test("已有 v4 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 4);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
-  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+  assert.equal(result.toVersion, 44);
+  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
   assert.equal(
     db
       .prepare(
@@ -583,8 +585,8 @@ test("已有 v5 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 5);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
-  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+  assert.equal(result.toVersion, 44);
+  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
   assert.equal(
     db
       .prepare(
@@ -610,8 +612,8 @@ test("已有 v6 数据库可以增量升级到 v9 掌握证据模型", () => {
   assert.equal(getSchemaVersion(db), 6);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
-  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+  assert.equal(result.toVersion, 44);
+  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
   assert.equal(
     db
       .prepare(
@@ -714,7 +716,7 @@ test("v7 零作答旧题升级后补齐掌握证据且不重复回填", () => {
   );
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
+  assert.equal(result.toVersion, 44);
   const zeroEvidence = db
     .prepare(
       `SELECT evidence_type, attempt_id, previous_status, next_status
@@ -862,7 +864,7 @@ test("v30 回填旧导入批次的家庭与孩子归属，并按孩子隔离幂�
   ).run(scanA, timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 43);
+  assert.equal(result.toVersion, 44);
   const batch = db
     .prepare(
       `SELECT family_id, student_id FROM question_scan_import_batches
@@ -985,7 +987,9 @@ test("v42 旧证据升级到 v43 时按家庭时区补建缺失快照的已提�
     "2026-12-18T08:30:00.000Z"
   );
 
-  const result = migrateDatabase(db);
+  const result = migrateDatabase(db, {
+    migrations: SCHEMA_MIGRATIONS.slice(0, 43)
+  });
   assert.equal(result.fromVersion, 42);
   assert.equal(result.toVersion, 43);
   assert.deepEqual(result.appliedVersions, [43]);
@@ -1042,7 +1046,7 @@ test("v42 旧证据升级到 v43 时按家庭时区补建缺失快照的已提�
   );
 
   const rerun = migrateDatabase(db, {
-    migrations: SCHEMA_MIGRATIONS
+    migrations: SCHEMA_MIGRATIONS.slice(0, 43)
   });
   assert.deepEqual(rerun.appliedVersions, []);
   assert.equal(
@@ -1052,4 +1056,95 @@ test("v42 旧证据升级到 v43 时按家庭时区补建缺失快照的已提�
     2
   );
   db.close();
+});
+
+test("v43 旧小问升级到 v44 只增加可选计算形式且不回填旧数据", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, { migrations: SCHEMA_MIGRATIONS.slice(0, 43) });
+    assert.equal(getSchemaVersion(db), 43);
+
+    const timestamp = "2026-12-18T00:00:00.000Z";
+    const studentId = Number(
+      db.prepare("SELECT id FROM students ORDER BY id LIMIT 1").get().id
+    );
+    const mistakeId = Number(
+      db
+        .prepare(
+          `INSERT INTO mistakes (
+            student_id, subject, question, correct_answer, knowledge_point,
+            error_type, hint, question_type, calculation_layout,
+            created_at, updated_at
+          ) VALUES (?, 'math', ?, ?, ?, ?, ?, 'calculation', 'vertical', ?, ?)`
+        )
+        .run(
+          studentId,
+          "计算下面各题",
+          "（1）24；（2）63",
+          "整数乘除法",
+          "计算错误",
+          "",
+          timestamp,
+          timestamp
+        ).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO mistake_parts (
+        mistake_id, part_no, label, prompt, knowledge_point,
+        created_at, updated_at
+      ) VALUES (?, 1, '（1）', '356 + 128', '整数加法', ?, ?)`
+    ).run(mistakeId, timestamp, timestamp);
+
+    const result = migrateDatabase(db);
+    assert.equal(result.fromVersion, 43);
+    assert.equal(result.toVersion, 44);
+    assert.deepEqual(result.appliedVersions, [44]);
+    assert.equal(getSchemaVersion(db), 44);
+
+    const columns = new Set(
+      db
+        .prepare('PRAGMA table_info("mistake_parts")')
+        .all()
+        .map((column) => column.name)
+    );
+    assert.equal(columns.has("calculation_layout"), true);
+    assert.equal(
+      db
+        .prepare(
+          "SELECT calculation_layout FROM mistake_parts WHERE mistake_id = ?"
+        )
+        .get(mistakeId).calculation_layout,
+      null,
+      "迁移不得根据题目级计算形式回填旧小问"
+    );
+    assert.equal(
+      db
+        .prepare("SELECT calculation_layout FROM mistakes WHERE id = ?")
+        .get(mistakeId).calculation_layout,
+      "vertical",
+      "旧题目级默认值保持原样"
+    );
+
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE mistake_parts SET calculation_layout = 'horizontal' WHERE mistake_id = ?"
+        )
+        .run(mistakeId)
+    );
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE mistake_parts SET calculation_layout = 'diagonal' WHERE mistake_id = ?"
+          )
+          .run(mistakeId),
+      /CHECK constraint failed/
+    );
+    const rerun = migrateDatabase(db);
+    assert.deepEqual(rerun.appliedVersions, []);
+  } finally {
+    db.close();
+  }
 });

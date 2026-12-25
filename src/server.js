@@ -66,6 +66,7 @@ import {
 import { QuestionScanWorker } from "./question-bank/scan-worker.js";
 import { normalizeQuestionTag } from "./question-bank/tags.js";
 import {
+  CALCULATION_LAYOUTS,
   assertQuestionScanSupported,
   parseCalculationLayout,
   parseQuestionSubject,
@@ -877,6 +878,16 @@ function parseMistakeParts(
     if (!COMPARISON_RULES.has(comparisonRule)) {
       throw new HttpError(400, `第 ${index + 1} 个小问比较规则无效`);
     }
+    const calculationLayout =
+      part.calculationLayout === undefined || part.calculationLayout === null
+        ? null
+        : String(part.calculationLayout).trim();
+    if (
+      calculationLayout &&
+      !CALCULATION_LAYOUTS.includes(calculationLayout)
+    ) {
+      throw new HttpError(400, `第 ${index + 1} 个小问计算形式无效`);
+    }
     return {
       label: optionalText(part.label, 200),
       prompt: optionalText(part.prompt, 2000),
@@ -886,6 +897,7 @@ function parseMistakeParts(
       knowledgePoint: optionalText(part.knowledgePoint, 100),
       hint: optionalText(part.hint, 2000),
       explanation: optionalText(part.explanation, 3000),
+      calculationLayout,
       acceptedAnswers
     };
   });
@@ -962,6 +974,7 @@ function diagnosisContextHash(input) {
           answerType: part.answerType,
           comparisonRule: part.comparisonRule,
           knowledgePoint: part.knowledgePoint,
+          calculationLayout: part.calculationLayout,
           acceptedAnswers: part.acceptedAnswers
         }))
       }
@@ -2473,10 +2486,17 @@ async function handleTenantApi(request, response, url) {
       input.questionType = parseQuestionType(scan.subject, body.questionType);
     }
     if (Object.hasOwn(body, "calculationLayout")) {
-      input.calculationLayout =
-        body.calculationLayout === null
+      const calculationLayout =
+        body.calculationLayout === null || body.calculationLayout === ""
           ? null
-          : String(body.calculationLayout);
+          : String(body.calculationLayout).trim();
+      if (
+        calculationLayout !== null &&
+        !CALCULATION_LAYOUTS.includes(calculationLayout)
+      ) {
+        throw new HttpError(400, "计算形式无效");
+      }
+      input.calculationLayout = calculationLayout;
     }
     if (Object.hasOwn(body, "studentAnswer")) {
       input.studentAnswer = optionalText(body.studentAnswer, 2000);
@@ -2522,6 +2542,21 @@ async function handleTenantApi(request, response, url) {
         ) {
           throw new HttpError(400, `小问 ${index + 1} 待确认项无效`);
         }
+        const calculationLayout =
+          part.calculationLayout === undefined ||
+          part.calculationLayout === null ||
+          part.calculationLayout === ""
+            ? null
+            : String(part.calculationLayout).trim();
+        if (
+          calculationLayout &&
+          !CALCULATION_LAYOUTS.includes(calculationLayout)
+        ) {
+          throw new HttpError(
+            400,
+            `小问 ${index + 1} 计算形式无效`
+          );
+        }
         return {
           partNo: index + 1,
           label: optionalText(part.label, 50),
@@ -2529,6 +2564,7 @@ async function handleTenantApi(request, response, url) {
           studentAnswer: optionalText(part.studentAnswer, 2000),
           suggestedAnswer: optionalText(part.suggestedAnswer, 2000),
           answerType,
+          calculationLayout,
           confidence,
           pendingReasons: (part.pendingReasons || [])
             .slice(0, 20)

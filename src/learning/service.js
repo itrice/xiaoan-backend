@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  QUESTION_IS_MISTAKE_SQL,
   getCurrentTenantContext,
   runWithTenantContext
 } from "../database.js";
@@ -57,6 +58,31 @@ const MATH_PHASES = new Set([
   "retention"
 ]);
 const MATH_FINAL_PHASES = new Set(["transfer", "retention"]);
+const LEARNING_IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp"
+]);
+const MATH_CALCULATION_LAYOUTS = new Set([
+  "horizontal",
+  "vertical",
+  "stepwise"
+]);
+
+function mathPartLayout(partLayout, fallback = null) {
+  const own = String(partLayout || "").trim();
+  if (MATH_CALCULATION_LAYOUTS.has(own)) return own;
+  const inherited = String(fallback || "").trim();
+  return MATH_CALCULATION_LAYOUTS.has(inherited) ? inherited : null;
+}
+
+function mathPartLayoutText(layout) {
+  if (layout === "horizontal") return "横式";
+  if (layout === "vertical") return "竖式";
+  if (layout === "stepwise") return "脱式";
+  return "";
+}
+const ASSET_REF_PATTERN = /^[A-Za-z0-9_.:-]{4,160}$/;
 
 export class LearningCoreError extends Error {
   constructor(message, { status = 400, code = "LEARNING_CORE_ERROR" } = {}) {
@@ -429,6 +455,7 @@ export function createLearningService({
         `SELECT m.id, m.student_id, m.subject, m.question, m.correct_answer,
                 m.analysis, m.knowledge_point, m.error_type, m.hint,
                 m.method_steps, m.common_errors, m.diagnosis, m.revision
+                , m.question_type, m.calculation_layout
          FROM mistakes m
          JOIN students s ON s.id = m.student_id
          WHERE m.id = ? AND m.student_id = ? AND s.family_id = ?
@@ -438,6 +465,24 @@ export function createLearningService({
     if (!row) {
       fail(404, "LEARNING_CONTENT_NOT_FOUND", "学习任务对应的数学题不存在");
     }
+    const parts = db
+      .prepare(
+        `SELECT part_no, label, prompt, calculation_layout
+         FROM mistake_parts
+         WHERE mistake_id = ? AND active = 1
+         ORDER BY part_no, id`
+      )
+      .all(contentId)
+      .map((part) => ({
+        partNo: Number(part.part_no),
+        label: String(part.label || "").trim(),
+        prompt: String(part.prompt || "").trim(),
+        calculationLayout: mathPartLayout(
+          part.calculation_layout,
+          row.calculation_layout
+        )
+      }))
+      .filter((part) => part.label || part.prompt);
     return {
       id: Number(row.id),
       studentId: Number(row.student_id),
@@ -451,7 +496,14 @@ export function createLearningService({
       methodSteps: parseJson(row.method_steps, []),
       commonErrors: parseJson(row.common_errors, []),
       diagnosis: row.diagnosis,
-      revision: Number(row.revision || 1)
+      revision: Number(row.revision || 1),
+      questionType: row.question_type || "general",
+      calculationLayout: MATH_CALCULATION_LAYOUTS.has(
+        String(row.calculation_layout || "")
+      )
+        ? row.calculation_layout
+        : null,
+      parts
     };
   }
 
@@ -1403,6 +1455,67 @@ export function createLearningService({
     };
   }
 
+  function createTerminalMathReviewTask({ sessionId, student, nowDate }) {
+    const currentIso = nowDate.toISOString();
+    const activeTracks = activeReviewTrackKeys(
+      student.familyId,
+      student.id,
+      "math"
+    );
+    const dueReviews = db
+      .prepare(
+        `SELECT lr.id, lr.track_key, lr.due_at,
+                m.id AS question_id, m.knowledge_point
+         FROM learning_review_items lr
+         JOIN students s
+           ON s.id = lr.student_id AND s.family_id = lr.family_id
+         JOIN mistakes m
+           ON m.id = lr.content_id AND m.student_id = lr.student_id
+          AND m.subject = 'math'
+         WHERE lr.family_id = ? AND lr.student_id = ?
+           AND lr.subject = 'math'
+           AND lr.content_type = 'mistake'
+           AND lr.status IN ('active', 'scheduled')
+           AND lr.due_at <= ?
+           AND ${QUESTION_IS_MISTAKE_SQL}
+         ORDER BY lr.due_at ASC, lr.id ASC`
+      )
+      .all(student.familyId, student.id, currentIso);
+    const dueReview = dueReviews.find((row) => {
+      const normalizedKnowledgePoint =
+        String(row.knowledge_point || "").trim() || "未分类";
+      return (
+        row.track_key === mathTrackKey(normalizedKnowledgePoint) &&
+        !activeTracks.has(row.track_key)
+      );
+    });
+    if (!dueReview) return { taskIds: [], focus: {} };
+
+    const knowledgePoint =
+      String(dueReview.knowledge_point || "").trim() || "未分类";
+    const taskId = insertMathTask({
+      sessionId,
+      student,
+      position: 0,
+      phase: "retention",
+      knowledgePoint,
+      contentId: Number(dueReview.question_id),
+      createdAt: currentIso,
+      reviewInstance: { dueAt: dueReview.due_at }
+    });
+    return {
+      taskIds: [taskId],
+      focus: {
+        targetKnowledgePoint: knowledgePoint,
+        selectedGap: knowledgePoint,
+        reason: `“${knowledgePoint}”已到复习时间，先独立重做这道错题。`,
+        initialPhase: "retention",
+        repairCycles: 0,
+        variantRequested: false
+      }
+    };
+  }
+
   function getActiveAudioGrant(taskId) {
     const current = now().toISOString();
     const row = db
@@ -1486,12 +1599,14 @@ export function createLearningService({
     const attachmentRows = db
       .prepare(
         `SELECT COALESCE(c.storage_key, a.storage_key) AS storage_key,
+                a.kind,
                 COALESCE(c.mime_type, a.mime_type) AS mime_type
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
          JOIN mistakes m ON m.id = a.mistake_id
          JOIN students s ON s.id = m.student_id
          WHERE a.mistake_id = ? AND m.student_id = ? AND s.family_id = ?
+           AND a.kind IN ('question', 'part')
          ORDER BY a.id`
       )
       .all(contentId, student.id, student.familyId);
@@ -1506,7 +1621,7 @@ export function createLearningService({
         continue;
       }
       const assetRef = idFactory("asset");
-      const altText = `题目图片 ${index + 1}`;
+      const altText = `原题图片 ${index + 1}`;
       assets.push({
         assetRef,
         storageKey,
@@ -1516,7 +1631,33 @@ export function createLearningService({
       });
     }
     const question = String(content.question || "").trim();
+    const calculationLayout =
+      content.questionType === "calculation"
+        ? mathPartLayout(null, content.calculationLayout)
+        : null;
+    const parts = content.parts.map((part) => ({
+      partNo: Number(part.partNo),
+      label: String(part.label || "").trim(),
+      prompt: String(part.prompt || "").trim(),
+      calculationLayout: mathPartLayout(
+        part.calculationLayout,
+        calculationLayout
+      )
+    }));
     const blocks = question ? [{ type: "text", text: question }] : [];
+    for (const part of parts) {
+      const label = part.label || `（${part.partNo}）`;
+      const layoutText = mathPartLayoutText(part.calculationLayout);
+      const text = [
+        label,
+        layoutText ? `【${layoutText}】` : "",
+        part.prompt
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+      if (text) blocks.push({ type: "text", text });
+    }
     saveTaskSnapshot({
       taskId,
       familyId: student.familyId,
@@ -1529,8 +1670,12 @@ export function createLearningService({
       learningPhase,
       knowledgePoint: knowledgePoint || content.knowledgePoint || "",
       snapshotJson: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         type: "math",
+        questionType: content.questionType,
+        calculationLayout,
+        question,
+        parts,
         blocks,
         knowledgePoint: knowledgePoint || content.knowledgePoint || "",
         assets: assets.map(({ assetRef, mimeType, altText }) => ({
@@ -1539,7 +1684,9 @@ export function createLearningService({
           altText
         }))
       },
-      contentVersion: `m1-mistake-r${content.revision || 1}-a${assets.length}`,
+      contentVersion: `m1-mistake-r${content.revision || 1}-p${parts.length}-l${parts
+        .map((part) => part.calculationLayout?.slice(0, 1) || "n")
+        .join("")}-a${assets.length}-s2`,
       createdAt
     });
     const insertAsset = db.prepare(
@@ -1804,11 +1951,113 @@ export function createLearningService({
     return "按步骤逐项核对；完整解析会在作答或明确查看答案后展示。";
   }
 
+  function listTaskAssets(taskId, familyId, studentId) {
+    return db
+      .prepare(
+        `SELECT asset_ref, mime_type, alt_text
+         FROM learning_snapshot_assets
+         WHERE snapshot_task_id = ? AND family_id = ? AND student_id = ?
+         ORDER BY sort_order, asset_ref`
+      )
+      .all(taskId, familyId, studentId)
+      .map((row) => ({
+        assetRef: String(row.asset_ref || ""),
+        mimeType: String(row.mime_type || "").toLowerCase(),
+        altText: String(row.alt_text || "")
+      }))
+      .filter(
+        (asset) =>
+          ASSET_REF_PATTERN.test(asset.assetRef) &&
+          LEARNING_IMAGE_MIME_TYPES.has(asset.mimeType)
+      );
+  }
+
+  function loadTaskSnapshot(taskId, familyId, studentId) {
+    const row = db
+      .prepare(
+        `SELECT snapshot_status, snapshot_json
+         FROM learning_task_snapshots
+         WHERE task_id = ? AND family_id = ? AND student_id = ?`
+      )
+      .get(taskId, familyId, studentId);
+    if (!row || row.snapshot_status !== "available") return null;
+    const snapshot = parseJson(row.snapshot_json, null);
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      Array.isArray(snapshot) ||
+      snapshot.type !== "math"
+    ) {
+      return null;
+    }
+    return snapshot;
+  }
+
+  function snapshotMathPresentation(snapshot, content) {
+    if (!snapshot) {
+      return {
+        question: String(content.question || "").trim(),
+        parts: content.parts
+      };
+    }
+    const hasQuestion = Object.hasOwn(snapshot, "question");
+    const firstTextBlock = Array.isArray(snapshot.blocks)
+      ? snapshot.blocks.find(
+          (block) =>
+            block &&
+            block.type === "text" &&
+            String(block.text || "").trim()
+        )
+      : null;
+    const question = hasQuestion
+      ? String(snapshot.question || "").trim()
+      : String(firstTextBlock?.text || content.question || "").trim();
+    const snapshotLayout = mathPartLayout(
+      null,
+      snapshot.calculationLayout
+    );
+    const parts = Object.hasOwn(snapshot, "parts")
+      ? (Array.isArray(snapshot.parts) ? snapshot.parts : [])
+          .filter(
+            (part) =>
+              part &&
+              typeof part === "object" &&
+              (String(part.label || "").trim() ||
+                String(part.prompt || "").trim())
+          )
+          .map((part, index) => ({
+            partNo:
+              Number.isSafeInteger(Number(part.partNo)) &&
+              Number(part.partNo) > 0
+              ? Number(part.partNo)
+              : index + 1,
+            label: String(part.label || "").trim(),
+            prompt: String(part.prompt || "").trim(),
+            calculationLayout: mathPartLayout(
+              part.calculationLayout,
+              snapshotLayout
+            )
+          }))
+      : content.parts;
+    return { question, parts };
+  }
+
   function buildTaskPresentation(session, task) {
     const showAnswer =
       task.answerRevealed || task.status === "completed" || session.status === "completed";
     if (task.contentType === "mistake") {
       const content = loadMistakeContent(session.studentId, task.contentId);
+      const snapshot = loadTaskSnapshot(
+        task.id,
+        session.familyId,
+        session.studentId
+      );
+      const display = snapshotMathPresentation(snapshot, content);
+      const assets = listTaskAssets(
+        task.id,
+        session.familyId,
+        session.studentId
+      );
       return {
         id: task.id,
         position: task.position + 1,
@@ -1821,9 +2070,11 @@ export function createLearningService({
         answerRevealed: task.answerRevealed,
         presentation: {
           subject: "math",
-          question: content.question,
+          question: display.question,
           knowledgePoint: content.knowledgePoint,
           hint: hintForMath(content, task.hintLevel),
+          ...(display.parts.length ? { parts: display.parts } : {}),
+          ...(assets.length ? { assets } : {}),
           ...(showAnswer
             ? {
                 answer: content.correctAnswer,
@@ -2386,6 +2637,14 @@ export function createLearningService({
           });
           taskIds = createdDictation.taskIds;
           dictationPlan = createdDictation.dictationPlan;
+        } else if (context.source === "internal_service") {
+          const createdMath = createTerminalMathReviewTask({
+            sessionId,
+            student: actor,
+            nowDate: current
+          });
+          taskIds = createdMath.taskIds;
+          mathFocus = createdMath.focus;
         } else {
           const createdMath = createMathTask({
             sessionId,
@@ -2396,6 +2655,13 @@ export function createLearningService({
           mathFocus = createdMath.focus;
         }
         if (!taskIds.length) {
+          if (kind === "math" && context.source === "internal_service") {
+            fail(
+              409,
+              "LEARNING_NO_DUE_MATH_REVIEW",
+              "今天没有需要复习的数学错题"
+            );
+          }
           if (
             kind === "dictation" &&
             dictationPlan?.limits?.dailyRemainingBefore === 0
@@ -2460,6 +2726,58 @@ export function createLearningService({
       );
       presentCurrentTask(session, current);
       return buildSessionView(session);
+    });
+  }
+
+  function getTaskAsset(context, sessionId, taskId, assetRefValue) {
+    return withContext(context, () => {
+      const actor = requireActor(context);
+      const session = getSessionRow(sessionId, {
+        ...context,
+        studentId: actor.id
+      });
+      const normalizedTaskId = String(taskId || "").trim();
+      const assetRef = String(assetRefValue || "").trim();
+      if (!normalizedTaskId || !ASSET_REF_PATTERN.test(assetRef)) {
+        fail(404, "LEARNING_ASSET_NOT_FOUND", "没有找到这个学习附件");
+      }
+      const asset = db
+        .prepare(
+          `SELECT sa.storage_key, sa.mime_type
+           FROM learning_snapshot_assets sa
+           JOIN learning_tasks t
+             ON t.id = sa.snapshot_task_id
+            AND t.family_id = sa.family_id
+            AND t.student_id = sa.student_id
+           JOIN learning_task_snapshots st
+             ON st.task_id = sa.snapshot_task_id
+            AND st.family_id = sa.family_id
+            AND st.student_id = sa.student_id
+           WHERE sa.asset_ref = ?
+             AND sa.snapshot_task_id = ?
+             AND t.session_id = ?
+             AND sa.family_id = ?
+             AND sa.student_id = ?`
+        )
+        .get(
+          assetRef,
+          normalizedTaskId,
+          session.id,
+          session.familyId,
+          session.studentId
+        );
+      const mimeType = String(asset?.mime_type || "").toLowerCase();
+      const bytes =
+        asset && LEARNING_IMAGE_MIME_TYPES.has(mimeType)
+          ? repository.readAttachmentFile(asset.storage_key)
+          : null;
+      if (!bytes) {
+        fail(404, "LEARNING_ASSET_NOT_FOUND", "没有找到这个学习附件");
+      }
+      return {
+        bytes,
+        mimeType
+      };
     });
   }
 
@@ -4321,6 +4639,7 @@ export function createLearningService({
     resolveInternalContext,
     createSession,
     getSession,
+    getTaskAsset,
     appendEvent,
     getEventReceipt,
     authorizeAudio,

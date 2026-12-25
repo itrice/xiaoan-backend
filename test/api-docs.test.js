@@ -47,6 +47,7 @@ const DOCUMENTED_PATHS = [
   "/api/admin/question-bank/{id}/retire",
   "/api/learning/v2/sessions",
   "/api/learning/v2/sessions/{sessionId}",
+  "/api/learning/v2/sessions/{sessionId}/tasks/{taskId}/assets/{assetRef}",
   "/api/learning/v2/sessions/{sessionId}/events",
   "/api/learning/v2/audio/{audioId}",
   "/api/learning/v2/progress",
@@ -235,7 +236,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 158);
+      assert.equal(operations.length, 159);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -528,11 +529,24 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.32.0");
+  assert.equal(document.info.version, "0.34.0");
   assert.deepEqual(
     document.components.schemas.QuestionScanCandidate.properties.parts.items.$ref,
     "#/components/schemas/QuestionScanPart"
   );
+  for (const schemaName of [
+    "QuestionScanPart",
+    "QuestionScanPartInput",
+    "MistakePart",
+    "MistakePartInput"
+  ]) {
+    const layoutSchema = JSON.stringify(
+      document.components.schemas[schemaName].properties.calculationLayout
+    );
+    assert.match(layoutSchema, /horizontal/);
+    assert.match(layoutSchema, /vertical/);
+    assert.match(layoutSchema, /stepwise/);
+  }
   assert.equal(
     Object.hasOwn(
       document.components.schemas.ExtractAttachmentInput.properties,
@@ -585,7 +599,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    158
+    159
   );
 });
 
@@ -599,6 +613,7 @@ test("OpenAPI paths 与服务端已注册 API 路由双向覆盖", async () => {
   for (const route of [
     "/api/learning/v2/sessions",
     "/api/learning/v2/sessions/{param}",
+    "/api/learning/v2/sessions/{param}/tasks/{param}/assets/{param}",
     "/api/learning/v2/sessions/{param}/events",
     "/api/learning/v2/audio/{param}",
     "/api/learning/v2/progress",

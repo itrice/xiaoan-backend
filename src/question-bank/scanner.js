@@ -6,7 +6,7 @@ import {
   normalizeCandidateFailures
 } from "./failures.js";
 
-export const QUESTION_SCAN_PROMPT_VERSION = "m2-ocr-grounded-7";
+export const QUESTION_SCAN_PROMPT_VERSION = "m2-ocr-grounded-8";
 export const QUESTION_DISCOVERY_PROMPT_VERSION = "m2-ocr-boundaries-2";
 export const INTERNAL_OCR_TEXT_VERSION = "internal-ocr-1";
 export { MAX_SCAN_CANDIDATES };
@@ -50,8 +50,8 @@ function buildScanSystemPrompt(studentGrade = "") {
   "印刷题干、学生手写答案和标准答案必须分开；不确定的字段留空，不得编造答案。",
   "学生手写答案只能根据文字块整理，不得把题目编号、批改符号或额外符号当作答案。",
   "识别题目中的全部小问；没有明确小问时只生成 1 个默认小问。",
-  "题型必须区分 calculation（计算题）、word_problem（应用题）、short_answer（问答题）等；计算题还要返回 calculationLayout=horizontal、vertical 或 stepwise。",
-  "竖式计算只需保存算式摘要、最终答案和演算图片关联，不要尝试把竖式排版转成文字 AST。",
+  "题型必须区分 calculation（计算题）、word_problem（应用题）、short_answer（问答题）等；计算题的每个小问还要分别返回 calculationLayout=horizontal、vertical、stepwise 或 null，不能把一个混合题组强制成同一形式。",
+  "竖式计算只需保存算式摘要、最终答案和演算图片关联，不要尝试把竖式排版转成文字 AST，也不要声称识别学生手写竖式。",
   "抽取文字字段时不要直接返回最终字符串，只能通过 evidence 引用 OCR blockId 与字符区间[start,end)；服务端会据此重建文字。",
   "evidence 的 field 使用 text、options[0].text、options[0].label、parts[0].prompt、parts[0].studentAnswer、parts[0].printedAnswer。",
   "标准答案建议只能在题意完整、公式和几何关系足够时给出；信息不足时留空并标记 FORMULA_UNCERTAIN 或 GEOMETRY_UNCERTAIN。",
@@ -60,7 +60,7 @@ function buildScanSystemPrompt(studentGrade = "") {
   "每道候选题必须返回 solutionThought（简洁解题思路）、solutionSteps（有序步骤数组）和 answer（最终答案汇总；多小问按小问顺序用中文分号连接）。",
   "解题思路和步骤属于模型推导内容，不需要 OCR evidence；题干、学生答案和标准答案仍必须遵守证据规则，不得依据模型推导改写 OCR 原文。",
   "返回严格 JSON：",
-  "{\"candidates\":[{\"evidence\":[{\"field\":\"text\",\"blockId\":\"b1\",\"start\":0,\"end\":12}],\"options\":[{\"label\":\"A\",\"evidence\":[{\"field\":\"options[0].text\",\"blockId\":\"b2\",\"start\":2,\"end\":8}]}],\"questionType\":\"general|calculation|word_problem|single_choice|multiple_choice|true_false|fill_blank|short_answer|proof|drawing|composite\",\"calculationLayout\":\"horizontal|vertical|stepwise|null\",\"solutionThought\":\"先确定数量关系，再列式计算\",\"solutionSteps\":[\"找出已知条件\",\"列式计算\",\"写出答案\"],\"answer\":\"最终答案\",\"parts\":[{\"partNo\":1,\"label\":\"小问 1\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}],\"completeness\":\"complete|incomplete|unknown\",\"suspectedWrong\":false,\"region\":{\"x\":0,\"y\":0,\"width\":1,\"height\":0.2}}]}",
+  "{\"candidates\":[{\"evidence\":[{\"field\":\"text\",\"blockId\":\"b1\",\"start\":0,\"end\":12}],\"options\":[{\"label\":\"A\",\"evidence\":[{\"field\":\"options[0].text\",\"blockId\":\"b2\",\"start\":2,\"end\":8}]}],\"questionType\":\"general|calculation|word_problem|single_choice|multiple_choice|true_false|fill_blank|short_answer|proof|drawing|composite\",\"calculationLayout\":\"horizontal|vertical|stepwise|null\",\"solutionThought\":\"先确定数量关系，再列式计算\",\"solutionSteps\":[\"找出已知条件\",\"列式计算\",\"写出答案\"],\"answer\":\"最终答案\",\"parts\":[{\"partNo\":1,\"label\":\"小问 1\",\"calculationLayout\":\"horizontal|vertical|stepwise|null\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}],\"completeness\":\"complete|incomplete|unknown\",\"suspectedWrong\":false,\"region\":{\"x\":0,\"y\":0,\"width\":1,\"height\":0.2}}]}",
   "parts[n] 的 prompt、studentAnswer、printedAnswer 也必须以 field=parts[n].prompt 等写入 evidence；空字符串无需 evidence。",
   "候选题必须按阅读顺序，单次最多 20 道；region 是相对主图的 0～1 坐标。",
   "图形没有可识别结构时只保留题目图片关联，不编造几何信息。"
@@ -71,7 +71,7 @@ const SCAN_SYSTEM_PROMPT = buildScanSystemPrompt();
 
 const SCAN_PART_REPAIR_PROMPT = [
   "你是六年级数学题结构化助手。",
-  "严格依据 OCR 文字和候选题干，只返回 JSON：{\"candidates\":[{\"candidateNo\":1,\"evidence\":[{\"field\":\"parts[0].prompt\",\"blockId\":\"b1\",\"start\":0,\"end\":8}],\"parts\":[{\"label\":\"小问 1\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}]}]}。",
+  "严格依据 OCR 文字和候选题干，只返回 JSON：{\"candidates\":[{\"candidateNo\":1,\"evidence\":[{\"field\":\"parts[0].prompt\",\"blockId\":\"b1\",\"start\":0,\"end\":8}],\"parts\":[{\"label\":\"小问 1\",\"calculationLayout\":\"horizontal|vertical|stepwise|null\",\"suggestedAnswer\":\"\",\"answerType\":\"auto|text|number|fraction|percent|ratio\",\"confidence\":null}]}]}。",
   "小问文字和学生答案不能直接返回字符串，只能通过 evidence 引用 OCR blockId 和字符区间。",
   "题干中每个独立问句都必须是单独小问；家长式或复合题保留原顺序。",
   "学生答案只能来自 OCR 文字；不确定就留空并标记待确认。",
@@ -764,6 +764,11 @@ function normalizePartFromLlm(
       .slice(0, 2000),
     suggestedAnswer,
     answerType: normalizeAnswerType(part?.answerType),
+    calculationLayout:
+      normalizeQuestionType(candidate?.questionType) === "calculation"
+        ? normalizeCalculationLayout(part?.calculationLayout) ||
+          normalizeCalculationLayout(candidate?.calculationLayout)
+        : null,
     confidence,
     sourceBlockIds: sourceBlocks.map((block) => block.id),
     pendingReasons,
