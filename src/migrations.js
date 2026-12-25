@@ -3985,6 +3985,20 @@ const VOCAB_ENGLISH_DICTATION_WAIT_CHECKSUM_SOURCE = JSON.stringify({
   allowedSeconds: "3-60-integer"
 });
 
+const VOCAB_CHINESE_DICTATION_WAIT_SCHEMA_SQL = `
+  ALTER TABLE vocab_settings
+    ADD COLUMN chinese_auto_wait_seconds INTEGER NOT NULL DEFAULT 10
+      CHECK (chinese_auto_wait_seconds BETWEEN 3 AND 60);
+`;
+
+const VOCAB_CHINESE_DICTATION_WAIT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_CHINESE_DICTATION_WAIT_SCHEMA_SQL,
+  scope: "current_student",
+  subject: "chinese",
+  defaultSeconds: 10,
+  allowedSeconds: "3-60-integer"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4949,6 +4963,17 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(VOCAB_ENGLISH_DICTATION_WAIT_SCHEMA_SQL);
       assertRequiredColumns(db, "vocab_settings", [
         "english_auto_wait_seconds"
+      ]);
+    }
+  },
+  {
+    version: 46,
+    name: "vocab_chinese_auto_wait_seconds",
+    checksumSource: VOCAB_CHINESE_DICTATION_WAIT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_CHINESE_DICTATION_WAIT_SCHEMA_SQL);
+      assertRequiredColumns(db, "vocab_settings", [
+        "chinese_auto_wait_seconds"
       ]);
     }
   }
