@@ -147,6 +147,7 @@ test(
       });
       assert.equal(upload.status, 201);
       const attachment = await jsonBody(upload);
+      assert.equal(attachment.assetRole, "content");
       assert.equal(attachment.mimeType, "image/png");
       assert.equal(attachment.url, `/api/attachments/${attachment.id}`);
       assert.equal("storageKey" in attachment, false);
@@ -174,6 +175,22 @@ test(
       const mistake = await jsonBody(create);
       assert.equal(mistake.question, "");
       assert.equal(mistake.attachments[0].id, attachment.id);
+      assert.equal(mistake.attachments[0].assetRole, "content");
+
+      const questionDetail = await jsonBody(
+        await fetch(`${baseUrl}/api/questions/${mistake.id}`)
+      );
+      assert.deepEqual(
+        questionDetail.attachments.map((item) => item.id),
+        [attachment.id]
+      );
+      assert.deepEqual(questionDetail.ocrEvidence, []);
+      assert.equal(
+        questionDetail.imageDerivations.every(
+          (item) => !Object.hasOwn(item, "storageKey")
+        ),
+        true
+      );
 
       const review = await jsonBody(
         await fetch(`${baseUrl}/api/review/${mistake.id}`)

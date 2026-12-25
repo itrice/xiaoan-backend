@@ -434,7 +434,7 @@ test("v13 升级到 v16 保留 15 条现有数据并回填兼容层", () => {
     });
 
     const repository = new LearningRepository(databasePath);
-  assert.equal(repository.getSchemaVersion(), 46);
+    assert.equal(repository.getSchemaVersion(), 47);
     assert.ok(repository.lastBackupPath);
 
     const after = {
@@ -1518,10 +1518,20 @@ test("HTTP OCR 与纯文本模型生成候选，确认后导入现有题库", as
       assert.equal(final.questions[0].questionType, "fill_blank");
       assert.equal(final.questions[0].answerReviewStatus, "confirmed");
       assert.deepEqual(final.questions[0].tags, ["期末复习"]);
-      assert.equal(final.questions[0].attachments.length, 1);
+      assert.equal(final.questions[0].attachments.length, 0);
+      assert.equal(
+        Object.hasOwn(final.questions[0], "ocrEvidence"),
+        false
+      );
       const importedQuestion = await fetch(
         `${baseUrl}/api/questions/${importResult.results[0].questionId}`
       ).then((response) => response.json());
+      assert.equal(importedQuestion.ocrEvidence.length, 1);
+      assert.equal(importedQuestion.ocrEvidence[0].assetRole, "ocr_evidence");
+      assert.equal(
+        Object.hasOwn(importedQuestion.ocrEvidence[0], "storageKey"),
+        false
+      );
       assert.equal(importedQuestion.options.length, 2);
       assert.equal(importedQuestion.options[1].text, "42");
       const importedQuestionId = importResult.results[0].questionId;

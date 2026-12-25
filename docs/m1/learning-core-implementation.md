@@ -31,7 +31,7 @@
 | `src/learning/http.js` | 浏览器 API、每日明细路由、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33～v46 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45 增加当前孩子英语自动等待设置；v46 增加当前孩子语文自动等待设置 |
+| `src/migrations.js` v33～v47 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45 增加当前孩子英语自动等待设置；v46 增加当前孩子语文自动等待设置；v47 区分正式题图和 OCR 来源证据 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
@@ -42,6 +42,7 @@
 | `test/learning-family-time.test.js` | 家庭时区日期与自然日边界 |
 | `test/learning-daily-detail.test.js` | 已提交事实、历史快照、分页、权限、更正和删除联动 |
 | `test/learning-daily-detail-http.test.js` | 三条家长只读接口、私有缓存、Agent 人工核对、日志最小化与不可用路径 |
+| `test/question-image-assets.test.js` | 正式题图与 OCR 证据隔离、裁剪/扫描限制、历史题面结构过滤、题目与家庭删除联动 |
 
 旧政策测试保留在 `test/learning-policy.test.js`，没有因新增测试而删除历史回归覆盖。
 
@@ -134,6 +135,25 @@ v45～v46 新增：
   两遍朗读之间的固定短间隔、手动播放和另一学科设置均不受影响；
 - 历史 `vocab_review_events`、旧 `mastery_evidence` 和旧 `review_schedule` 不改写，不自动提升为新掌握；
 - 删除学习数据必须按家庭或孩子作用域执行：`deleteFamilyLearningData(familyId)` 用于家庭级删除，内部方法 `deleteFamilyStudentLearningData({ familyId, studentId })` 供后续硬删除孩子的同一流程调用；两者都在单事务内清理学习会话、任务、证据、掌握、复习实例、展示快照、已提交记录、更正、回执、页面/音频授权和听写设置，提交后仅在无其他引用时删除附件文件，并递增目标设备的 `cache_epoch` 与目标孩子的游标修订代次。按孩子删除不影响其他孩子，事务失败不会删除文件或留下部分清理。
+
+v47 新增：
+
+- `attachments.asset_role` 取值为 `content` 或 `ocr_evidence`，默认 `content`；
+  `content` 是上传或用户确认的正式题图/题目附件，`ocr_evidence` 是扫描流程生成的
+  OCR 来源切图；
+- 普通错题、列表、复习和仪表盘接口的 `attachments` 只返回 `content`；单题详情仅在
+  `ocrEvidence` 返回 `ocr_evidence`，且不暴露存储键或原始文件名；
+- OCR 证据不能绑定为普通附件、不能裁剪、不能作为新扫描原图，也不能进入题面内容
+  单元或选项图片；替换正式附件只处理 `content`，不会误删证据；
+- 数学任务快照只捕获 `asset_role='content' AND kind IN ('question','part')` 的图片。
+  竖式 OCR 自动切图不再冒充正式题图；若需保留竖式排版，必须上传或明确确认正式题图；
+- 被来源、内容单元、派生记录或选项图片引用的未绑定扫描原图受 24 小时 TTL 清理保护，
+  直接删除返回 409；
+- v47 保守回填已确认导入候选中可验证的旧 `scan-<candidateNo>.png` 切图，并清理其
+  在文字/图片派生结构中的引用，不改写任何历史学习快照；
+- OpenAPI 升为 `0.37.0`，`Attachment.assetRole`、单题详情的 `ocrEvidence` 与
+  `imageDerivations` 不含 `storageKey` 均有契约约束；
+- 删除题目、孩子或家庭时，正式题图和 OCR 证据元数据、文件及后续缓存均联动清理。
 
 ## 3. 政策与证据
 
@@ -287,8 +307,10 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
   返回 401，跨家庭/孩子或错误任务引用统一返回 404；
 - 只返回快照捕获的 JPEG、PNG 或 WebP 原/裁剪图片，不接受外部 URL 或存储路径；
 - 仅捕获 `question / part` 图片，不把 `answer` 学生作答或 `draft` 录题来源图当成
-  题面；图片可能是 OCR 保存的原题区域，也可能是题目中的示意图或关键图形；
-- 题目文字始终保留；有原题图片时作为“原题图片（OCR 来源或示意图）”补充展示，
+  题面；只有 `assetRole=content` 的上传或确认图片可以进入快照，OCR 自动切图以
+  `ocr_evidence` 只作来源追溯，不进入任务快照；
+- 题目文字始终保留；有正式题图或示意图时作为“题目图片（上传的题图或题目中的示意图）”
+  补充展示，
   没有图片的纯文字题不渲染图片区，也不把图片当作所有题目的唯一载体；
 - 响应使用 `Cache-Control: private, no-store, no-transform`、`same-origin` 和
   `nosniff`；浏览器以家庭会话下载后生成临时对象地址，任务切换或离开页面时撤销；
@@ -308,7 +330,8 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
 - 计算题的领域结构是“公共题干 + 有序小问”。同一题组可有多个计算小问；竖式、
   横式、脱式属于小问的计算形式，题目级 `calculationLayout` 只能作为旧数据或同构
   题组的默认值。编辑器、扫描确认、题库详情和练习页统一使用小问字段；若任一
-  小问要求竖式，OCR 导入也会保留“答案/演算图片”附件，但不据此声称识别了学生
+  小问要求竖式，只有用户上传或确认的正式题图才会作为 `attachments` 保存和展示；
+  OCR 自动切图保留在 `ocrEvidence`，不冒充正式题图，也不据此声称识别了学生
   手写竖式过程。
 
 ## 5. Agent 内部契约
@@ -499,7 +522,7 @@ If-None-Match: "<last-etag>"   # 可选
 
 ## 7. 迁移、回滚与上线
 
-- 当前 schema 为 v46，v33～v46 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
+- 当前 schema 为 v47，v33～v47 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
 - v43 为既有证据补建只读明细记录，缺失历史快照显式标记 `unavailable`，不回填当前题库内容；
 - v44 只新增 `mistake_parts.calculation_layout`，旧行保持 `NULL`；旧任务继续按
   原快照或题目级兼容值展示，不批量回填，也不影响旧题掌握状态；
@@ -523,7 +546,7 @@ If-None-Match: "<last-etag>"   # 可选
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
 - 页面测试覆盖：不透明 `page_id` 同状态复用、48,000 字节/极性/无压缩、ETag 与 304、跨设备/跨家庭拒绝、提示后旧页面 `409`、完成后失效、过期 `410`、设备吊销 `403`、数学/英语/语文安全快照不含答案，以及 v33→v34 加法迁移。
 - 每日明细测试覆盖：只记录已提交事实、正确复习离队后保留历史、跨时区自然日冻结、数学题面/附件快照、题库更新不改历史、旧记录 `snapshotStatus=unavailable`、稳定游标冻结与拒绝非法作用域、系统更正追加事实、家庭/孩子/管理员权限边界、日志最小化、家庭删除联动，以及按孩子删除的单事务回滚、跨孩子隔离、共享附件引用保护和缓存/游标失效。
-- 数学任务展示测试覆盖：小问按 `partNo` 冻结、标准答案/学生答案/提示/解析不进入展示快照、题库后续编辑不改当前任务、旧 schema v1 任务只做不落库的兼容展示，以及页面安全题面包含全部小问。
+- 数学任务展示测试覆盖：小问按 `partNo` 冻结、标准答案/学生答案/提示/解析不进入展示快照、题库后续编辑不改当前任务、旧 schema v1 任务只做不落库的兼容展示、页面安全题面包含全部小问，以及数学错题、复习和家长每日明细不纳入 OCR 来源证据。
 
 ## 9. 后续联调清单
 

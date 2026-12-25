@@ -2,6 +2,7 @@ import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import { LearningValidationError } from "../domain/errors.js";
 import { readAttachmentContent } from "../attachment-crop.js";
+import { ATTACHMENT_ASSET_ROLE } from "../attachments.js";
 import {
   MAX_SCAN_IMPORT_TAGS,
   normalizeQuestionTags
@@ -638,7 +639,10 @@ async function createCandidateAttachment({
     kind
   });
   try {
-    return repository.insertAttachment(saved);
+    return repository.insertAttachment({
+      ...saved,
+      assetRole: ATTACHMENT_ASSET_ROLE.OCR_EVIDENCE
+    });
   } catch (error) {
     repository.removeAttachmentFiles([saved.storageKey]);
     throw error;
@@ -1562,13 +1566,14 @@ export async function importQuestionScan({
           solutionSteps: candidate.solutionSteps || [],
           knowledgePoint: "",
           errorType: candidate.suspectedWrong ? "扫描识别待确认" : "",
-          attachmentIds: [
-            attachment.id,
-            ...(answerAttachment ? [answerAttachment.id] : [])
-          ],
+          attachmentIds: [],
           sourceRegion: context.region,
           parts
         },
+        evidenceAttachmentIds: [
+          attachment.id,
+          ...(answerAttachment ? [answerAttachment.id] : [])
+        ],
         questionType: candidate.questionType,
         calculationLayout: candidate.calculationLayout,
         completenessStatus: "confirmed",
@@ -1584,7 +1589,7 @@ export async function importQuestionScan({
       if (imported.alreadyImported) {
         for (const created of [attachment, answerAttachment].filter(Boolean)) {
           const removed = repository.deleteUnboundAttachment(created.id);
-          if (!removed.bound) {
+          if (removed.deleted) {
             repository.removeAttachmentFiles(
               removed.storageKeys || [removed.storageKey]
             );
@@ -1619,7 +1624,7 @@ export async function importQuestionScan({
       for (const created of [attachment, answerAttachment].filter(Boolean)) {
         try {
           const removed = repository.deleteUnboundAttachment(created.id);
-          if (!removed.bound) {
+          if (removed.deleted) {
             repository.removeAttachmentFiles(
               removed.storageKeys || [removed.storageKey]
             );

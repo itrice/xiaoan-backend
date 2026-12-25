@@ -307,6 +307,13 @@ test("数学明细保存当时题面和受权附件，题库或图片更新不�
       knowledgePoint: "同分母分数加法"
     });
     const { saved } = addQuestionAttachment(fixture, mistakeId);
+    const { saved: evidenceSaved } = addQuestionAttachment(
+      fixture,
+      mistakeId,
+      makeTinyPng(24, 16),
+      "question",
+      { assetRole: "ocr_evidence" }
+    );
     const created = fixture.service.createSession(fixture.context, {
       kind: "math",
       subject: "math"
@@ -349,6 +356,27 @@ test("数学明细保存当时题面和受权附件，题库或图片更新不�
     ]);
     assert.equal(listed.item.knowledgePoint, "同分母分数加法");
     assert.equal(listed.item.assets.length, 1);
+    assert.deepEqual(
+      fixture.repository.db
+        .prepare(
+          `SELECT storage_key
+           FROM learning_snapshot_assets
+           WHERE snapshot_task_id = ?`
+        )
+        .all(created.task.id)
+        .map((row) => row.storage_key),
+      [saved.storageKey]
+    );
+    assert.equal(
+      fixture.repository.db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM learning_snapshot_assets
+           WHERE snapshot_task_id = ? AND storage_key = ?`
+        )
+        .get(created.task.id, evidenceSaved.storageKey).count,
+      0
+    );
     assert.equal(listed.capturedAnswer, "1");
     assert.equal(listed.result, "correct");
     assert.equal(listed.verification, "system_check");

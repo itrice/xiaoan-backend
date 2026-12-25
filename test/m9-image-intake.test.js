@@ -52,15 +52,15 @@ function saveAttachment(
   repository,
   store,
   name = "question.png",
-  { createdAt } = {}
+  { createdAt, assetRole, kind = "question" } = {}
 ) {
   const saved = store.save(PNG, {
     declaredMime: "image/png",
     originalName: name,
-    kind: "question"
+    kind
   });
   return {
-    ...repository.insertAttachment({ ...saved, createdAt }),
+    ...repository.insertAttachment({ ...saved, createdAt, assetRole }),
     sha256: saved.sha256,
     storageKey: saved.storageKey
   };
@@ -86,6 +86,7 @@ test("纯图片错题可创建、读取并只返回安全附件字段", () => {
     assert.equal(mistake.question, "");
     assert.equal(mistake.parts.length, 1);
     assert.equal(mistake.attachments.length, 1);
+    assert.equal(mistake.attachments[0].assetRole, "content");
     assert.equal(mistake.attachments[0].url, `/api/attachments/${attachment.id}`);
     assert.equal("storageKey" in mistake.attachments[0], false);
     assert.equal("originalName" in mistake.attachments[0], false);
@@ -226,7 +227,22 @@ test("过期未绑定附件会清理元数据和文件，新上传与已引用�
       const referenced = saveAttachment(repository, store, "used.png", {
         createdAt: "2026-11-10T00:00:00.000Z"
       });
-      createImageMistake(repository, [referenced.id]);
+      const source = saveAttachment(repository, store, "scan-source.png", {
+        createdAt: "2026-11-10T00:00:00.000Z"
+      });
+      const protectedMistake = createImageMistake(repository, [referenced.id]);
+      repository.db
+        .prepare(
+          `INSERT INTO question_source_regions (
+             question_id, attachment_id, page_no, region_json, candidate_id,
+             created_at
+           ) VALUES (?, ?, 1, '{}', NULL, ?)`
+        )
+        .run(
+          protectedMistake.id,
+          source.id,
+          "2026-11-10T00:00:00.000Z"
+        );
 
       const result = cleanupStaleAttachments({
         repository,
@@ -240,8 +256,11 @@ test("过期未绑定附件会清理元数据和文件，新上传与已引用�
       assert.equal(fs.existsSync(path.join(store.directory, old.storageKey)), false);
       assert.ok(repository.getAttachment(recent.id));
       assert.ok(repository.getAttachment(referenced.id));
+      assert.ok(repository.getAttachment(source.id));
+      assert.equal(repository.deleteUnboundAttachment(source.id).referenced, true);
       assert.equal(fs.existsSync(path.join(store.directory, recent.storageKey)), true);
       assert.equal(fs.existsSync(path.join(store.directory, referenced.storageKey)), true);
+      assert.equal(fs.existsSync(path.join(store.directory, source.storageKey)), true);
     } finally {
       repository.close();
     }
@@ -252,11 +271,19 @@ test("备份恢复同时保留数据库、附件元数据和原图哈希", () =>
   withTemporaryDirectory((directory) => {
     const { databasePath, repository, store } = createFixture(directory);
     const attachment = saveAttachment(repository, store);
-    createImageMistake(repository, [attachment.id]);
-    const originalFile = path.join(store.directory, store.listStorageKeys()[0]);
-    const originalHash = createHash("sha256")
-      .update(fs.readFileSync(originalFile))
-      .digest("hex");
+    const evidence = saveAttachment(repository, store, "scan-1.png", {
+      assetRole: "ocr_evidence"
+    });
+    const mistake = createImageMistake(repository, [attachment.id]);
+    repository.bindEvidenceAttachments(mistake.id, [evidence.id]);
+    const expectedHashes = new Map(
+      [attachment, evidence].map((item) => [
+        item.storageKey,
+        createHash("sha256")
+          .update(fs.readFileSync(path.join(store.directory, item.storageKey)))
+          .digest("hex")
+      ])
+    );
     repository.close();
 
     const backup = createLearningBackup({
@@ -273,13 +300,13 @@ test("备份恢复同时保留数据库、附件元数据和原图哈希", () =>
       attachmentsDir: restoredAttachments
     });
 
-    assert.equal(restored.schemaVersion, 46);
+    assert.equal(restored.schemaVersion, 47);
     const db = new DatabaseSync(restoredDatabase, { readOnly: true });
     try {
       assert.equal(db.prepare("PRAGMA quick_check").get().quick_check, "ok");
       assert.equal(
         db.prepare("SELECT COUNT(*) AS count FROM attachments").get().count,
-        1
+        2
       );
     } finally {
       db.close();
@@ -290,13 +317,20 @@ test("备份恢复同时保留数据库、附件元数据和原图哈希", () =>
     try {
       const mistake = restoredRepository.listMistakes()[0];
       assert.equal(mistake.attachments.length, 1);
-      const [restoredFile] = fs.readdirSync(restoredAttachments);
-      assert.equal(
-        createHash("sha256")
-          .update(fs.readFileSync(path.join(restoredAttachments, restoredFile)))
-          .digest("hex"),
-        originalHash
-      );
+      assert.equal(mistake.attachments[0].assetRole, "content");
+      const restoredQuestion = restoredRepository.getQuestion(mistake.id);
+      assert.equal(restoredQuestion.ocrEvidence.length, 1);
+      assert.equal(restoredQuestion.ocrEvidence[0].assetRole, "ocr_evidence");
+      const restoredFiles = fs.readdirSync(restoredAttachments);
+      assert.equal(restoredFiles.length, 2);
+      for (const restoredFile of restoredFiles) {
+        assert.equal(
+          createHash("sha256")
+            .update(fs.readFileSync(path.join(restoredAttachments, restoredFile)))
+            .digest("hex"),
+          expectedHashes.get(restoredFile)
+        );
+      }
     } finally {
       restoredRepository.close();
     }
