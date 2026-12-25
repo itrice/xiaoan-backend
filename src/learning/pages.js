@@ -6,6 +6,7 @@ import {
   renderEinkLearningPage
 } from "../eink/learning.js";
 import { etagMatches } from "../eink/service.js";
+import { normalizeTextScale } from "../eink/text-layout.js";
 
 const PAGE_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 const ACTIVE_SESSION_STATUSES = new Set(["active", "paused"]);
@@ -598,14 +599,29 @@ export function createLearningPageService({
     };
   }
 
-  async function getPage(context, pageId, { ifNoneMatch = "" } = {}) {
+  async function getPage(
+    context,
+    pageId,
+    { ifNoneMatch = "", textScale = "default" } = {}
+  ) {
+    const normalizedTextScale = normalizeTextScale(textScale);
+    if (!normalizedTextScale) {
+      fail(
+        400,
+        "LEARNING_TEXT_SCALE_INVALID",
+        "字号只能是 xsmall、small、default、large 或 xlarge"
+      );
+    }
     const grant = authorizePage(context, pageId);
-    const cacheKey = `${grant.pageId}:${grant.payloadDigest}`;
+    const cacheKey =
+      `${grant.pageId}:${grant.payloadDigest}:${normalizedTextScale}`;
     let rendered = cache.get(cacheKey);
     let cacheHit = true;
     if (!rendered) {
       cacheHit = false;
-      rendered = await renderer(grant.renderModel);
+      rendered = await renderer(grant.renderModel, {
+        textScale: normalizedTextScale
+      });
       if (!rendered?.frame || rendered.frame.length !== EINK_FRAME_BYTES) {
         fail(
           500,
@@ -616,7 +632,8 @@ export function createLearningPageService({
       rendered = {
         frame: Buffer.from(rendered.frame),
         layoutVersion:
-          rendered.layoutVersion || EINK_LEARNING_LAYOUT_VERSION
+          rendered.layoutVersion || EINK_LEARNING_LAYOUT_VERSION,
+        textScale: normalizedTextScale
       };
       cache.set(cacheKey, rendered);
     }
@@ -625,7 +642,10 @@ export function createLearningPageService({
     }
     const etag = `"${digest(
       Buffer.concat([
-        Buffer.from(`${grant.layoutVersion}\n${grant.payloadDigest}\n`),
+        Buffer.from(
+          `${grant.layoutVersion}\n${grant.payloadDigest}\n` +
+          `${normalizedTextScale}\n`
+        ),
         rendered.frame
       ])
     )}"`;
@@ -633,6 +653,7 @@ export function createLearningPageService({
       frame: rendered.frame,
       etag,
       layoutVersion: grant.layoutVersion,
+      textScale: normalizedTextScale,
       pageType: grant.pageType,
       expiresAt: grant.expiresAt,
       cacheEpoch: grant.cacheEpoch,
