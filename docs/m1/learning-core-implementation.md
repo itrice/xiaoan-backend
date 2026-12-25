@@ -2,8 +2,8 @@
 
 > 状态：数学/听写闭环、统一人工核对、复习实例重调度和家长每日学习明细后端已实现；`xiaoan-web` 的 `/parent/daily` 页面尚未开发，须先完成设计图确认
 > 日期：2026-12-25
-> 分支：`codex/configurable-english-dictation-wait`
-> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[ADR-0015](../../../xiaoan/docs/decisions/ADR-0015-english-dictation-auto-wait-setting.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
+> 分支：`codex/configurable-chinese-dictation-wait`
+> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[ADR-0015](../../../xiaoan/docs/decisions/ADR-0015-english-dictation-auto-wait-setting.md)、[ADR-0016](../../../xiaoan/docs/decisions/ADR-0016-chinese-dictation-auto-wait-setting.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
 ## 1. 基线与复用决策
 
@@ -31,7 +31,7 @@
 | `src/learning/http.js` | 浏览器 API、每日明细路由、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33～v45 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45 增加当前孩子英语自动等待设置 |
+| `src/migrations.js` v33～v46 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45 增加当前孩子英语自动等待设置；v46 增加当前孩子语文自动等待设置 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
@@ -115,18 +115,23 @@ v44 新增：
 - 竖式只保存规范算式摘要、计算形式标记和受权原题图片，不转换文字坐标，也不声称
   识别学生纸上的竖式计算过程；
 
-v45 新增：
+v45～v46 新增：
 
 - `vocab_settings.english_auto_wait_seconds INTEGER NOT NULL DEFAULT 10`，
   数据库约束只接受 `3–60` 的整数秒，语义是当前孩子英语自动听写中当前词最后
   一轮朗读结束后到播放下一词（末词后进入核对）前的等待秒数；
-- v45 是加法迁移，已有设置行升级后自动取 10 秒并保留原有每日上限、英语模式、
-  教材选择及 `updated_at`，不回填语文等待配置，也不改变历史听写证据；
+- `vocab_settings.chinese_auto_wait_seconds INTEGER NOT NULL DEFAULT 10`，
+  使用相同的 `3–60` 整数秒约束，语义是当前孩子语文自动听写中当前字词最后
+  一轮朗读结束后到播放下一词（末词后进入核对）前的等待秒数；
+- v45 与 v46 均为加法迁移，已有设置行升级后对应新列自动取 10 秒并保留原有
+  每日上限、英语模式、另一学科等待配置、教材选择及 `updated_at`，不改变历史听写证据；
 - `GET /api/vocab/settings` 返回该字段，`PUT /api/vocab/settings` 支持局部更新
   并继续以认证上下文中的当前孩子为所有者；请求体中另一个 `studentId` 不生效；
-- OpenAPI 升为 `0.35.0`，声明默认值、3–60 秒范围以及“仅当前孩子英语自动模式”；
+- `GET /api/vocab/settings` 同时返回 `englishAutoWaitSeconds` 与
+  `chineseAutoWaitSeconds`，`PUT` 可独立局部更新任一字段或同时更新两者；
+- OpenAPI 升为 `0.36.0`，声明两学科默认值、3–60 秒范围以及“仅当前孩子对应学科自动模式”；
 - 配置读取失败不阻断听写；学生端从下一场英语听写生效，当前会话不中途变速，
-  两遍朗读之间的固定短间隔、手动播放和语文按词长计算均不受影响；
+  两遍朗读之间的固定短间隔、手动播放和另一学科设置均不受影响；
 - 历史 `vocab_review_events`、旧 `mastery_evidence` 和旧 `review_schedule` 不改写，不自动提升为新掌握；
 - 删除学习数据必须按家庭或孩子作用域执行：`deleteFamilyLearningData(familyId)` 用于家庭级删除，内部方法 `deleteFamilyStudentLearningData({ familyId, studentId })` 供后续硬删除孩子的同一流程调用；两者都在单事务内清理学习会话、任务、证据、掌握、复习实例、展示快照、已提交记录、更正、回执、页面/音频授权和听写设置，提交后仅在无其他引用时删除附件文件，并递增目标设备的 `cache_epoch` 与目标孩子的游标修订代次。按孩子删除不影响其他孩子，事务失败不会删除文件或留下部分清理。
 
@@ -148,9 +153,11 @@ v45 新增：
 
 ### 3.2 英语单词与语文词语听写
 
-- 英语自动听写的题间等待读取 `vocab_settings.english_auto_wait_seconds`（默认
-  10 秒、范围 3–60 秒），只归属于当前认证孩子；同家庭不同孩子和跨家庭互不影响。
-  该设置不进入掌握政策、复习调度或每日明细，语文继续由前端按词条长度计算；
+- 英语和语文自动听写的题间等待分别读取
+  `vocab_settings.english_auto_wait_seconds` 与
+  `vocab_settings.chinese_auto_wait_seconds`（各自默认 10 秒、范围 3–60 秒），
+  只归属于当前认证孩子；同家庭不同孩子和跨家庭互不影响。两个值彼此独立，
+  不进入掌握政策、复习调度或每日明细；
 - 新策略只接受 `typed` 和统一的 `manual_check`；`paper_self_check`、`trusted_review` 仅保留给历史 `m1-v2.0` 会话恢复，新会话提交时明确返回 `LEARNING_ANSWER_MODE_RETIRED`；
 - 英语 `typed` 由服务端确定性比对，无提示且答案未揭示时是 `verified` 独立证据；
 - 语文 `typed` 可能受输入法联想影响，按 `manual_check / self_reported` 处理，不得伪装成确定性验证；
@@ -177,8 +184,9 @@ v45 新增：
 
 ### 3.4 旧版 Web 听写复习队列修正
 
-- `/api/vocab/settings` 增加当前孩子的 `englishAutoWaitSeconds` 读写：默认 10 秒，
-  只接受 3–60 整数，更新其他设置时保留原值；请求体中的 `studentId` 不参与定位，
+- `/api/vocab/settings` 增加当前孩子的 `englishAutoWaitSeconds` 与
+  `chineseAutoWaitSeconds` 读写：各自默认 10 秒，只接受 3–60 整数，更新任一字段
+  或其他设置时保留未提交字段的原值；请求体中的 `studentId` 不参与定位，
   不能读写其他孩子或家庭的设置；
 - 旧版听写浏览器链路继续使用 `/api/vocab/review/today`、`/api/vocab/items`、`/api/vocab/dictation` 和 `POST /api/vocab/reviews`，不迁移或改写历史 `vocab_review_events`；
 - `GET /api/vocab/items` 新增 `due=true` 筛选：只返回 `status=active`、已学且 `due_at <= 当前自然日` 的条目；不带 `due` 时保留原查询行为供管理和兼容调用方使用；
@@ -491,12 +499,14 @@ If-None-Match: "<last-etag>"   # 可选
 
 ## 7. 迁移、回滚与上线
 
-- 当前 schema 为 v45，v33～v45 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
+- 当前 schema 为 v46，v33～v46 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
 - v43 为既有证据补建只读明细记录，缺失历史快照显式标记 `unavailable`，不回填当前题库内容；
 - v44 只新增 `mistake_parts.calculation_layout`，旧行保持 `NULL`；旧任务继续按
   原快照或题目级兼容值展示，不批量回填，也不影响旧题掌握状态；
 - v45 只新增 `vocab_settings.english_auto_wait_seconds`，旧行默认 10 秒；旧客户端
   忽略新增响应字段仍可使用，回滚镜像不删除该列，重新升级前仍须核对迁移校验和；
+- v46 只新增 `vocab_settings.chinese_auto_wait_seconds`，旧行默认 10 秒，并保留
+  v45 英语配置；旧客户端忽略新增响应字段仍可使用，回滚镜像不删除该列；
 - 迁移前沿用仓库一致性备份；生产数据升级后若回滚镜像，旧服务必须能够忽略新表；
 - 新学习链路应先灰度和影子验证，不与旧复习接口同时为同一事件写掌握；
 - 一旦新会话开始产生生产证据，回滚前必须停止相关写入并备份当前数据库；回滚镜像不会删除 v43/v44 表，但重新升级前必须确认迁移校验和一致；
@@ -506,8 +516,8 @@ If-None-Match: "<last-etag>"   # 可选
 
 本轮验证：
 
-- `pnpm test`：489/489 通过；
-- 本轮受影响测试：`vocab-api` 覆盖默认值、3–60 边界、非法值、局部更新和保留其他设置；`multi-family-child-context-http` 覆盖同家庭两个孩子和跨家庭隔离并忽略伪造 `studentId`；`migrations` 覆盖 v44→v45 默认 10 秒、保留旧值及数据库约束；`api-docs` 覆盖 OpenAPI `0.35.0` 和字段范围；
+- `pnpm test`：490/490 通过；
+- 本轮受影响测试：`vocab-api` 覆盖两学科默认值、3–60 边界、非法值、局部更新、学科独立和保留其他设置；`multi-family-child-context-http` 覆盖同家庭两个孩子和跨家庭隔离并忽略伪造 `studentId`；`migrations` 覆盖 v44→v45 英语默认 10 秒及 v45→v46 语文默认 10 秒、保留原值和数据库约束；`api-docs` 覆盖 OpenAPI `0.36.0` 和两字段范围；
 - 既有学习核心回归继续通过：`learning-family-time`、`learning-core-v3`、`learning-daily-detail`、`learning-daily-detail-http`、`learning-dictation-plan`、`question-basic-types`、`question-intake-ocr-agent`；
 - 受影响源文件 `node --check` 与 `git diff --check` 通过；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。

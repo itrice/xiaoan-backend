@@ -126,7 +126,7 @@ function createLegacyDatabase(filePath) {
 test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   const repository = new LearningRepository();
 
-    assert.equal(repository.getSchemaVersion(), 45);
+    assert.equal(repository.getSchemaVersion(), 46);
   assert.equal(repository.lastBackupPath, null);
   assert.equal(repository.getStudent().name, "六年级同学");
   assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -185,7 +185,8 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
       "m1_dictation_flow",
       "m1_daily_learning_detail",
       "mistake_part_calculation_layout",
-      "vocab_english_auto_wait_seconds"
+      "vocab_english_auto_wait_seconds",
+      "vocab_chinese_auto_wait_seconds"
     ]
   );
   assert.equal(migrations[0].checksum.length, 64);
@@ -233,9 +234,10 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   assert.equal(migrations[42].checksum.length, 64);
   assert.equal(migrations[43].checksum.length, 64);
   assert.equal(migrations[44].checksum.length, 64);
+  assert.equal(migrations[45].checksum.length, 64);
   assert.equal(
     Number(repository.db.prepare("PRAGMA user_version").get().user_version),
-    45
+    46
   );
 
   for (const table of [
@@ -336,7 +338,7 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     createLegacyDatabase(databasePath);
 
     const repository = new LearningRepository(databasePath);
-  assert.equal(repository.getSchemaVersion(), 45);
+  assert.equal(repository.getSchemaVersion(), 46);
     assert.ok(repository.lastBackupPath);
     assert.equal(fs.existsSync(repository.lastBackupPath), true);
     assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -387,13 +389,13 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     repository.close();
     const reopened = new LearningRepository(databasePath);
     assert.equal(reopened.lastBackupPath, null);
-    assert.equal(reopened.getSchemaVersion(), 45);
+    assert.equal(reopened.getSchemaVersion(), 46);
     assert.equal(reopened.listMistakes().length, 1);
     assert.equal(
       reopened.db
         .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
         .get().count,
-      45
+      46
     );
 
     try {
@@ -470,8 +472,8 @@ test("已有 v1 数据库可以增量升级到最新版本", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 1);
-  assert.equal(result.toVersion, 45);
-  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+  assert.equal(result.toVersion, 46);
+  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
   assert.equal(
     db
       .prepare(
@@ -495,7 +497,7 @@ test("已有训练计划升级到最新版本后默认保留按完成天数模�
   ).run(timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
+  assert.equal(result.toVersion, 46);
   const plan = db
     .prepare(
       `SELECT plan_mode, daily_new_count, duration_days
@@ -515,8 +517,8 @@ test("已有 v2 数据库可以增量升级到最新数据模型", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 2);
-  assert.equal(result.toVersion, 45);
-  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+  assert.equal(result.toVersion, 46);
+  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
   const toolColumns = new Set(
     db
       .prepare('PRAGMA table_info("tool_calls")')
@@ -542,8 +544,8 @@ test("已有 v3 数据库可以增量升级到最新数据模型", () => {
   assert.equal(getSchemaVersion(db), 3);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
-  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+  assert.equal(result.toVersion, 46);
+  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
   const mistakeColumns = new Set(
     db
       .prepare('PRAGMA table_info("mistakes")')
@@ -568,8 +570,8 @@ test("已有 v4 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 4);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
-  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+  assert.equal(result.toVersion, 46);
+  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
   assert.equal(
     db
       .prepare(
@@ -587,8 +589,8 @@ test("已有 v5 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 5);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
-  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+  assert.equal(result.toVersion, 46);
+  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
   assert.equal(
     db
       .prepare(
@@ -614,8 +616,8 @@ test("已有 v6 数据库可以增量升级到 v9 掌握证据模型", () => {
   assert.equal(getSchemaVersion(db), 6);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
-  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45]);
+  assert.equal(result.toVersion, 46);
+  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46]);
   assert.equal(
     db
       .prepare(
@@ -718,7 +720,7 @@ test("v7 零作答旧题升级后补齐掌握证据且不重复回填", () => {
   );
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
+  assert.equal(result.toVersion, 46);
   const zeroEvidence = db
     .prepare(
       `SELECT evidence_type, attempt_id, previous_status, next_status
@@ -866,7 +868,7 @@ test("v30 回填旧导入批次的家庭与孩子归属，并按孩子隔离幂�
   ).run(scanA, timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 45);
+  assert.equal(result.toVersion, 46);
   const batch = db
     .prepare(
       `SELECT family_id, student_id FROM question_scan_import_batches
@@ -1175,7 +1177,9 @@ test("v44 旧字词设置升级到 v45 默认英语自动等待 10 秒并保留�
       ) VALUES (?, 10, 'en_to_zh', NULL, NULL, ?)`
     ).run(studentId, timestamp);
 
-    const result = migrateDatabase(db);
+    const result = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 45)
+    });
     assert.equal(result.fromVersion, 44);
     assert.equal(result.toVersion, 45);
     assert.deepEqual(result.appliedVersions, [45]);
@@ -1229,6 +1233,94 @@ test("v44 旧字词设置升级到 v45 默认英语自动等待 10 秒并保留�
       db
         .prepare(
           "UPDATE vocab_settings SET english_auto_wait_seconds = 60 WHERE student_id = ?"
+        )
+        .run(studentId)
+    );
+
+    const rerun = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 45)
+    });
+    assert.deepEqual(rerun.appliedVersions, []);
+  } finally {
+    db.close();
+  }
+});
+
+test("v45 旧字词设置升级到 v46 默认语文自动等待 10 秒并保留英语配置", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 45)
+    });
+    assert.equal(getSchemaVersion(db), 45);
+
+    const timestamp = "2026-12-25T00:00:00.000Z";
+    const studentId = Number(
+      db.prepare("SELECT id FROM students ORDER BY id LIMIT 1").get().id
+    );
+    db.prepare(
+      `INSERT INTO vocab_settings (
+        student_id, daily_limit, english_mode, english_auto_wait_seconds,
+        chinese_textbook_id, english_textbook_id, updated_at
+      ) VALUES (?, 10, 'en_to_zh', 18, NULL, NULL, ?)`
+    ).run(studentId, timestamp);
+
+    const result = migrateDatabase(db);
+    assert.equal(result.fromVersion, 45);
+    assert.equal(result.toVersion, 46);
+    assert.deepEqual(result.appliedVersions, [46]);
+    assert.equal(getSchemaVersion(db), 46);
+
+    const columns = new Set(
+      db
+        .prepare('PRAGMA table_info("vocab_settings")')
+        .all()
+        .map((column) => column.name)
+    );
+    assert.equal(columns.has("chinese_auto_wait_seconds"), true);
+    const migrated = db
+      .prepare(
+        `SELECT daily_limit, english_mode, english_auto_wait_seconds,
+                chinese_auto_wait_seconds, updated_at
+         FROM vocab_settings WHERE student_id = ?`
+      )
+      .get(studentId);
+    assert.equal(migrated.daily_limit, 10);
+    assert.equal(migrated.english_mode, "en_to_zh");
+    assert.equal(migrated.english_auto_wait_seconds, 18);
+    assert.equal(migrated.chinese_auto_wait_seconds, 10);
+    assert.equal(migrated.updated_at, timestamp);
+
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE vocab_settings SET chinese_auto_wait_seconds = 2 WHERE student_id = ?"
+          )
+          .run(studentId),
+      /CHECK constraint failed/
+    );
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE vocab_settings SET chinese_auto_wait_seconds = 61 WHERE student_id = ?"
+          )
+          .run(studentId),
+      /CHECK constraint failed/
+    );
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE vocab_settings SET chinese_auto_wait_seconds = 3 WHERE student_id = ?"
+        )
+        .run(studentId)
+    );
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE vocab_settings SET chinese_auto_wait_seconds = 60 WHERE student_id = ?"
         )
         .run(studentId)
     );

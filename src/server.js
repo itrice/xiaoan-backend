@@ -628,6 +628,14 @@ function parseVocabEnglishAutoWaitSeconds(value) {
   return seconds;
 }
 
+function parseVocabChineseAutoWaitSeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 60) {
+    throw new HttpError(400, "语文自动听写等待时间必须是 3～60 的整数秒");
+  }
+  return seconds;
+}
+
 function parseVocabTrainingDuration(value) {
   const days = Number(value);
   if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -4332,18 +4340,23 @@ async function handleTenantApi(request, response, url) {
       body,
       "englishAutoWaitSeconds"
     );
+    const hasChineseAutoWait = Object.hasOwn(
+      body,
+      "chineseAutoWaitSeconds"
+    );
     const hasZhTextbook = Object.hasOwn(body, "chineseTextbookId");
     const hasEnTextbook = Object.hasOwn(body, "englishTextbookId");
     if (
       !hasLimit &&
       !hasMode &&
       !hasEnglishAutoWait &&
+      !hasChineseAutoWait &&
       !hasZhTextbook &&
       !hasEnTextbook
     ) {
       throw new HttpError(
         400,
-        "请提供 dailyLimit、englishMode、englishAutoWaitSeconds 或教材选择"
+        "请提供 dailyLimit、englishMode、englishAutoWaitSeconds、chineseAutoWaitSeconds 或教材选择"
       );
     }
     const patch = {};
@@ -4352,6 +4365,11 @@ async function handleTenantApi(request, response, url) {
     if (hasEnglishAutoWait) {
       patch.englishAutoWaitSeconds = parseVocabEnglishAutoWaitSeconds(
         body.englishAutoWaitSeconds
+      );
+    }
+    if (hasChineseAutoWait) {
+      patch.chineseAutoWaitSeconds = parseVocabChineseAutoWaitSeconds(
+        body.chineseAutoWaitSeconds
       );
     }
     if (hasZhTextbook) {

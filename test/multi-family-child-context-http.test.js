@@ -214,7 +214,7 @@ test("家长可在家庭内切换当前孩子，学习数据与教材设置按�
   }
 });
 
-test("英语自动听写等待时间按家庭和当前孩子隔离", async () => {
+test("英语和语文自动听写等待时间按家庭和当前孩子隔离", async () => {
   const server = await startServer({ prefix: "math-coach-dictation-wait-" });
   const { baseUrl, databasePath } = server;
   const token = server.tenantToken();
@@ -242,7 +242,9 @@ test("英语自动听写等待时间按家庭和当前孩子隔离", async () =>
       token: familyB.token
     });
     assert.equal(defaultsA1.data.englishAutoWaitSeconds, 10);
+    assert.equal(defaultsA1.data.chineseAutoWaitSeconds, 10);
     assert.equal(defaultsB.data.englishAutoWaitSeconds, 10);
+    assert.equal(defaultsB.data.chineseAutoWaitSeconds, 10);
 
     const updatedA1 = await requestJson(baseUrl, "/api/vocab/settings", {
       token,
@@ -251,6 +253,19 @@ test("英语自动听写等待时间按家庭和当前孩子隔离", async () =>
     });
     assert.equal(updatedA1.response.status, 200);
     assert.equal(updatedA1.data.englishAutoWaitSeconds, 7);
+    assert.equal(updatedA1.data.chineseAutoWaitSeconds, 10);
+    const updatedChineseA1 = await requestJson(
+      baseUrl,
+      "/api/vocab/settings",
+      {
+        token,
+        method: "PUT",
+        body: { chineseAutoWaitSeconds: 9 }
+      }
+    );
+    assert.equal(updatedChineseA1.response.status, 200);
+    assert.equal(updatedChineseA1.data.englishAutoWaitSeconds, 7);
+    assert.equal(updatedChineseA1.data.chineseAutoWaitSeconds, 9);
 
     await requestJson(baseUrl, "/api/family/current-student", {
       token,
@@ -260,18 +275,26 @@ test("英语自动听写等待时间按家庭和当前孩子隔离", async () =>
     const updatedA2 = await requestJson(baseUrl, "/api/vocab/settings", {
       token,
       method: "PUT",
-      body: { englishAutoWaitSeconds: 15 }
+      body: {
+        englishAutoWaitSeconds: 15,
+        chineseAutoWaitSeconds: 16
+      }
     });
     assert.equal(updatedA2.response.status, 200);
     assert.equal(updatedA2.data.englishAutoWaitSeconds, 15);
+    assert.equal(updatedA2.data.chineseAutoWaitSeconds, 16);
 
     const updatedB = await requestJson(baseUrl, "/api/vocab/settings", {
       token: familyB.token,
       method: "PUT",
-      body: { englishAutoWaitSeconds: 30 }
+      body: {
+        englishAutoWaitSeconds: 30,
+        chineseAutoWaitSeconds: 31
+      }
     });
     assert.equal(updatedB.response.status, 200);
     assert.equal(updatedB.data.englishAutoWaitSeconds, 30);
+    assert.equal(updatedB.data.chineseAutoWaitSeconds, 31);
 
     await requestJson(baseUrl, "/api/family/current-student", {
       token,
@@ -282,6 +305,7 @@ test("英语自动听写等待时间按家庭和当前孩子隔离", async () =>
       token
     });
     assert.equal(rereadA1.data.englishAutoWaitSeconds, 7);
+    assert.equal(rereadA1.data.chineseAutoWaitSeconds, 9);
 
     const ignoredOtherStudent = await requestJson(
       baseUrl,
@@ -291,16 +315,19 @@ test("英语自动听写等待时间按家庭和当前孩子隔离", async () =>
         method: "PUT",
         body: {
           studentId: familyB.studentId,
-          englishAutoWaitSeconds: 5
+          englishAutoWaitSeconds: 5,
+          chineseAutoWaitSeconds: 6
         }
       }
     );
     assert.equal(ignoredOtherStudent.response.status, 200);
     assert.equal(ignoredOtherStudent.data.englishAutoWaitSeconds, 5);
+    assert.equal(ignoredOtherStudent.data.chineseAutoWaitSeconds, 6);
     const rereadB = await requestJson(baseUrl, "/api/vocab/settings", {
       token: familyB.token
     });
     assert.equal(rereadB.data.englishAutoWaitSeconds, 30);
+    assert.equal(rereadB.data.chineseAutoWaitSeconds, 31);
 
     await requestJson(baseUrl, "/api/family/current-student", {
       token,
@@ -311,6 +338,7 @@ test("英语自动听写等待时间按家庭和当前孩子隔离", async () =>
       token
     });
     assert.equal(rereadA2.data.englishAutoWaitSeconds, 15);
+    assert.equal(rereadA2.data.chineseAutoWaitSeconds, 16);
   } finally {
     await stopServer(server.child);
   }
