@@ -529,7 +529,47 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.36.0");
+  assert.equal(document.info.version, "0.37.0");
+  assert.deepEqual(
+    document.components.schemas.Attachment.properties.assetRole.enum,
+    ["content", "ocr_evidence"]
+  );
+  assert.equal(
+    document.components.schemas.Attachment.required.includes("assetRole"),
+    true
+  );
+  assert.equal(
+    document.components.schemas.Attachment.example.assetRole,
+    "content"
+  );
+  assert.match(
+    document.components.schemas.Question.properties.attachments.description,
+    /只包含 assetRole=content/
+  );
+  assert.equal(
+    document.components.schemas.Question.properties.ocrEvidence.items.$ref,
+    "#/components/schemas/Attachment"
+  );
+  assert.equal(
+    Object.hasOwn(
+      document.components.schemas.Question.properties.imageDerivations.items
+        .properties,
+      "storageKey"
+    ),
+    false
+  );
+  assert.match(
+    document.paths["/api/attachments"].post.description,
+    /assetRole=content/
+  );
+  assert.notEqual(
+    document.paths["/api/attachments/{id}/crop"].post.responses[409],
+    undefined
+  );
+  assert.notEqual(
+    document.paths["/api/attachments/{id}/crop"].delete.responses[409],
+    undefined
+  );
   assert.equal(
     document.components.schemas.VocabSettings.properties
       .englishAutoWaitSeconds.minimum,

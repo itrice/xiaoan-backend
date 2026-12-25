@@ -1607,6 +1607,7 @@ export function createLearningService({
          JOIN students s ON s.id = m.student_id
          WHERE a.mistake_id = ? AND m.student_id = ? AND s.family_id = ?
            AND a.kind IN ('question', 'part')
+           AND a.asset_role = 'content'
          ORDER BY a.id`
       )
       .all(contentId, student.id, student.familyId);

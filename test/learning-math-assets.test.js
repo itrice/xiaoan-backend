@@ -7,6 +7,7 @@ import {
   makeTinyPng
 } from "./helpers/learning-core-fixture.js";
 import { safeMathQuestionBody } from "../src/learning/pages.js";
+import { runWithTenantContext } from "../src/database.js";
 
 function addMathParts(fixture, mistakeId, layouts = {}) {
   const insert = fixture.repository.db.prepare(
@@ -59,7 +60,45 @@ test("数学图片题向当前学习任务返回不透明附件引用并只读�
       image,
       "question"
     );
+    const {
+      attachment: evidence,
+      saved: evidenceSaved
+    } = addQuestionAttachment(
+      fixture,
+      mistakeId,
+      makeTinyPng(48, 32),
+      "question",
+      { assetRole: "ocr_evidence" }
+    );
+    assert.equal(evidence.assetRole, "ocr_evidence");
     addQuestionAttachment(fixture, mistakeId, makeTinyPng(160, 90), "answer");
+    const textOnlyWithEvidence = addMathMistake(fixture, {
+      question: "一块区域的面积是多少？",
+      correctAnswer: "20",
+      knowledgePoint: "组合图形面积"
+    });
+    addQuestionAttachment(
+      fixture,
+      textOnlyWithEvidence,
+      makeTinyPng(64, 64),
+      "question",
+      { assetRole: "ocr_evidence" }
+    );
+    const einkQueue = runWithTenantContext(fixture.context, () =>
+      fixture.repository.getDueReviewQueue({
+        at: "2026-12-19T00:00:00.000Z",
+        limit: 20
+      })
+    );
+    assert.equal(
+      einkQueue.items.find((item) => item.id === mistakeId).hasPhoto,
+      true
+    );
+    assert.equal(
+      einkQueue.items.find((item) => item.id === textOnlyWithEvidence)
+        .hasPhoto,
+      false
+    );
 
     const created = fixture.service.createSession(fixture.context, {
       kind: "math",
@@ -70,6 +109,26 @@ test("数学图片题向当前学习任务返回不透明附件引用并只读�
     assert.equal(task.presentation.assets.length, 1);
     assert.equal(task.presentation.assets[0].mimeType, "image/png");
     assert.equal(task.presentation.assets[0].altText, "原题图片 1");
+    assert.equal(
+      fixture.repository.db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM learning_snapshot_assets
+           WHERE snapshot_task_id = ?`
+        )
+        .get(task.id).count,
+      1
+    );
+    assert.equal(
+      fixture.repository.db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM learning_snapshot_assets
+           WHERE snapshot_task_id = ? AND storage_key = ?`
+        )
+        .get(task.id, evidenceSaved.storageKey).count,
+      0
+    );
     const serialized = JSON.stringify(created);
     assert.equal(serialized.includes(`"id":${attachment.id}`), false);
     assert.doesNotMatch(serialized, /storageKey|storage_key|\/api\/attachments/);

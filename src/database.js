@@ -31,9 +31,11 @@ import {
 } from "./knowledge/search.js";
 import { evaluateEinkFit } from "./eink/fit.js";
 import {
+  ATTACHMENT_ASSET_ROLE,
   defaultAttachmentsDirectory,
   MAX_ATTACHMENTS_PER_MISTAKE,
-  MAX_ATTACHMENTS_TOTAL_BYTES
+  MAX_ATTACHMENTS_TOTAL_BYTES,
+  normalizeAttachmentAssetRole
 } from "./attachments.js";
 import {
   CURRICULUM_MAPPING_VERSION,
@@ -632,6 +634,7 @@ function mapAttachment(row) {
   return {
     id: row.id,
     kind: row.kind,
+    assetRole: row.asset_role || ATTACHMENT_ASSET_ROLE.CONTENT,
     mimeType: hasCrop ? row.crop_mime_type : row.mime_type,
     byteSize: hasCrop ? row.crop_byte_size : row.byte_size,
     width: hasCrop ? row.crop_width_px : row.width,
@@ -3682,6 +3685,7 @@ export class LearningRepository {
 
   insertAttachment(input) {
     const timestamp = input.createdAt || nowIso();
+    const assetRole = normalizeAttachmentAssetRole(input.assetRole);
     let familyId =
       input.familyId ?? getCurrentTenantContext()?.familyId ?? null;
     if (!familyId && input.mistakeId) {
@@ -3699,14 +3703,15 @@ export class LearningRepository {
     const result = this.db
       .prepare(
         `INSERT INTO attachments (
-          mistake_id, family_id, kind, storage_key, mime_type, byte_size,
-          width, height, sha256, original_name, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          mistake_id, family_id, kind, asset_role, storage_key, mime_type,
+          byte_size, width, height, sha256, original_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         input.mistakeId ?? null,
         familyId,
         input.kind || "question",
+        assetRole,
         input.storageKey,
         input.mimeType,
         input.byteSize,
@@ -3770,15 +3775,24 @@ export class LearningRepository {
     };
   }
 
-  listMistakeAttachments(mistakeId) {
+  listMistakeAttachments(
+    mistakeId,
+    { assetRole = ATTACHMENT_ASSET_ROLE.CONTENT } = {}
+  ) {
     return this.db
       .prepare(
         `${ATTACHMENT_SELECT}
-         WHERE a.mistake_id = ?
+         WHERE a.mistake_id = ? AND a.asset_role = ?
          ORDER BY a.created_at, a.id`
       )
-      .all(mistakeId)
+      .all(mistakeId, normalizeAttachmentAssetRole(assetRole))
       .map(mapAttachment);
+  }
+
+  listMistakeOcrEvidence(mistakeId) {
+    return this.listMistakeAttachments(mistakeId, {
+      assetRole: ATTACHMENT_ASSET_ROLE.OCR_EVIDENCE
+    });
   }
 
   getReferencedAttachmentKeys() {
@@ -3801,7 +3815,23 @@ export class LearningRepository {
         `SELECT a.id, a.storage_key, c.storage_key AS crop_storage_key
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
-         WHERE a.mistake_id IS NULL AND a.created_at < ?`
+         WHERE a.mistake_id IS NULL AND a.created_at < ?
+           AND NOT EXISTS (
+             SELECT 1 FROM question_source_regions qsr
+             WHERE qsr.attachment_id = a.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM question_content_units qcu
+             WHERE qcu.attachment_id = a.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM question_image_derivations qid
+             WHERE qid.attachment_id = a.id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM question_options qo
+             WHERE qo.image_attachment_id = a.id
+           )`
       )
       .all(cutoffIso);
     const remove = this.db.prepare(
@@ -3815,13 +3845,21 @@ export class LearningRepository {
 
   saveAttachmentCrop(input) {
     const attachment = this.db
-      .prepare("SELECT id FROM attachments WHERE id = ?")
+      .prepare("SELECT id, asset_role FROM attachments WHERE id = ?")
       .get(input.attachmentId);
     if (!attachment) {
       throw new LearningValidationError(
         "ATTACHMENT_NOT_FOUND",
         "没有找到这张题目图片"
       );
+    }
+    if (attachment.asset_role !== ATTACHMENT_ASSET_ROLE.CONTENT) {
+      const error = new LearningValidationError(
+        "ATTACHMENT_NOT_CONTENT",
+        "OCR 来源图只用于追溯，不能修改为题目裁剪图"
+      );
+      error.status = 409;
+      throw error;
     }
     const previous = this.db
       .prepare(
@@ -3900,6 +3938,18 @@ export class LearningRepository {
   }
 
   deleteAttachmentCrop(attachmentId) {
+    const attachment = this.db
+      .prepare("SELECT asset_role FROM attachments WHERE id = ?")
+      .get(attachmentId);
+    if (!attachment) return { deleted: false, storageKey: null };
+    if (attachment.asset_role !== ATTACHMENT_ASSET_ROLE.CONTENT) {
+      const error = new LearningValidationError(
+        "ATTACHMENT_NOT_CONTENT",
+        "OCR 来源图只用于追溯，不能修改题目裁剪图"
+      );
+      error.status = 409;
+      throw error;
+    }
     const row = this.getAttachmentCrop(attachmentId);
     if (!row) return { deleted: false, storageKey: null };
     this.db
@@ -3952,21 +4002,45 @@ export class LearningRepository {
     const row = this.db
       .prepare(
         `SELECT a.id, a.mistake_id, a.storage_key,
-                c.storage_key AS crop_storage_key
+                c.storage_key AS crop_storage_key,
+                (
+                  EXISTS (
+                    SELECT 1 FROM question_source_regions qsr
+                    WHERE qsr.attachment_id = a.id
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM question_content_units qcu
+                    WHERE qcu.attachment_id = a.id
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM question_image_derivations qid
+                    WHERE qid.attachment_id = a.id
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM question_options qo
+                    WHERE qo.image_attachment_id = a.id
+                  )
+                ) AS referenced
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
          WHERE a.id = ? AND (? IS NULL OR a.family_id = ?)`
       )
       .get(id, familyId, familyId);
     if (!row) return { deleted: false, missing: true, bound: false };
-    if (row.mistake_id !== null) {
-      return { deleted: false, missing: false, bound: true };
+    if (row.mistake_id !== null || Number(row.referenced) === 1) {
+      return {
+        deleted: false,
+        missing: false,
+        bound: row.mistake_id !== null,
+        referenced: Number(row.referenced) === 1
+      };
     }
     this.db.prepare("DELETE FROM attachments WHERE id = ?").run(id);
     return {
       deleted: true,
       missing: false,
       bound: false,
+      referenced: false,
       storageKey: row.storage_key,
       storageKeys: [row.storage_key, row.crop_storage_key].filter(Boolean)
     };
@@ -3975,7 +4049,8 @@ export class LearningRepository {
   validateAttachmentSelection(attachmentIds, { mistakeId = null } = {}) {
     const ids = normalizeAttachmentIds(attachmentIds);
     const find = this.db.prepare(
-      "SELECT id, mistake_id, family_id, byte_size, storage_key FROM attachments WHERE id = ?"
+      `SELECT id, mistake_id, family_id, asset_role, byte_size, storage_key
+       FROM attachments WHERE id = ?`
     );
     const contextFamilyId = getCurrentTenantContext()?.familyId ?? null;
     const rows = [];
@@ -3999,6 +4074,12 @@ export class LearningRepository {
           "这张图片已关联到其他错题"
         );
       }
+      if (row.asset_role !== ATTACHMENT_ASSET_ROLE.CONTENT) {
+        throw new LearningValidationError(
+          "ATTACHMENT_NOT_CONTENT",
+          "OCR 来源图只用于追溯，不能作为题目附件；请上传或裁剪正式题图"
+        );
+      }
       totalBytes += Number(row.byte_size || 0);
       rows.push(row);
     }
@@ -4015,11 +4096,20 @@ export class LearningRepository {
     const rows = this.validateAttachmentSelection(attachmentIds);
     const update = this.db.prepare(
       `UPDATE attachments
-       SET mistake_id = ?
+       SET mistake_id = ?,
+           family_id = COALESCE(
+             family_id,
+             (
+               SELECT s.family_id
+               FROM mistakes m
+               JOIN students s ON s.id = m.student_id
+               WHERE m.id = ?
+             )
+           )
        WHERE id = ? AND mistake_id IS NULL`
     );
     for (const row of rows) {
-      const result = update.run(mistakeId, row.id);
+      const result = update.run(mistakeId, mistakeId, row.id);
       if (result.changes !== 1) {
         throw new LearningValidationError(
           "ATTACHMENT_ALREADY_BOUND",
@@ -4030,6 +4120,65 @@ export class LearningRepository {
     return rows.length;
   }
 
+  bindEvidenceAttachments(mistakeId, attachmentIds) {
+    const ids = normalizeAttachmentIds(attachmentIds);
+    const find = this.db.prepare(
+      `SELECT a.id, a.mistake_id, a.family_id, a.asset_role, a.mime_type,
+              s.family_id AS owner_family_id
+       FROM attachments a
+       JOIN mistakes m ON m.id = ?
+       JOIN students s ON s.id = m.student_id
+       WHERE a.id = ?`
+    );
+    const bind = this.db.prepare(
+      `UPDATE attachments
+       SET mistake_id = ?,
+           family_id = COALESCE(
+             family_id,
+             (
+               SELECT s.family_id
+               FROM mistakes m
+               JOIN students s ON s.id = m.student_id
+               WHERE m.id = ?
+             )
+           )
+       WHERE id = ? AND asset_role = ?
+         AND (mistake_id IS NULL OR mistake_id = ?)`
+    );
+    const contextFamilyId = getCurrentTenantContext()?.familyId ?? null;
+    let count = 0;
+    for (const id of ids) {
+      const row = find.get(mistakeId, id);
+      if (
+        !row ||
+        (contextFamilyId !== null &&
+          Number(row.owner_family_id) !== Number(contextFamilyId)) ||
+        (row.family_id !== null &&
+          Number(row.family_id) !== Number(row.owner_family_id)) ||
+        (contextFamilyId !== null &&
+          row.family_id !== null &&
+          Number(row.family_id) !== Number(contextFamilyId)) ||
+        (row.mistake_id !== null && Number(row.mistake_id) !== Number(mistakeId)) ||
+        row.asset_role !== ATTACHMENT_ASSET_ROLE.OCR_EVIDENCE ||
+        !String(row.mime_type).startsWith("image/")
+      ) {
+        throw new LearningValidationError(
+          "INVALID_OCR_EVIDENCE_ATTACHMENT",
+          "OCR 来源证据图片无效或已绑定到其他题目"
+        );
+      }
+      const result = bind.run(
+        mistakeId,
+        mistakeId,
+        row.id,
+        ATTACHMENT_ASSET_ROLE.OCR_EVIDENCE,
+        mistakeId
+      );
+      count += Number(result.changes || 0);
+    }
+    return count;
+  }
+
   replaceMistakeAttachments(mistakeId, attachmentIds) {
     const proposedIds = normalizeAttachmentIds(attachmentIds);
     const currentRows = this.db
@@ -4037,10 +4186,10 @@ export class LearningRepository {
         `SELECT a.id, a.storage_key, c.storage_key AS crop_storage_key
          FROM attachments a
          LEFT JOIN attachment_crops c ON c.attachment_id = a.id
-         WHERE a.mistake_id = ?
+         WHERE a.mistake_id = ? AND a.asset_role = ?
          ORDER BY a.id`
       )
-      .all(mistakeId);
+      .all(mistakeId, ATTACHMENT_ASSET_ROLE.CONTENT);
     const currentIds = currentRows.map((row) => row.id);
     const proposedRows = this.validateAttachmentSelection(proposedIds, {
       mistakeId
@@ -5260,8 +5409,11 @@ export class LearningRepository {
         question: String(mistake.question || "").slice(0, 120),
         hasAttachments: Boolean(
           this.db
-            .prepare("SELECT 1 AS found FROM attachments WHERE mistake_id = ? LIMIT 1")
-            .get(mistake.id)
+            .prepare(
+              `SELECT 1 AS found FROM attachments
+               WHERE mistake_id = ? AND asset_role = ? LIMIT 1`
+            )
+            .get(mistake.id, ATTACHMENT_ASSET_ROLE.CONTENT)
         ),
         beforeTextbookId: fromTextbook.id,
         beforeCurriculumPointId: sourcePoint?.id || null,
@@ -7278,18 +7430,28 @@ export class LearningRepository {
   listQuestionContentUnits(questionId) {
     return this.db
       .prepare(
-        `SELECT * FROM question_content_units
-         WHERE question_id = ? ORDER BY position, id`
+        `SELECT u.*
+         FROM question_content_units u
+         LEFT JOIN attachments a ON a.id = u.attachment_id
+         WHERE u.question_id = ?
+           AND (
+             u.unit_type <> 'image'
+             OR u.attachment_id IS NULL
+             OR a.asset_role = ?
+           )
+         ORDER BY u.position, u.id`
       )
-      .all(questionId)
+      .all(questionId, ATTACHMENT_ASSET_ROLE.CONTENT)
       .map(mapQuestionContentUnit);
   }
 
   listQuestionOptions(questionId) {
     return this.db
       .prepare(
-        `SELECT * FROM question_options
-         WHERE question_id = ? ORDER BY position, id`
+        `SELECT qo.*, a.asset_role AS image_asset_role
+         FROM question_options qo
+         LEFT JOIN attachments a ON a.id = qo.image_attachment_id
+         WHERE qo.question_id = ? ORDER BY qo.position, qo.id`
       )
       .all(questionId)
       .map((row) => ({
@@ -7298,7 +7460,10 @@ export class LearningRepository {
         position: row.position,
         label: row.label,
         text: row.text_content,
-        imageAttachmentId: row.image_attachment_id,
+        imageAttachmentId:
+          row.image_asset_role === ATTACHMENT_ASSET_ROLE.CONTENT
+            ? row.image_attachment_id
+            : null,
         isCorrect: row.is_correct === 1
       }));
   }
@@ -7316,15 +7481,17 @@ export class LearningRepository {
   listQuestionImageDerivations(questionId) {
     return this.db
       .prepare(
-        `SELECT * FROM question_image_derivations
-         WHERE question_id = ? ORDER BY id`
+        `SELECT d.*
+         FROM question_image_derivations d
+         JOIN attachments a ON a.id = d.attachment_id
+         WHERE d.question_id = ? AND a.asset_role = ?
+         ORDER BY d.id`
       )
-      .all(questionId)
+      .all(questionId, ATTACHMENT_ASSET_ROLE.CONTENT)
       .map((row) => ({
         id: row.id,
         attachmentId: row.attachment_id,
         type: row.derivation_type,
-        storageKey: row.storage_key,
         region: parseJsonObject(row.region_json),
         createdAt: row.created_at
       }));
@@ -7370,6 +7537,7 @@ export class LearningRepository {
       options: this.listQuestionOptions(id),
       sources: this.listQuestionSources(id),
       sourceRegions: this.listQuestionSourceRegions(id),
+      ocrEvidence: this.listMistakeOcrEvidence(id),
       imageDerivations: this.listQuestionImageDerivations(id)
     };
   }
@@ -7851,7 +8019,7 @@ export class LearningRepository {
     const familyId = getCurrentTenantContext()?.familyId ?? null;
     const attachments = this.db
       .prepare(
-        `SELECT id, mistake_id, mime_type FROM attachments
+        `SELECT id, mistake_id, asset_role, mime_type FROM attachments
          WHERE id IN (${ids.map(() => "?").join(",")})
            AND (? IS NULL OR family_id = ?)`
       )
@@ -7866,6 +8034,16 @@ export class LearningRepository {
       throw new LearningValidationError(
         "SCAN_IMAGE_ALREADY_BOUND",
         "扫描图片必须使用尚未绑定题目的新上传图片"
+      );
+    }
+    if (
+      attachments.some(
+        (item) => item.asset_role !== ATTACHMENT_ASSET_ROLE.CONTENT
+      )
+    ) {
+      throw new LearningValidationError(
+        "SCAN_IMAGE_NOT_CONTENT",
+        "OCR 来源图只用于追溯，不能作为新的扫描原图"
       );
     }
     if (attachments.some((item) => !String(item.mime_type).startsWith("image/"))) {
@@ -10690,6 +10868,7 @@ export class LearningRepository {
     expectedVersion = null,
     importBatchId = null,
     sourceAttachmentId = null,
+    evidenceAttachmentIds = [],
     pageNo = 1
   }) {
     assertToolWriteAllowed();
@@ -10796,6 +10975,7 @@ export class LearningRepository {
         throw error;
       }
       const { mistakeId, timestamp } = this.insertMistakeRecord(prepared);
+      this.bindEvidenceAttachments(mistakeId, evidenceAttachmentIds);
       this.applyQuestionScanCandidateImport({
         scanId,
         candidateId,
@@ -11562,7 +11742,10 @@ export class LearningRepository {
                 m.eink_fit_status,
                 COALESCE(k.name, m.knowledge_point) AS kp,
                 EXISTS(
-                  SELECT 1 FROM attachments a WHERE a.mistake_id = m.id
+                  SELECT 1 FROM attachments a
+                  WHERE a.mistake_id = m.id
+                    AND a.asset_role = 'content'
+                    AND a.kind IN ('question', 'part')
                 ) AS has_photo,
                 COALESCE((
                   SELECT COUNT(*) FROM mistake_parts p

@@ -3999,6 +3999,53 @@ const VOCAB_CHINESE_DICTATION_WAIT_CHECKSUM_SOURCE = JSON.stringify({
   allowedSeconds: "3-60-integer"
 });
 
+const QUESTION_ATTACHMENT_ASSET_ROLES_SCHEMA_SQL = `
+  ALTER TABLE attachments
+    ADD COLUMN asset_role TEXT NOT NULL DEFAULT 'content'
+      CHECK (asset_role IN ('content', 'ocr_evidence'));
+
+  CREATE INDEX IF NOT EXISTS attachments_mistake_asset_role_idx
+    ON attachments(mistake_id, asset_role, id);
+
+  UPDATE attachments
+  SET asset_role = 'ocr_evidence'
+  WHERE mistake_id IS NOT NULL
+    AND kind IN ('question', 'answer')
+    AND original_name LIKE 'scan-%.png'
+    AND EXISTS (
+      SELECT 1
+      FROM question_scan_candidates c
+      JOIN question_scan_tasks t ON t.id = c.scan_task_id
+      WHERE c.imported_question_id = attachments.mistake_id
+        AND attachments.original_name =
+          'scan-' || CAST(c.candidate_no AS TEXT) || '.png'
+        AND attachments.created_at >= t.created_at
+        AND attachments.created_at <= COALESCE(c.imported_at, t.updated_at)
+    );
+
+  DELETE FROM question_image_derivations
+  WHERE attachment_id IN (
+    SELECT id FROM attachments WHERE asset_role = 'ocr_evidence'
+  );
+
+  DELETE FROM question_content_units
+  WHERE unit_type = 'image'
+    AND attachment_id IN (
+      SELECT id FROM attachments WHERE asset_role = 'ocr_evidence'
+    );
+`;
+
+const QUESTION_ATTACHMENT_ASSET_ROLES_CHECKSUM_SOURCE = JSON.stringify({
+  schema: QUESTION_ATTACHMENT_ASSET_ROLES_SCHEMA_SQL,
+  roles: {
+    content: "uploaded_or_user_confirmed_question_or_answer_image",
+    ocr_evidence: "machine_generated_ocr_region_evidence_only"
+  },
+  legacyBackfill:
+    "scan_<candidateNo>.png_bound_to_imported_candidate_becomes_ocr_evidence",
+  immutableHistory: "existing_learning_snapshots_are_not_rewritten"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4975,6 +5022,15 @@ export const SCHEMA_MIGRATIONS = [
       assertRequiredColumns(db, "vocab_settings", [
         "chinese_auto_wait_seconds"
       ]);
+    }
+  },
+  {
+    version: 47,
+    name: "question_attachment_asset_roles",
+    checksumSource: QUESTION_ATTACHMENT_ASSET_ROLES_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(QUESTION_ATTACHMENT_ASSET_ROLES_SCHEMA_SQL);
+      assertRequiredColumns(db, "attachments", ["asset_role"]);
     }
   }
 ];

@@ -2991,6 +2991,9 @@ async function handleTenantApi(request, response, url) {
     if (result.bound) {
       throw new HttpError(409, "图片已关联到错题，请通过修改错题移除");
     }
+    if (result.referenced) {
+      throw new HttpError(409, "图片仍被题目来源引用，不能删除");
+    }
     repository.removeAttachmentFiles(
       result.storageKeys || [result.storageKey]
     );
