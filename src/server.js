@@ -620,6 +620,14 @@ function parseVocabDailyLimit(value) {
   return limit;
 }
 
+function parseVocabEnglishAutoWaitSeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 60) {
+    throw new HttpError(400, "英语自动听写等待时间必须是 3～60 的整数秒");
+  }
+  return seconds;
+}
+
 function parseVocabTrainingDuration(value) {
   const days = Number(value);
   if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -4320,17 +4328,32 @@ async function handleTenantApi(request, response, url) {
     const studentId = currentVocabStudentId();
     const hasLimit = Object.hasOwn(body, "dailyLimit");
     const hasMode = Object.hasOwn(body, "englishMode");
+    const hasEnglishAutoWait = Object.hasOwn(
+      body,
+      "englishAutoWaitSeconds"
+    );
     const hasZhTextbook = Object.hasOwn(body, "chineseTextbookId");
     const hasEnTextbook = Object.hasOwn(body, "englishTextbookId");
-    if (!hasLimit && !hasMode && !hasZhTextbook && !hasEnTextbook) {
+    if (
+      !hasLimit &&
+      !hasMode &&
+      !hasEnglishAutoWait &&
+      !hasZhTextbook &&
+      !hasEnTextbook
+    ) {
       throw new HttpError(
         400,
-        "请提供 dailyLimit、englishMode 或教材选择"
+        "请提供 dailyLimit、englishMode、englishAutoWaitSeconds 或教材选择"
       );
     }
     const patch = {};
     if (hasLimit) patch.dailyLimit = parseVocabDailyLimit(body.dailyLimit);
     if (hasMode) patch.englishMode = parseVocabEnglishMode(body.englishMode);
+    if (hasEnglishAutoWait) {
+      patch.englishAutoWaitSeconds = parseVocabEnglishAutoWaitSeconds(
+        body.englishAutoWaitSeconds
+      );
+    }
     if (hasZhTextbook) {
       patch.chineseTextbookId =
         body.chineseTextbookId === null

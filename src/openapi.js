@@ -3142,10 +3142,22 @@ const vocabReviewsResultSchema = {
 
 const vocabSettingsSchema = {
   type: "object",
-  required: ["dailyLimit", "englishMode", "textbooks"],
+  required: [
+    "dailyLimit",
+    "englishMode",
+    "englishAutoWaitSeconds",
+    "textbooks"
+  ],
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    englishAutoWaitSeconds: {
+      type: "integer",
+      minimum: 3,
+      maximum: 60,
+      description:
+        "当前孩子英语自动听写时，当前单词最后一轮朗读结束后到播放下一词（或进入核对）前的等待秒数；缺省 10 秒。语文不使用该配置。"
+    },
     textbooks: {
       type: "object",
       required: ["chinese", "english"],
@@ -3166,6 +3178,7 @@ const vocabSettingsInputSchema = {
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    englishAutoWaitSeconds: { type: "integer", minimum: 3, maximum: 60 },
     chineseTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
     englishTextbookId: anyOfNullable({ type: "integer", minimum: 1 })
   },
@@ -7507,6 +7520,7 @@ Object.assign(paths, {
         200: jsonResponse("字词设置", ref("VocabSettings"), {
           dailyLimit: 25,
           englishMode: "zh_to_en",
+          englishAutoWaitSeconds: 10,
           textbooks: { chinese: null, english: null }
         })
       }
@@ -7515,12 +7529,13 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "更新字词复习设置",
       description:
-        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；英语自动听写等待时间 3～60 秒（默认 10 秒，仅影响当前孩子英语自动播放）；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
         example: {
           dailyLimit: 30,
           englishMode: "en_to_zh",
+          englishAutoWaitSeconds: 10,
           chineseTextbookId: 1
         }
       }),
@@ -8707,7 +8722,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.34.0"
+  version = "0.35.0"
 } = {}) {
   return {
     openapi: "3.1.0",

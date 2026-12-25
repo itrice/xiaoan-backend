@@ -3971,6 +3971,20 @@ const MISTAKE_PART_CALCULATION_LAYOUT_CHECKSUM_SOURCE = JSON.stringify({
   compatibility: "question_level_layout_is_legacy_fallback"
 });
 
+const VOCAB_ENGLISH_DICTATION_WAIT_SCHEMA_SQL = `
+  ALTER TABLE vocab_settings
+    ADD COLUMN english_auto_wait_seconds INTEGER NOT NULL DEFAULT 10
+      CHECK (english_auto_wait_seconds BETWEEN 3 AND 60);
+`;
+
+const VOCAB_ENGLISH_DICTATION_WAIT_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_ENGLISH_DICTATION_WAIT_SCHEMA_SQL,
+  scope: "current_student",
+  subject: "english",
+  defaultSeconds: 10,
+  allowedSeconds: "3-60-integer"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -4925,6 +4939,17 @@ export const SCHEMA_MIGRATIONS = [
     up(db) {
       db.exec(MISTAKE_PART_CALCULATION_LAYOUT_SCHEMA_SQL);
       assertRequiredColumns(db, "mistake_parts", ["calculation_layout"]);
+    }
+  },
+  {
+    version: 45,
+    name: "vocab_english_auto_wait_seconds",
+    checksumSource: VOCAB_ENGLISH_DICTATION_WAIT_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_ENGLISH_DICTATION_WAIT_SCHEMA_SQL);
+      assertRequiredColumns(db, "vocab_settings", [
+        "english_auto_wait_seconds"
+      ]);
     }
   }
 ];
