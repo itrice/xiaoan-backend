@@ -620,6 +620,22 @@ function parseVocabDailyLimit(value) {
   return limit;
 }
 
+function parseVocabEnglishAutoWaitSeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 60) {
+    throw new HttpError(400, "英语自动听写等待时间必须是 3～60 的整数秒");
+  }
+  return seconds;
+}
+
+function parseVocabChineseAutoWaitSeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 60) {
+    throw new HttpError(400, "语文自动听写等待时间必须是 3～60 的整数秒");
+  }
+  return seconds;
+}
+
 function parseVocabTrainingDuration(value) {
   const days = Number(value);
   if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -2975,6 +2991,9 @@ async function handleTenantApi(request, response, url) {
     if (result.bound) {
       throw new HttpError(409, "图片已关联到错题，请通过修改错题移除");
     }
+    if (result.referenced) {
+      throw new HttpError(409, "图片仍被题目来源引用，不能删除");
+    }
     repository.removeAttachmentFiles(
       result.storageKeys || [result.storageKey]
     );
@@ -4320,17 +4339,42 @@ async function handleTenantApi(request, response, url) {
     const studentId = currentVocabStudentId();
     const hasLimit = Object.hasOwn(body, "dailyLimit");
     const hasMode = Object.hasOwn(body, "englishMode");
+    const hasEnglishAutoWait = Object.hasOwn(
+      body,
+      "englishAutoWaitSeconds"
+    );
+    const hasChineseAutoWait = Object.hasOwn(
+      body,
+      "chineseAutoWaitSeconds"
+    );
     const hasZhTextbook = Object.hasOwn(body, "chineseTextbookId");
     const hasEnTextbook = Object.hasOwn(body, "englishTextbookId");
-    if (!hasLimit && !hasMode && !hasZhTextbook && !hasEnTextbook) {
+    if (
+      !hasLimit &&
+      !hasMode &&
+      !hasEnglishAutoWait &&
+      !hasChineseAutoWait &&
+      !hasZhTextbook &&
+      !hasEnTextbook
+    ) {
       throw new HttpError(
         400,
-        "请提供 dailyLimit、englishMode 或教材选择"
+        "请提供 dailyLimit、englishMode、englishAutoWaitSeconds、chineseAutoWaitSeconds 或教材选择"
       );
     }
     const patch = {};
     if (hasLimit) patch.dailyLimit = parseVocabDailyLimit(body.dailyLimit);
     if (hasMode) patch.englishMode = parseVocabEnglishMode(body.englishMode);
+    if (hasEnglishAutoWait) {
+      patch.englishAutoWaitSeconds = parseVocabEnglishAutoWaitSeconds(
+        body.englishAutoWaitSeconds
+      );
+    }
+    if (hasChineseAutoWait) {
+      patch.chineseAutoWaitSeconds = parseVocabChineseAutoWaitSeconds(
+        body.chineseAutoWaitSeconds
+      );
+    }
     if (hasZhTextbook) {
       patch.chineseTextbookId =
         body.chineseTextbookId === null

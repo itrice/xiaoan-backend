@@ -128,6 +128,7 @@ const attachmentSchema = {
   required: [
     "id",
     "kind",
+    "assetRole",
     "mimeType",
     "byteSize",
     "width",
@@ -142,6 +143,13 @@ const attachmentSchema = {
       type: "string",
       enum: ["question", "part", "draft", "answer"],
       description: "图片用途"
+    },
+    assetRole: {
+      type: "string",
+      enum: ["content", "ocr_evidence"],
+      default: "content",
+      description:
+        "图片内容角色。content 是上传或用户确认的正式题图/附件，可进入题面与学习快照；ocr_evidence 是 OCR 自动生成的来源追溯图，只通过单题详情的 ocrEvidence 返回，不进入普通附件、题面结构、学习任务快照或墨水屏图片。"
     },
     mimeType: {
       type: "string",
@@ -164,6 +172,7 @@ const attachmentSchema = {
   example: {
     id: 12,
     kind: "question",
+    assetRole: "content",
     mimeType: "image/jpeg",
     byteSize: 348210,
     width: 1600,
@@ -1761,10 +1770,39 @@ const questionSchema = {
         additionalProperties: true
       }
     },
-    imageDerivations: { type: "array", items: { type: "object", additionalProperties: true } }
+    attachments: {
+      type: "array",
+      items: ref("Attachment"),
+      description:
+        "普通题面附件，只包含 assetRole=content 的正式题图；OCR 来源证据不混入此列表。"
+    },
+    ocrEvidence: {
+      type: "array",
+      items: ref("Attachment"),
+      description:
+        "仅单题详情接口返回的 OCR 自动切图，assetRole 恒为 ocr_evidence。只用于来源追溯，不按正式题图展示，也不进入学习任务、快照或墨水屏。"
+    },
+    imageDerivations: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "attachmentId", "type", "region", "createdAt"],
+        properties: {
+          id: { type: "integer", minimum: 1 },
+          attachmentId: { type: "integer", minimum: 1 },
+          type: { type: "string" },
+          region: { type: "object", additionalProperties: true },
+          createdAt: { type: "string", format: "date-time" }
+        },
+        additionalProperties: false
+      },
+      description:
+        "正式内容图的派生记录，只返回对外的附件编号与区域元数据，不返回内部存储键。"
+    }
   },
   additionalProperties: true,
-  description: "题库兼容视图。题目文字、附件、作答历史等旧字段保持原语义。"
+  description:
+    "题库兼容视图。attachments 只表示正式题图或题目附件；OCR 自动切图仅在单题详情通过 ocrEvidence 提供来源追溯。"
 };
 
 const candidateFailureSchema = {
@@ -3142,10 +3180,30 @@ const vocabReviewsResultSchema = {
 
 const vocabSettingsSchema = {
   type: "object",
-  required: ["dailyLimit", "englishMode", "textbooks"],
+  required: [
+    "dailyLimit",
+    "englishMode",
+    "englishAutoWaitSeconds",
+    "chineseAutoWaitSeconds",
+    "textbooks"
+  ],
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    englishAutoWaitSeconds: {
+      type: "integer",
+      minimum: 3,
+      maximum: 60,
+      description:
+        "当前孩子英语自动听写时，当前单词最后一轮朗读结束后到播放下一词（或进入核对）前的等待秒数；缺省 10 秒。"
+    },
+    chineseAutoWaitSeconds: {
+      type: "integer",
+      minimum: 3,
+      maximum: 60,
+      description:
+        "当前孩子语文自动听写时，当前字词最后一轮朗读结束后到播放下一词（或进入核对）前的等待秒数；缺省 10 秒。"
+    },
     textbooks: {
       type: "object",
       required: ["chinese", "english"],
@@ -3166,6 +3224,8 @@ const vocabSettingsInputSchema = {
   properties: {
     dailyLimit: { type: "integer", minimum: 5, maximum: 100 },
     englishMode: { type: "string", enum: ["zh_to_en", "en_to_zh"] },
+    englishAutoWaitSeconds: { type: "integer", minimum: 3, maximum: 60 },
+    chineseAutoWaitSeconds: { type: "integer", minimum: 3, maximum: 60 },
     chineseTextbookId: anyOfNullable({ type: "integer", minimum: 1 }),
     englishTextbookId: anyOfNullable({ type: "integer", minimum: 1 })
   },
@@ -4877,9 +4937,9 @@ const paths = {
   "/api/attachments": {
     post: {
       tags: ["附件"],
-      summary: "上传题目图片",
+      summary: "上传正式题目图片",
       description:
-        "直接以图片二进制作为请求体。支持 JPG/PNG/WebP，单张不超过 8 MB；每道错题最多 6 张、合计 30 MB。原图只保存在本机，SQLite 仅存元数据。",
+        "直接以图片二进制作为请求体。支持 JPG/PNG/WebP，单张不超过 8 MB；每道错题最多 6 张、合计 30 MB。原图只保存在本机，SQLite 仅存元数据。通过本接口保存的图片固定为 assetRole=content，可作为正式题图或题目附件；OCR 自动切图只能由扫描流程以 ocr_evidence 保存，不能通过本接口上传或作为普通附件绑定。",
       operationId: "uploadAttachment",
       parameters: [
         {
@@ -4962,7 +5022,7 @@ const paths = {
       tags: ["附件"],
       summary: "删除未关联附件",
       description:
-        "只允许删除尚未绑定错题的附件。已绑定附件返回 409，需要先通过修改错题移除。删除会同时清理原图和裁剪派生文件。",
+        "只允许删除尚未绑定错题且未被题目来源、内容单元、派生记录或选项图片引用的附件。已绑定或仍被引用时返回 409，需要先解除引用。删除会同时清理原图和裁剪派生文件。",
       operationId: "deleteUnboundAttachment",
       parameters: [idParameter("附件编号")],
       responses: {
@@ -4976,7 +5036,7 @@ const paths = {
           }
         ),
         404: errorResponse("没有找到这张题目图片"),
-        409: errorResponse("图片已关联到错题")
+        409: errorResponse("图片已关联到错题或仍被题目结构引用")
       }
     }
   },
@@ -5106,7 +5166,11 @@ const paths = {
       responses: {
         200: jsonResponse("裁剪已保存", ref("Attachment")),
         400: errorResponse("裁剪参数无效或原图尺寸已变化"),
-        404: errorResponse("没有找到这张题目图片")
+        404: errorResponse("没有找到这张题目图片"),
+        409: errorResponse(
+          "OCR 来源证据只用于追溯，不能修改为题目裁剪图",
+          { error: "OCR 来源图不能修改题目裁剪图", code: "ATTACHMENT_NOT_CONTENT" }
+        )
       }
     },
     delete: {
@@ -5117,7 +5181,11 @@ const paths = {
       parameters: [idParameter("附件编号")],
       responses: {
         200: jsonResponse("已恢复原图", ref("Attachment")),
-        404: errorResponse("没有找到这张题目图片")
+        404: errorResponse("没有找到这张题目图片"),
+        409: errorResponse(
+          "OCR 来源证据只用于追溯，不能修改题目裁剪图",
+          { error: "OCR 来源图不能修改题目裁剪图", code: "ATTACHMENT_NOT_CONTENT" }
+        )
       }
     }
   }
@@ -7507,6 +7575,8 @@ Object.assign(paths, {
         200: jsonResponse("字词设置", ref("VocabSettings"), {
           dailyLimit: 25,
           englishMode: "zh_to_en",
+          englishAutoWaitSeconds: 10,
+          chineseAutoWaitSeconds: 10,
           textbooks: { chinese: null, english: null }
         })
       }
@@ -7515,12 +7585,14 @@ Object.assign(paths, {
       tags: ["字词"],
       summary: "更新字词复习设置",
       description:
-        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
+        "每日复习上限 5～100；该上限也用于单词训练营推荐日均新词量。英语听写模式 zh_to_en（默认）或 en_to_zh；英语与语文自动听写等待时间分别为 3～60 秒（默认 10 秒，仅影响当前孩子对应学科的自动播放）；可选语文/英语教材编号（null 清除，读取时回退第一本有词教材）。",
       operationId: "updateVocabSettings",
       requestBody: requestBody(ref("VocabSettingsInput"), {
         example: {
           dailyLimit: 30,
           englishMode: "en_to_zh",
+          englishAutoWaitSeconds: 10,
+          chineseAutoWaitSeconds: 10,
           chineseTextbookId: 1
         }
       }),
@@ -8707,7 +8779,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.34.0"
+  version = "0.37.0"
 } = {}) {
   return {
     openapi: "3.1.0",

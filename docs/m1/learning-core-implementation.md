@@ -1,9 +1,9 @@
 # M1 学习核心实现说明
 
 > 状态：数学/听写闭环、统一人工核对、复习实例重调度和家长每日学习明细后端已实现；`xiaoan-web` 的 `/parent/daily` 页面尚未开发，须先完成设计图确认
-> 日期：2026-12-24
-> 分支：`codex/fix-math-question-parts`
-> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
+> 日期：2026-12-25
+> 分支：`codex/configurable-chinese-dictation-wait`
+> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[ADR-0015](../../../xiaoan/docs/decisions/ADR-0015-english-dictation-auto-wait-setting.md)、[ADR-0016](../../../xiaoan/docs/decisions/ADR-0016-chinese-dictation-auto-wait-setting.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
 ## 1. 基线与复用决策
 
@@ -31,7 +31,7 @@
 | `src/learning/http.js` | 浏览器 API、每日明细路由、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33～v44 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式 |
+| `src/migrations.js` v33～v47 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45 增加当前孩子英语自动等待设置；v46 增加当前孩子语文自动等待设置；v47 区分正式题图和 OCR 来源证据 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
@@ -42,6 +42,7 @@
 | `test/learning-family-time.test.js` | 家庭时区日期与自然日边界 |
 | `test/learning-daily-detail.test.js` | 已提交事实、历史快照、分页、权限、更正和删除联动 |
 | `test/learning-daily-detail-http.test.js` | 三条家长只读接口、私有缓存、Agent 人工核对、日志最小化与不可用路径 |
+| `test/question-image-assets.test.js` | 正式题图与 OCR 证据隔离、裁剪/扫描限制、历史题面结构过滤、题目与家庭删除联动 |
 
 旧政策测试保留在 `test/learning-policy.test.js`，没有因新增测试而删除历史回归覆盖。
 
@@ -114,8 +115,45 @@ v44 新增：
   “1. 计算下面各题。”，也不能把题目级默认形式强制套用到所有混合小问；
 - 竖式只保存规范算式摘要、计算形式标记和受权原题图片，不转换文字坐标，也不声称
   识别学生纸上的竖式计算过程；
+
+v45～v46 新增：
+
+- `vocab_settings.english_auto_wait_seconds INTEGER NOT NULL DEFAULT 10`，
+  数据库约束只接受 `3–60` 的整数秒，语义是当前孩子英语自动听写中当前词最后
+  一轮朗读结束后到播放下一词（末词后进入核对）前的等待秒数；
+- `vocab_settings.chinese_auto_wait_seconds INTEGER NOT NULL DEFAULT 10`，
+  使用相同的 `3–60` 整数秒约束，语义是当前孩子语文自动听写中当前字词最后
+  一轮朗读结束后到播放下一词（末词后进入核对）前的等待秒数；
+- v45 与 v46 均为加法迁移，已有设置行升级后对应新列自动取 10 秒并保留原有
+  每日上限、英语模式、另一学科等待配置、教材选择及 `updated_at`，不改变历史听写证据；
+- `GET /api/vocab/settings` 返回该字段，`PUT /api/vocab/settings` 支持局部更新
+  并继续以认证上下文中的当前孩子为所有者；请求体中另一个 `studentId` 不生效；
+- `GET /api/vocab/settings` 同时返回 `englishAutoWaitSeconds` 与
+  `chineseAutoWaitSeconds`，`PUT` 可独立局部更新任一字段或同时更新两者；
+- OpenAPI 升为 `0.36.0`，声明两学科默认值、3–60 秒范围以及“仅当前孩子对应学科自动模式”；
+- 配置读取失败不阻断听写；学生端从下一场英语听写生效，当前会话不中途变速，
+  两遍朗读之间的固定短间隔、手动播放和另一学科设置均不受影响；
 - 历史 `vocab_review_events`、旧 `mastery_evidence` 和旧 `review_schedule` 不改写，不自动提升为新掌握；
 - 删除学习数据必须按家庭或孩子作用域执行：`deleteFamilyLearningData(familyId)` 用于家庭级删除，内部方法 `deleteFamilyStudentLearningData({ familyId, studentId })` 供后续硬删除孩子的同一流程调用；两者都在单事务内清理学习会话、任务、证据、掌握、复习实例、展示快照、已提交记录、更正、回执、页面/音频授权和听写设置，提交后仅在无其他引用时删除附件文件，并递增目标设备的 `cache_epoch` 与目标孩子的游标修订代次。按孩子删除不影响其他孩子，事务失败不会删除文件或留下部分清理。
+
+v47 新增：
+
+- `attachments.asset_role` 取值为 `content` 或 `ocr_evidence`，默认 `content`；
+  `content` 是上传或用户确认的正式题图/题目附件，`ocr_evidence` 是扫描流程生成的
+  OCR 来源切图；
+- 普通错题、列表、复习和仪表盘接口的 `attachments` 只返回 `content`；单题详情仅在
+  `ocrEvidence` 返回 `ocr_evidence`，且不暴露存储键或原始文件名；
+- OCR 证据不能绑定为普通附件、不能裁剪、不能作为新扫描原图，也不能进入题面内容
+  单元或选项图片；替换正式附件只处理 `content`，不会误删证据；
+- 数学任务快照只捕获 `asset_role='content' AND kind IN ('question','part')` 的图片。
+  竖式 OCR 自动切图不再冒充正式题图；若需保留竖式排版，必须上传或明确确认正式题图；
+- 被来源、内容单元、派生记录或选项图片引用的未绑定扫描原图受 24 小时 TTL 清理保护，
+  直接删除返回 409；
+- v47 保守回填已确认导入候选中可验证的旧 `scan-<candidateNo>.png` 切图，并清理其
+  在文字/图片派生结构中的引用，不改写任何历史学习快照；
+- OpenAPI 升为 `0.37.0`，`Attachment.assetRole`、单题详情的 `ocrEvidence` 与
+  `imageDerivations` 不含 `storageKey` 均有契约约束；
+- 删除题目、孩子或家庭时，正式题图和 OCR 证据元数据、文件及后续缓存均联动清理。
 
 ## 3. 政策与证据
 
@@ -135,6 +173,11 @@ v44 新增：
 
 ### 3.2 英语单词与语文词语听写
 
+- 英语和语文自动听写的题间等待分别读取
+  `vocab_settings.english_auto_wait_seconds` 与
+  `vocab_settings.chinese_auto_wait_seconds`（各自默认 10 秒、范围 3–60 秒），
+  只归属于当前认证孩子；同家庭不同孩子和跨家庭互不影响。两个值彼此独立，
+  不进入掌握政策、复习调度或每日明细；
 - 新策略只接受 `typed` 和统一的 `manual_check`；`paper_self_check`、`trusted_review` 仅保留给历史 `m1-v2.0` 会话恢复，新会话提交时明确返回 `LEARNING_ANSWER_MODE_RETIRED`；
 - 英语 `typed` 由服务端确定性比对，无提示且答案未揭示时是 `verified` 独立证据；
 - 语文 `typed` 可能受输入法联想影响，按 `manual_check / self_reported` 处理，不得伪装成确定性验证；
@@ -161,6 +204,10 @@ v44 新增：
 
 ### 3.4 旧版 Web 听写复习队列修正
 
+- `/api/vocab/settings` 增加当前孩子的 `englishAutoWaitSeconds` 与
+  `chineseAutoWaitSeconds` 读写：各自默认 10 秒，只接受 3–60 整数，更新任一字段
+  或其他设置时保留未提交字段的原值；请求体中的 `studentId` 不参与定位，
+  不能读写其他孩子或家庭的设置；
 - 旧版听写浏览器链路继续使用 `/api/vocab/review/today`、`/api/vocab/items`、`/api/vocab/dictation` 和 `POST /api/vocab/reviews`，不迁移或改写历史 `vocab_review_events`；
 - `GET /api/vocab/items` 新增 `due=true` 筛选：只返回 `status=active`、已学且 `due_at <= 当前自然日` 的条目；不带 `due` 时保留原查询行为供管理和兼容调用方使用；
 - `GET /api/vocab/dictation?scope=review&status=active` 只从当日到期且已学的条目生成队列；`status=mastered` 仍用于查看已掌握分类；
@@ -260,8 +307,10 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
   返回 401，跨家庭/孩子或错误任务引用统一返回 404；
 - 只返回快照捕获的 JPEG、PNG 或 WebP 原/裁剪图片，不接受外部 URL 或存储路径；
 - 仅捕获 `question / part` 图片，不把 `answer` 学生作答或 `draft` 录题来源图当成
-  题面；图片可能是 OCR 保存的原题区域，也可能是题目中的示意图或关键图形；
-- 题目文字始终保留；有原题图片时作为“原题图片（OCR 来源或示意图）”补充展示，
+  题面；只有 `assetRole=content` 的上传或确认图片可以进入快照，OCR 自动切图以
+  `ocr_evidence` 只作来源追溯，不进入任务快照；
+- 题目文字始终保留；有正式题图或示意图时作为“题目图片（上传的题图或题目中的示意图）”
+  补充展示，
   没有图片的纯文字题不渲染图片区，也不把图片当作所有题目的唯一载体；
 - 响应使用 `Cache-Control: private, no-store, no-transform`、`same-origin` 和
   `nosniff`；浏览器以家庭会话下载后生成临时对象地址，任务切换或离开页面时撤销；
@@ -281,7 +330,8 @@ GET /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
 - 计算题的领域结构是“公共题干 + 有序小问”。同一题组可有多个计算小问；竖式、
   横式、脱式属于小问的计算形式，题目级 `calculationLayout` 只能作为旧数据或同构
   题组的默认值。编辑器、扫描确认、题库详情和练习页统一使用小问字段；若任一
-  小问要求竖式，OCR 导入也会保留“答案/演算图片”附件，但不据此声称识别了学生
+  小问要求竖式，只有用户上传或确认的正式题图才会作为 `attachments` 保存和展示；
+  OCR 自动切图保留在 `ocrEvidence`，不冒充正式题图，也不据此声称识别了学生
   手写竖式过程。
 
 ## 5. Agent 内部契约
@@ -472,10 +522,14 @@ If-None-Match: "<last-etag>"   # 可选
 
 ## 7. 迁移、回滚与上线
 
-- 当前 schema 为 v44，v33～v44 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
+- 当前 schema 为 v47，v33～v47 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
 - v43 为既有证据补建只读明细记录，缺失历史快照显式标记 `unavailable`，不回填当前题库内容；
 - v44 只新增 `mistake_parts.calculation_layout`，旧行保持 `NULL`；旧任务继续按
   原快照或题目级兼容值展示，不批量回填，也不影响旧题掌握状态；
+- v45 只新增 `vocab_settings.english_auto_wait_seconds`，旧行默认 10 秒；旧客户端
+  忽略新增响应字段仍可使用，回滚镜像不删除该列，重新升级前仍须核对迁移校验和；
+- v46 只新增 `vocab_settings.chinese_auto_wait_seconds`，旧行默认 10 秒，并保留
+  v45 英语配置；旧客户端忽略新增响应字段仍可使用，回滚镜像不删除该列；
 - 迁移前沿用仓库一致性备份；生产数据升级后若回滚镜像，旧服务必须能够忽略新表；
 - 新学习链路应先灰度和影子验证，不与旧复习接口同时为同一事件写掌握；
 - 一旦新会话开始产生生产证据，回滚前必须停止相关写入并备份当前数据库；回滚镜像不会删除 v43/v44 表，但重新升级前必须确认迁移校验和一致；
@@ -485,13 +539,14 @@ If-None-Match: "<last-etag>"   # 可选
 
 本轮验证：
 
-- `pnpm test`：483/483 通过；
-- 受影响核心测试：`learning-family-time` / `learning-core-v3` 10/10、`learning-daily-detail` 10/10、`learning-daily-detail-http` 2/2、`migrations` 含 v43→v44 加法升级、`question-basic-types` 含混合计算形式与修订重置、`question-intake-ocr-agent` 含竖式图片保留、`api-docs` 3/3；
+- `pnpm test`：490/490 通过；
+- 本轮受影响测试：`vocab-api` 覆盖两学科默认值、3–60 边界、非法值、局部更新、学科独立和保留其他设置；`multi-family-child-context-http` 覆盖同家庭两个孩子和跨家庭隔离并忽略伪造 `studentId`；`migrations` 覆盖 v44→v45 英语默认 10 秒及 v45→v46 语文默认 10 秒、保留原值和数据库约束；`api-docs` 覆盖 OpenAPI `0.36.0` 和两字段范围；
+- 既有学习核心回归继续通过：`learning-family-time`、`learning-core-v3`、`learning-daily-detail`、`learning-daily-detail-http`、`learning-dictation-plan`、`question-basic-types`、`question-intake-ocr-agent`；
 - 受影响源文件 `node --check` 与 `git diff --check` 通过；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
 - 页面测试覆盖：不透明 `page_id` 同状态复用、48,000 字节/极性/无压缩、ETag 与 304、跨设备/跨家庭拒绝、提示后旧页面 `409`、完成后失效、过期 `410`、设备吊销 `403`、数学/英语/语文安全快照不含答案，以及 v33→v34 加法迁移。
 - 每日明细测试覆盖：只记录已提交事实、正确复习离队后保留历史、跨时区自然日冻结、数学题面/附件快照、题库更新不改历史、旧记录 `snapshotStatus=unavailable`、稳定游标冻结与拒绝非法作用域、系统更正追加事实、家庭/孩子/管理员权限边界、日志最小化、家庭删除联动，以及按孩子删除的单事务回滚、跨孩子隔离、共享附件引用保护和缓存/游标失效。
-- 数学任务展示测试覆盖：小问按 `partNo` 冻结、标准答案/学生答案/提示/解析不进入展示快照、题库后续编辑不改当前任务、旧 schema v1 任务只做不落库的兼容展示，以及页面安全题面包含全部小问。
+- 数学任务展示测试覆盖：小问按 `partNo` 冻结、标准答案/学生答案/提示/解析不进入展示快照、题库后续编辑不改当前任务、旧 schema v1 任务只做不落库的兼容展示、页面安全题面包含全部小问，以及数学错题、复习和家长每日明细不纳入 OCR 来源证据。
 
 ## 9. 后续联调清单
 

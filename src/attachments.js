@@ -7,6 +7,24 @@ export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MISTAKE = 6;
 export const MAX_ATTACHMENTS_TOTAL_BYTES = 30 * 1024 * 1024;
 export const UNBOUND_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000;
+export const ATTACHMENT_ASSET_ROLE = Object.freeze({
+  CONTENT: "content",
+  OCR_EVIDENCE: "ocr_evidence"
+});
+
+export function normalizeAttachmentAssetRole(
+  value,
+  fallback = ATTACHMENT_ASSET_ROLE.CONTENT
+) {
+  const role = String(value || fallback).trim();
+  if (!Object.values(ATTACHMENT_ASSET_ROLE).includes(role)) {
+    throw new LearningValidationError(
+      "INVALID_ATTACHMENT_ASSET_ROLE",
+      "图片内容角色无效"
+    );
+  }
+  return role;
+}
 
 const PNG_SIGNATURE = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a

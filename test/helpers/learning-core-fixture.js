@@ -296,7 +296,8 @@ export function addQuestionAttachment(
   fixture,
   mistakeId,
   buffer = makeTinyPng(),
-  kind = "question"
+  kind = "question",
+  { assetRole = "content" } = {}
 ) {
   const saved = fixture.attachmentStore.save(buffer, {
     declaredMime: "image/png",
@@ -306,7 +307,8 @@ export function addQuestionAttachment(
   const attachment = fixture.repository.insertAttachment({
     ...saved,
     mistakeId,
-    familyId: fixture.family.id
+    familyId: fixture.family.id,
+    assetRole
   });
   return { attachment, saved };
 }

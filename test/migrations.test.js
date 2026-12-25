@@ -126,7 +126,7 @@ function createLegacyDatabase(filePath) {
 test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   const repository = new LearningRepository();
 
-  assert.equal(repository.getSchemaVersion(), 44);
+    assert.equal(repository.getSchemaVersion(), 47);
   assert.equal(repository.lastBackupPath, null);
   assert.equal(repository.getStudent().name, "六年级同学");
   assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -184,7 +184,10 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
       "vocab_training_plan_modes",
       "m1_dictation_flow",
       "m1_daily_learning_detail",
-      "mistake_part_calculation_layout"
+      "mistake_part_calculation_layout",
+      "vocab_english_auto_wait_seconds",
+      "vocab_chinese_auto_wait_seconds",
+      "question_attachment_asset_roles"
     ]
   );
   assert.equal(migrations[0].checksum.length, 64);
@@ -231,9 +234,12 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   assert.equal(migrations[41].checksum.length, 64);
   assert.equal(migrations[42].checksum.length, 64);
   assert.equal(migrations[43].checksum.length, 64);
+  assert.equal(migrations[44].checksum.length, 64);
+  assert.equal(migrations[45].checksum.length, 64);
+  assert.equal(migrations[46].checksum.length, 64);
   assert.equal(
     Number(repository.db.prepare("PRAGMA user_version").get().user_version),
-    44
+    47
   );
 
   for (const table of [
@@ -334,7 +340,7 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     createLegacyDatabase(databasePath);
 
     const repository = new LearningRepository(databasePath);
-    assert.equal(repository.getSchemaVersion(), 44);
+  assert.equal(repository.getSchemaVersion(), 47);
     assert.ok(repository.lastBackupPath);
     assert.equal(fs.existsSync(repository.lastBackupPath), true);
     assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -385,13 +391,13 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     repository.close();
     const reopened = new LearningRepository(databasePath);
     assert.equal(reopened.lastBackupPath, null);
-    assert.equal(reopened.getSchemaVersion(), 44);
+    assert.equal(reopened.getSchemaVersion(), 47);
     assert.equal(reopened.listMistakes().length, 1);
     assert.equal(
       reopened.db
         .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
         .get().count,
-      44
+      47
     );
 
     try {
@@ -468,8 +474,8 @@ test("已有 v1 数据库可以增量升级到最新版本", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 1);
-  assert.equal(result.toVersion, 44);
-  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  assert.equal(result.toVersion, 47);
+  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
   assert.equal(
     db
       .prepare(
@@ -493,7 +499,7 @@ test("已有训练计划升级到最新版本后默认保留按完成天数模�
   ).run(timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
+  assert.equal(result.toVersion, 47);
   const plan = db
     .prepare(
       `SELECT plan_mode, daily_new_count, duration_days
@@ -513,8 +519,8 @@ test("已有 v2 数据库可以增量升级到最新数据模型", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 2);
-  assert.equal(result.toVersion, 44);
-  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  assert.equal(result.toVersion, 47);
+  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
   const toolColumns = new Set(
     db
       .prepare('PRAGMA table_info("tool_calls")')
@@ -540,8 +546,8 @@ test("已有 v3 数据库可以增量升级到最新数据模型", () => {
   assert.equal(getSchemaVersion(db), 3);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
-  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  assert.equal(result.toVersion, 47);
+  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
   const mistakeColumns = new Set(
     db
       .prepare('PRAGMA table_info("mistakes")')
@@ -566,8 +572,8 @@ test("已有 v4 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 4);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
-  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  assert.equal(result.toVersion, 47);
+  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
   assert.equal(
     db
       .prepare(
@@ -585,8 +591,8 @@ test("已有 v5 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 5);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
-  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  assert.equal(result.toVersion, 47);
+  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
   assert.equal(
     db
       .prepare(
@@ -612,8 +618,8 @@ test("已有 v6 数据库可以增量升级到 v9 掌握证据模型", () => {
   assert.equal(getSchemaVersion(db), 6);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
-  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]);
+  assert.equal(result.toVersion, 47);
+  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
   assert.equal(
     db
       .prepare(
@@ -716,7 +722,7 @@ test("v7 零作答旧题升级后补齐掌握证据且不重复回填", () => {
   );
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
+  assert.equal(result.toVersion, 47);
   const zeroEvidence = db
     .prepare(
       `SELECT evidence_type, attempt_id, previous_status, next_status
@@ -864,7 +870,7 @@ test("v30 回填旧导入批次的家庭与孩子归属，并按孩子隔离幂�
   ).run(scanA, timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 44);
+  assert.equal(result.toVersion, 47);
   const batch = db
     .prepare(
       `SELECT family_id, student_id FROM question_scan_import_batches
@@ -1096,7 +1102,9 @@ test("v43 旧小问升级到 v44 只增加可选计算形式且不回填旧数�
       ) VALUES (?, 1, '（1）', '356 + 128', '整数加法', ?, ?)`
     ).run(mistakeId, timestamp, timestamp);
 
-    const result = migrateDatabase(db);
+    const result = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 44)
+    });
     assert.equal(result.fromVersion, 43);
     assert.equal(result.toVersion, 44);
     assert.deepEqual(result.appliedVersions, [44]);
@@ -1142,8 +1150,502 @@ test("v43 旧小问升级到 v44 只增加可选计算形式且不回填旧数�
           .run(mistakeId),
       /CHECK constraint failed/
     );
-    const rerun = migrateDatabase(db);
+    const rerun = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 44)
+    });
     assert.deepEqual(rerun.appliedVersions, []);
+  } finally {
+    db.close();
+  }
+});
+
+test("v44 旧字词设置升级到 v45 默认英语自动等待 10 秒并保留原值", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 44)
+    });
+    assert.equal(getSchemaVersion(db), 44);
+
+    const timestamp = "2026-12-24T00:00:00.000Z";
+    const studentId = Number(
+      db.prepare("SELECT id FROM students ORDER BY id LIMIT 1").get().id
+    );
+    db.prepare(
+      `INSERT INTO vocab_settings (
+        student_id, daily_limit, english_mode,
+        chinese_textbook_id, english_textbook_id, updated_at
+      ) VALUES (?, 10, 'en_to_zh', NULL, NULL, ?)`
+    ).run(studentId, timestamp);
+
+    const result = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 45)
+    });
+    assert.equal(result.fromVersion, 44);
+    assert.equal(result.toVersion, 45);
+    assert.deepEqual(result.appliedVersions, [45]);
+    assert.equal(getSchemaVersion(db), 45);
+
+    const columns = new Set(
+      db
+        .prepare('PRAGMA table_info("vocab_settings")')
+        .all()
+        .map((column) => column.name)
+    );
+    assert.equal(columns.has("english_auto_wait_seconds"), true);
+    const migrated = db
+      .prepare(
+        `SELECT daily_limit, english_mode, english_auto_wait_seconds,
+                updated_at
+         FROM vocab_settings WHERE student_id = ?`
+      )
+      .get(studentId);
+    assert.equal(migrated.daily_limit, 10);
+    assert.equal(migrated.english_mode, "en_to_zh");
+    assert.equal(migrated.english_auto_wait_seconds, 10);
+    assert.equal(migrated.updated_at, timestamp);
+
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE vocab_settings SET english_auto_wait_seconds = 2 WHERE student_id = ?"
+          )
+          .run(studentId),
+      /CHECK constraint failed/
+    );
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE vocab_settings SET english_auto_wait_seconds = 61 WHERE student_id = ?"
+          )
+          .run(studentId),
+      /CHECK constraint failed/
+    );
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE vocab_settings SET english_auto_wait_seconds = 3 WHERE student_id = ?"
+        )
+        .run(studentId)
+    );
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE vocab_settings SET english_auto_wait_seconds = 60 WHERE student_id = ?"
+        )
+        .run(studentId)
+    );
+
+    const rerun = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 45)
+    });
+    assert.deepEqual(rerun.appliedVersions, []);
+  } finally {
+    db.close();
+  }
+});
+
+test("v45 旧字词设置升级到 v46 默认语文自动等待 10 秒并保留英语配置", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 45)
+    });
+    assert.equal(getSchemaVersion(db), 45);
+
+    const timestamp = "2026-12-25T00:00:00.000Z";
+    const studentId = Number(
+      db.prepare("SELECT id FROM students ORDER BY id LIMIT 1").get().id
+    );
+    db.prepare(
+      `INSERT INTO vocab_settings (
+        student_id, daily_limit, english_mode, english_auto_wait_seconds,
+        chinese_textbook_id, english_textbook_id, updated_at
+      ) VALUES (?, 10, 'en_to_zh', 18, NULL, NULL, ?)`
+    ).run(studentId, timestamp);
+
+    const result = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 46)
+    });
+    assert.equal(result.fromVersion, 45);
+    assert.equal(result.toVersion, 46);
+    assert.deepEqual(result.appliedVersions, [46]);
+    assert.equal(getSchemaVersion(db), 46);
+
+    const columns = new Set(
+      db
+        .prepare('PRAGMA table_info("vocab_settings")')
+        .all()
+        .map((column) => column.name)
+    );
+    assert.equal(columns.has("chinese_auto_wait_seconds"), true);
+    const migrated = db
+      .prepare(
+        `SELECT daily_limit, english_mode, english_auto_wait_seconds,
+                chinese_auto_wait_seconds, updated_at
+         FROM vocab_settings WHERE student_id = ?`
+      )
+      .get(studentId);
+    assert.equal(migrated.daily_limit, 10);
+    assert.equal(migrated.english_mode, "en_to_zh");
+    assert.equal(migrated.english_auto_wait_seconds, 18);
+    assert.equal(migrated.chinese_auto_wait_seconds, 10);
+    assert.equal(migrated.updated_at, timestamp);
+
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE vocab_settings SET chinese_auto_wait_seconds = 2 WHERE student_id = ?"
+          )
+          .run(studentId),
+      /CHECK constraint failed/
+    );
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE vocab_settings SET chinese_auto_wait_seconds = 61 WHERE student_id = ?"
+          )
+          .run(studentId),
+      /CHECK constraint failed/
+    );
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE vocab_settings SET chinese_auto_wait_seconds = 3 WHERE student_id = ?"
+        )
+        .run(studentId)
+    );
+    assert.doesNotThrow(() =>
+      db
+        .prepare(
+          "UPDATE vocab_settings SET chinese_auto_wait_seconds = 60 WHERE student_id = ?"
+        )
+        .run(studentId)
+    );
+
+    const rerun = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 46)
+    });
+    assert.deepEqual(rerun.appliedVersions, []);
+  } finally {
+    db.close();
+  }
+});
+
+test("v46 旧扫描切图升级到 v47 时标记为 OCR 证据并保留历史快照", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 46)
+    });
+    assert.equal(getSchemaVersion(db), 46);
+
+    const familyId = Number(
+      db.prepare("SELECT id FROM families ORDER BY id LIMIT 1").get().id
+    );
+    const studentId = Number(
+      db.prepare("SELECT id FROM students ORDER BY id LIMIT 1").get().id
+    );
+    const insertMistake = db.prepare(
+      `INSERT INTO mistakes (
+         student_id, subject, question, correct_answer, knowledge_point,
+         error_type, hint, created_at, updated_at
+       ) VALUES (?, 'math', ?, ?, '分数', '计算错误', '', ?, ?)`
+    );
+    const scannedMistakeId = Number(
+      insertMistake.run(
+        studentId,
+        "1/2 + 1/2 等于多少？",
+        "1",
+        "2026-12-25T00:00:00.000Z",
+        "2026-12-25T00:00:00.000Z"
+      ).lastInsertRowid
+    );
+    const uploadedMistakeId = Number(
+      insertMistake.run(
+        studentId,
+        "求下图阴影面积。",
+        "8",
+        "2026-12-25T00:00:00.000Z",
+        "2026-12-25T00:00:00.000Z"
+      ).lastInsertRowid
+    );
+    const scanTaskId = Number(
+      db
+        .prepare(
+          `INSERT INTO question_scan_tasks (
+             student_id, subject, created_at, updated_at, expires_at
+           ) VALUES (?, 'math', ?, ?, ?)`
+        )
+        .run(
+          studentId,
+          "2026-12-25T00:00:00.000Z",
+          "2026-12-25T00:02:00.000Z",
+          "2026-12-26T00:00:00.000Z"
+        ).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO question_scan_candidates (
+         scan_task_id, candidate_no, analysis_status, review_status,
+         imported_question_id, imported_at, created_at, updated_at
+       ) VALUES (?, 1, 'succeeded', 'confirmed', ?, ?, ?, ?)`
+    ).run(
+      scanTaskId,
+      scannedMistakeId,
+      "2026-12-25T00:02:00.000Z",
+      "2026-12-25T00:00:00.000Z",
+      "2026-12-25T00:02:00.000Z"
+    );
+
+    const insertAttachment = db.prepare(
+      `INSERT INTO attachments (
+         mistake_id, family_id, kind, storage_key, mime_type, byte_size,
+         width, height, sha256, original_name, created_at
+       ) VALUES (?, ?, ?, ?, 'image/png', 128, 20, 10, ?, ?, ?)`
+    );
+    const sha256 = "a".repeat(64);
+    const insertImage = ({
+      mistakeId,
+      kind = "question",
+      storageKey,
+      name,
+      createdAt = "2026-12-25T00:01:00.000Z"
+    }) =>
+      Number(
+        insertAttachment.run(
+          mistakeId,
+          familyId,
+          kind,
+          storageKey,
+          sha256,
+          name,
+          createdAt
+        ).lastInsertRowid
+      );
+    const ocrQuestionAttachmentId = insertImage({
+      mistakeId: scannedMistakeId,
+      storageKey: "00000000-0000-4000-8000-000000000001.png",
+      name: "scan-1.png"
+    });
+    const ocrAnswerAttachmentId = insertImage({
+      mistakeId: scannedMistakeId,
+      kind: "answer",
+      storageKey: "00000000-0000-4000-8000-000000000002.png",
+      name: "scan-1.png",
+      createdAt: "2026-12-25T00:01:01.000Z"
+    });
+    const contentAttachmentId = insertImage({
+      mistakeId: scannedMistakeId,
+      storageKey: "00000000-0000-4000-8000-000000000003.png",
+      name: "diagram.png"
+    });
+    const uploadedAttachmentId = insertImage({
+      mistakeId: uploadedMistakeId,
+      storageKey: "00000000-0000-4000-8000-000000000004.png",
+      name: "photo.png"
+    });
+    const decoyAttachmentId = insertImage({
+      mistakeId: uploadedMistakeId,
+      storageKey: "00000000-0000-4000-8000-000000000005.png",
+      name: "scan-1.png"
+    });
+
+    const insertDerivation = db.prepare(
+      `INSERT INTO question_image_derivations (
+         question_id, attachment_id, derivation_type, storage_key,
+         region_json, created_at
+       ) VALUES (?, ?, 'original', ?, '{}', ?)`
+    );
+    for (const [questionId, attachmentId, storageKey] of [
+      [
+        scannedMistakeId,
+        ocrQuestionAttachmentId,
+        "00000000-0000-4000-8000-000000000001.png"
+      ],
+      [
+        scannedMistakeId,
+        ocrAnswerAttachmentId,
+        "00000000-0000-4000-8000-000000000002.png"
+      ],
+      [
+        scannedMistakeId,
+        contentAttachmentId,
+        "00000000-0000-4000-8000-000000000003.png"
+      ],
+      [
+        uploadedMistakeId,
+        uploadedAttachmentId,
+        "00000000-0000-4000-8000-000000000004.png"
+      ]
+    ]) {
+      insertDerivation.run(
+        questionId,
+        attachmentId,
+        storageKey,
+        "2026-12-25T00:01:00.000Z"
+      );
+    }
+    const insertUnit = db.prepare(
+      `INSERT INTO question_content_units (
+         question_id, position, unit_type, text_content, attachment_id,
+         region_json, source, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, '{}', 'legacy', ?, ?)`
+    );
+    insertUnit.run(
+      scannedMistakeId,
+      1,
+      "text",
+      "1/2 + 1/2 等于多少？",
+      null,
+      "2026-12-25T00:00:00.000Z",
+      "2026-12-25T00:00:00.000Z"
+    );
+    insertUnit.run(
+      scannedMistakeId,
+      2,
+      "image",
+      "",
+      ocrQuestionAttachmentId,
+      "2026-12-25T00:01:00.000Z",
+      "2026-12-25T00:01:00.000Z"
+    );
+    insertUnit.run(
+      scannedMistakeId,
+      3,
+      "image",
+      "",
+      contentAttachmentId,
+      "2026-12-25T00:01:00.000Z",
+      "2026-12-25T00:01:00.000Z"
+    );
+
+    db.prepare(
+      `INSERT INTO learning_sessions (
+         id, family_id, student_id, kind, subject, status, policy_version,
+         created_by_source, created_at, updated_at, expires_at
+       ) VALUES (
+         'ses_migration_legacy', ?, ?, 'math', 'math', 'completed',
+         'm1-v2.0', 'web', ?, ?, ?
+       )`
+    ).run(
+      familyId,
+      studentId,
+      "2026-12-25T00:00:00.000Z",
+      "2026-12-25T00:01:00.000Z",
+      "2026-12-25T00:15:00.000Z"
+    );
+    db.prepare(
+      `INSERT INTO learning_tasks (
+         id, session_id, family_id, student_id, position, task_kind,
+         content_type, content_id, status, created_at
+       ) VALUES (
+         'task_migration_legacy', 'ses_migration_legacy', ?, ?,
+         0, 'math_repair', 'mistake', ?, 'completed', ?
+       )`
+    ).run(
+      familyId,
+      studentId,
+      scannedMistakeId,
+      "2026-12-25T00:00:00.000Z"
+    );
+    db.prepare(
+      `INSERT INTO learning_task_snapshots (
+         task_id, family_id, student_id, session_id, subject, task_kind,
+         content_type, content_id, snapshot_status, snapshot_json, created_at
+       ) VALUES (
+         'task_migration_legacy', ?, ?, 'ses_migration_legacy', 'math',
+         'math_repair', 'mistake', ?, 'available', ?, ?
+       )`
+    ).run(
+      familyId,
+      studentId,
+      scannedMistakeId,
+      JSON.stringify({ schemaVersion: 2 }),
+      "2026-12-25T00:00:00.000Z"
+    );
+    db.prepare(
+      `INSERT INTO learning_snapshot_assets (
+         asset_ref, family_id, student_id, snapshot_task_id, storage_key,
+         mime_type, alt_text, sort_order, created_at
+       ) VALUES (?, ?, ?, 'task_migration_legacy', ?, 'image/png', ?, 1, ?)`
+    ).run(
+      "asset_migration_legacy",
+      familyId,
+      studentId,
+      "00000000-0000-4000-8000-000000000001.png",
+      "历史快照 1",
+      "2026-12-25T00:00:00.000Z"
+    );
+
+    const result = migrateDatabase(db);
+    assert.equal(result.fromVersion, 46);
+    assert.equal(result.toVersion, 47);
+    assert.deepEqual(result.appliedVersions, [47]);
+    assert.equal(getSchemaVersion(db), 47);
+
+    const roles = new Map(
+      db
+        .prepare("SELECT id, asset_role FROM attachments")
+        .all()
+        .map((row) => [row.id, row.asset_role])
+    );
+    assert.equal(roles.get(ocrQuestionAttachmentId), "ocr_evidence");
+    assert.equal(roles.get(ocrAnswerAttachmentId), "ocr_evidence");
+    assert.equal(roles.get(contentAttachmentId), "content");
+    assert.equal(roles.get(uploadedAttachmentId), "content");
+    assert.equal(roles.get(decoyAttachmentId), "content");
+
+    assert.equal(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM question_image_derivations
+           WHERE attachment_id IN (?, ?)`
+        )
+        .get(ocrQuestionAttachmentId, ocrAnswerAttachmentId).count,
+      0
+    );
+    assert.equal(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM question_image_derivations
+           WHERE attachment_id = ?`
+        )
+        .get(contentAttachmentId).count,
+      1
+    );
+    assert.deepEqual(
+      db
+        .prepare(
+          `SELECT position
+           FROM question_content_units
+           WHERE question_id = ?
+           ORDER BY position`
+        )
+        .all(scannedMistakeId)
+        .map((row) => row.position),
+      [1, 3]
+    );
+    const historicalSnapshotAsset = db
+      .prepare(
+        `SELECT storage_key, alt_text
+         FROM learning_snapshot_assets
+         WHERE asset_ref = 'asset_migration_legacy'`
+      )
+      .get();
+    assert.equal(
+      historicalSnapshotAsset.storage_key,
+      "00000000-0000-4000-8000-000000000001.png"
+    );
+    assert.equal(historicalSnapshotAsset.alt_text, "历史快照 1");
   } finally {
     db.close();
   }

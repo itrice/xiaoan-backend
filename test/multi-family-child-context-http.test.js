@@ -214,6 +214,136 @@ test("家长可在家庭内切换当前孩子，学习数据与教材设置按�
   }
 });
 
+test("英语和语文自动听写等待时间按家庭和当前孩子隔离", async () => {
+  const server = await startServer({ prefix: "math-coach-dictation-wait-" });
+  const { baseUrl, databasePath } = server;
+  const token = server.tenantToken();
+  assert.ok(token);
+
+  try {
+    const familyB = await createFamilyB(databasePath);
+    const current = await requestJson(baseUrl, "/api/family/current-student", {
+      token
+    });
+    assert.equal(current.response.status, 200);
+    const childA1 = current.data.currentStudent;
+    const createChild = await requestJson(baseUrl, "/api/family/students", {
+      token,
+      method: "POST",
+      body: { name: "孩子 A2", grade: 5 }
+    });
+    assert.equal(createChild.response.status, 201);
+    const childA2 = createChild.data;
+
+    const defaultsA1 = await requestJson(baseUrl, "/api/vocab/settings", {
+      token
+    });
+    const defaultsB = await requestJson(baseUrl, "/api/vocab/settings", {
+      token: familyB.token
+    });
+    assert.equal(defaultsA1.data.englishAutoWaitSeconds, 10);
+    assert.equal(defaultsA1.data.chineseAutoWaitSeconds, 10);
+    assert.equal(defaultsB.data.englishAutoWaitSeconds, 10);
+    assert.equal(defaultsB.data.chineseAutoWaitSeconds, 10);
+
+    const updatedA1 = await requestJson(baseUrl, "/api/vocab/settings", {
+      token,
+      method: "PUT",
+      body: { englishAutoWaitSeconds: 7 }
+    });
+    assert.equal(updatedA1.response.status, 200);
+    assert.equal(updatedA1.data.englishAutoWaitSeconds, 7);
+    assert.equal(updatedA1.data.chineseAutoWaitSeconds, 10);
+    const updatedChineseA1 = await requestJson(
+      baseUrl,
+      "/api/vocab/settings",
+      {
+        token,
+        method: "PUT",
+        body: { chineseAutoWaitSeconds: 9 }
+      }
+    );
+    assert.equal(updatedChineseA1.response.status, 200);
+    assert.equal(updatedChineseA1.data.englishAutoWaitSeconds, 7);
+    assert.equal(updatedChineseA1.data.chineseAutoWaitSeconds, 9);
+
+    await requestJson(baseUrl, "/api/family/current-student", {
+      token,
+      method: "PUT",
+      body: { studentId: childA2.id }
+    });
+    const updatedA2 = await requestJson(baseUrl, "/api/vocab/settings", {
+      token,
+      method: "PUT",
+      body: {
+        englishAutoWaitSeconds: 15,
+        chineseAutoWaitSeconds: 16
+      }
+    });
+    assert.equal(updatedA2.response.status, 200);
+    assert.equal(updatedA2.data.englishAutoWaitSeconds, 15);
+    assert.equal(updatedA2.data.chineseAutoWaitSeconds, 16);
+
+    const updatedB = await requestJson(baseUrl, "/api/vocab/settings", {
+      token: familyB.token,
+      method: "PUT",
+      body: {
+        englishAutoWaitSeconds: 30,
+        chineseAutoWaitSeconds: 31
+      }
+    });
+    assert.equal(updatedB.response.status, 200);
+    assert.equal(updatedB.data.englishAutoWaitSeconds, 30);
+    assert.equal(updatedB.data.chineseAutoWaitSeconds, 31);
+
+    await requestJson(baseUrl, "/api/family/current-student", {
+      token,
+      method: "PUT",
+      body: { studentId: childA1.id }
+    });
+    const rereadA1 = await requestJson(baseUrl, "/api/vocab/settings", {
+      token
+    });
+    assert.equal(rereadA1.data.englishAutoWaitSeconds, 7);
+    assert.equal(rereadA1.data.chineseAutoWaitSeconds, 9);
+
+    const ignoredOtherStudent = await requestJson(
+      baseUrl,
+      "/api/vocab/settings",
+      {
+        token,
+        method: "PUT",
+        body: {
+          studentId: familyB.studentId,
+          englishAutoWaitSeconds: 5,
+          chineseAutoWaitSeconds: 6
+        }
+      }
+    );
+    assert.equal(ignoredOtherStudent.response.status, 200);
+    assert.equal(ignoredOtherStudent.data.englishAutoWaitSeconds, 5);
+    assert.equal(ignoredOtherStudent.data.chineseAutoWaitSeconds, 6);
+    const rereadB = await requestJson(baseUrl, "/api/vocab/settings", {
+      token: familyB.token
+    });
+    assert.equal(rereadB.data.englishAutoWaitSeconds, 30);
+    assert.equal(rereadB.data.chineseAutoWaitSeconds, 31);
+
+    await requestJson(baseUrl, "/api/family/current-student", {
+      token,
+      method: "PUT",
+      body: { studentId: childA2.id }
+    });
+    const rereadA2 = await requestJson(baseUrl, "/api/vocab/settings", {
+      token
+    });
+    assert.equal(rereadA2.data.englishAutoWaitSeconds, 15);
+    assert.equal(rereadA2.data.chineseAutoWaitSeconds, 16);
+  } finally {
+    await stopServer(server.child);
+  }
+});
+
 test("孩子×学科教材、跨年级确认、切换只影响目标孩子并保留历史报告快照", async () => {
   const server = await startServer({ prefix: "math-coach-child-books-" });
   const { baseUrl, databasePath } = server;

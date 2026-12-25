@@ -675,9 +675,15 @@ test("OCR 导入多道计算题会创建题组并保存竖式演算图片", asyn
         withSolution.correctAnswer,
         question.question.includes("324") ? "54" : "1000"
       );
+      assert.equal(question.attachments.length, 0);
       assert.deepEqual(
-        new Set(question.attachments.map((item) => item.kind)),
+        new Set(withSolution.ocrEvidence.map((item) => item.kind)),
         new Set(["question", "answer"])
+      );
+      assert.ok(
+        withSolution.ocrEvidence.every(
+          (item) => item.assetRole === "ocr_evidence"
+        )
       );
     }
   } finally {
