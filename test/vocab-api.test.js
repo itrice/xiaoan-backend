@@ -166,12 +166,13 @@ async function api(server, pathname, { method = "GET", body } = {}) {
   return { status: response.status, data: await response.json() };
 }
 
-test("字词设置默认每日 25 条、默认中译英并校验范围", async () => {
+test("字词设置默认自动等待 10 秒并按当前孩子校验和保存", async () => {
   await withVocabServer(async (server) => {
     const defaults = await api(server, "/api/vocab/settings");
     assert.equal(defaults.status, 200);
     assert.equal(defaults.data.dailyLimit, 25);
     assert.equal(defaults.data.englishMode, "zh_to_en");
+    assert.equal(defaults.data.englishAutoWaitSeconds, 10);
 
     assert.equal(
       (await api(server, "/api/vocab/settings", { method: "PUT", body: {} }))
@@ -194,6 +195,20 @@ test("字词设置默认每日 25 条、默认中译英并校验范围", async (
       ).status,
       400
     );
+    for (const englishAutoWaitSeconds of [
+      0,
+      2,
+      61,
+      3.5,
+      "abc",
+      null
+    ]) {
+      const invalid = await api(server, "/api/vocab/settings", {
+        method: "PUT",
+        body: { englishAutoWaitSeconds }
+      });
+      assert.equal(invalid.status, 400);
+    }
 
     const updated = await api(server, "/api/vocab/settings", {
       method: "PUT",
@@ -202,6 +217,16 @@ test("字词设置默认每日 25 条、默认中译英并校验范围", async (
     assert.equal(updated.status, 200);
     assert.equal(updated.data.dailyLimit, 10);
     assert.equal(updated.data.englishMode, "zh_to_en");
+    assert.equal(updated.data.englishAutoWaitSeconds, 10);
+
+    const waitUpdated = await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishAutoWaitSeconds: 15 }
+    });
+    assert.equal(waitUpdated.status, 200);
+    assert.equal(waitUpdated.data.dailyLimit, 10);
+    assert.equal(waitUpdated.data.englishMode, "zh_to_en");
+    assert.equal(waitUpdated.data.englishAutoWaitSeconds, 15);
 
     const modeUpdated = await api(server, "/api/vocab/settings", {
       method: "PUT",
@@ -209,6 +234,18 @@ test("字词设置默认每日 25 条、默认中译英并校验范围", async (
     });
     assert.equal(modeUpdated.data.englishMode, "en_to_zh");
     assert.equal(modeUpdated.data.dailyLimit, 10);
+    assert.equal(modeUpdated.data.englishAutoWaitSeconds, 15);
+
+    const lowerBound = await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishAutoWaitSeconds: 3 }
+    });
+    assert.equal(lowerBound.data.englishAutoWaitSeconds, 3);
+    const upperBound = await api(server, "/api/vocab/settings", {
+      method: "PUT",
+      body: { englishAutoWaitSeconds: 60 }
+    });
+    assert.equal(upperBound.data.englishAutoWaitSeconds, 60);
   });
 });
 

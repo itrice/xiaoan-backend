@@ -155,7 +155,7 @@ export function createVocabStore(db) {
     const row = db
       .prepare(
         `SELECT daily_limit, english_mode, chinese_textbook_id,
-                english_textbook_id, updated_at
+                english_textbook_id, english_auto_wait_seconds, updated_at
          FROM vocab_settings WHERE student_id = ?`
       )
       .get(studentId);
@@ -163,6 +163,7 @@ export function createVocabStore(db) {
       return {
         dailyLimit: row.daily_limit,
         englishMode: row.english_mode,
+        englishAutoWaitSeconds: row.english_auto_wait_seconds,
         textbooks: {
           chinese: row.chinese_textbook_id ?? null,
           english: row.english_textbook_id ?? null
@@ -516,7 +517,13 @@ export function createVocabStore(db) {
 
   function updateSettings(
     studentId,
-    { dailyLimit, englishMode, chineseTextbookId, englishTextbookId }
+    {
+      dailyLimit,
+      englishMode,
+      englishAutoWaitSeconds,
+      chineseTextbookId,
+      englishTextbookId
+    }
   ) {
     if (chineseTextbookId !== undefined) {
       assertTextbookSelectable("chinese", chineseTextbookId);
@@ -527,12 +534,13 @@ export function createVocabStore(db) {
     const current = getSettings(studentId);
     db.prepare(
       `UPDATE vocab_settings
-       SET daily_limit = ?, english_mode = ?,
+       SET daily_limit = ?, english_mode = ?, english_auto_wait_seconds = ?,
            chinese_textbook_id = ?, english_textbook_id = ?, updated_at = ?
        WHERE student_id = ?`
     ).run(
       dailyLimit ?? current.dailyLimit,
       englishMode ?? current.englishMode,
+      englishAutoWaitSeconds ?? current.englishAutoWaitSeconds,
       chineseTextbookId === undefined
         ? current.textbooks.chinese
         : chineseTextbookId,
