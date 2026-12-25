@@ -68,7 +68,12 @@ function seedDevice(
   }
 }
 
-function seedLearningContent(databasePath, familyId, studentId) {
+function seedLearningContent(
+  databasePath,
+  familyId,
+  studentId,
+  { dueMathReview = false } = {}
+) {
   const db = new DatabaseSync(databasePath);
   try {
     db.exec("PRAGMA foreign_keys = ON;");
@@ -97,27 +102,48 @@ function seedLearningContent(databasePath, familyId, studentId) {
         student_id, subject, term_id, due_at, status, created_at, updated_at
       ) VALUES (?, 'english', ?, ?, 'active', ?, ?)`
     ).run(studentId, termId, "2026-12-18", timestamp, timestamp);
-    db.prepare(
-      `INSERT INTO mistakes (
-        student_id, subject, question, correct_answer, analysis,
-        knowledge_point, error_type, hint, method_steps, common_errors,
-        diagnosis, status, due_at, created_at, updated_at
-      ) VALUES (?, 'math', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'practicing', ?, ?, ?)`
-    ).run(
-      studentId,
-      "3/4 + 1/4 等于多少？",
-      "1",
-      "分母相同时，分子相加。",
-      "同分母分数加法",
-      "计算错误",
-      "分母不变，分子相加。",
-      '["先确认分母相同","分子 3+1=4","4/4 化简为 1"]',
-      '["把分母也相加"]',
-      "先确认分数单位相同。",
-      "2026-12-18T00:00:00.000Z",
-      timestamp,
-      timestamp
+    const mathQuestionId = Number(
+      db
+        .prepare(
+          `INSERT INTO mistakes (
+            student_id, subject, question, correct_answer, analysis,
+            knowledge_point, error_type, hint, method_steps, common_errors,
+            diagnosis, status, due_at, created_at, updated_at
+          ) VALUES (?, 'math', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'practicing', ?, ?, ?)`
+        )
+        .run(
+          studentId,
+          "3/4 + 1/4 等于多少？",
+          "1",
+          "分母相同时，分子相加。",
+          "同分母分数加法",
+          "计算错误",
+          "分母不变，分子相加。",
+          '["先确认分母相同","分子 3+1=4","4/4 化简为 1"]',
+          '["把分母也相加"]',
+          "先确认分数单位相同。",
+          "2026-12-18T00:00:00.000Z",
+          timestamp,
+          timestamp
+        ).lastInsertRowid
     );
+    if (dueMathReview) {
+      db.prepare(
+        `INSERT INTO learning_review_items (
+          family_id, student_id, subject, track_key, content_type, content_id,
+          due_at, interval_days, review_count, status, policy_version,
+          created_at, updated_at
+        ) VALUES (?, ?, 'math', 'knowledge:同分母分数加法', 'mistake', ?,
+                  ?, 1, 0, 'scheduled', 'm1-v3.0', ?, ?)`
+      ).run(
+        familyId,
+        studentId,
+        mathQuestionId,
+        "2026-12-17T00:00:00.000Z",
+        timestamp,
+        timestamp
+      );
+    }
     assert.ok(familyId > 0);
   } finally {
     db.close();
@@ -371,7 +397,9 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     const family = await requestJson(`${baseUrl}/api/family`, { token });
     const familyId = family.payload.family.id;
     const studentId = family.payload.students[0].id;
-    seedLearningContent(server.databasePath, familyId, studentId);
+    seedLearningContent(server.databasePath, familyId, studentId, {
+      dueMathReview: true
+    });
     {
       const db = new DatabaseSync(server.databasePath);
       try {
@@ -504,7 +532,7 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
     assert.equal(created.payload.kind, "math");
     assert.equal(created.payload.subject, "math");
     assert.equal(created.payload.state, "awaiting_response");
-    assert.equal(created.payload.is_last_task, false);
+    assert.equal(created.payload.is_last_task, true);
     assert.ok(created.payload.allowed_actions.includes("submit_result"));
     assert.equal(typeof created.payload.speech, "string");
     assert.equal(
@@ -739,6 +767,76 @@ test("内部学习接口遵守 Agent 服务契约、设备绑定和幂等事件"
   }
 });
 
+test("内部数学接口没有到期错题时返回明确冲突，不回退到诊断题", async () => {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "math-coach-learning-no-due-")
+  );
+  const server = await startServer({
+    directory,
+    env: { LEARNING_AGENT_SERVICE_TOKEN: AGENT_TOKEN }
+  });
+  const token = server.tenantToken();
+  const { baseUrl } = server;
+  try {
+    const family = await requestJson(`${baseUrl}/api/family`, { token });
+    const familyId = family.payload.family.id;
+    const studentId = family.payload.students[0].id;
+    seedLearningContent(server.databasePath, familyId, studentId);
+    const devicePublicId = "dev_learning_no_due_0001";
+    seedDevice(server.databasePath, {
+      familyId,
+      studentId,
+      publicId: devicePublicId
+    });
+
+    const internal = await requestJson(
+      `${baseUrl}/internal/v1/learning/sessions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${AGENT_TOKEN}`,
+          "x-xiaoan-family-id": String(familyId),
+          "x-xiaoan-child-id": String(studentId),
+          "x-xiaoan-device-id": devicePublicId
+        },
+        body: {
+          kind: "math",
+          subject: "math",
+          request_id: "req-math-no-due-0001"
+        }
+      }
+    );
+    assert.equal(internal.response.status, 409);
+    assert.equal(internal.payload.code, "LEARNING_NO_DUE_MATH_REVIEW");
+    assert.equal(
+      internal.payload.error,
+      "今天没有需要复习的数学错题"
+    );
+
+    const browser = await requestJson(
+      `${baseUrl}/api/learning/v2/sessions`,
+      {
+        method: "POST",
+        token,
+        body: {
+          kind: "math",
+          subject: "math",
+          requestId: "web-math-diagnostic-0001"
+        }
+      }
+    );
+    assert.equal(browser.response.status, 201);
+    assert.equal(browser.payload.task.phase, "diagnostic");
+    assert.equal(
+      browser.payload.task.presentation.question,
+      "3/4 + 1/4 等于多少？"
+    );
+  } finally {
+    await stopServer(server.child);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("内部学习页面代理只返回当前设备会话的安全墨水瓶页面", async () => {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "math-coach-learning-pages-")
@@ -758,7 +856,9 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     const family = await requestJson(`${baseUrl}/api/family`, { token });
     const familyId = family.payload.family.id;
     const studentId = family.payload.students[0].id;
-    seedLearningContent(server.databasePath, familyId, studentId);
+    seedLearningContent(server.databasePath, familyId, studentId, {
+      dueMathReview: true
+    });
     const devicePublicId = "dev_learning_page_0001";
     const secondDeviceId = "dev_learning_page_0002";
     seedDevice(server.databasePath, {

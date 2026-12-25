@@ -129,6 +129,9 @@ v44 新增：
 - 间隔候选为 1、3、7、14、30 天，由政策版本显式记录。
 - 一个数学会话按证据推进：先做 `diagnostic`；未独立答对进入 `repair`，修补后必须再完成 `independent`；只有独立、无提示、答案未揭示且服务端判对，才进入同知识点不同题的 `transfer` 变式；
 - `next_review_at` 仍由同一个掌握政策保存；到期且阶段为 `TRANSFER/RETAINED` 时，新会话首题直接生成 `retention` 延迟保持任务。
+- 浏览器 `parent_session` 继续使用上述诊断、修补、独立、变式和延迟保持闭环；Agent 的 `internal_service` 数学会话只承接终端错题复习，不再调用最小缺口诊断回退；
+- `internal_service` 只查询当前家庭、当前孩子、`subject='math'`、`content_type='mistake'`、状态为 `active/scheduled` 且 `due_at <= now` 的 `learning_review_items`，并要求关联题目仍属于错题类别、对应 `track_key` 未被活动任务或复习实例占用；满足条件时只生成一道 `math_retention` 任务及活动复习实例；
+- 内部数学会话没有符合上述条件的到期错题时，返回 `409 LEARNING_NO_DUE_MATH_REVIEW`（“今天没有需要复习的数学错题”），不得回退到诊断、修补、变式或题库题；完成复习后仍按统一事务消费实例并写入下一次到期。
 
 ### 3.2 英语单词与语文词语听写
 

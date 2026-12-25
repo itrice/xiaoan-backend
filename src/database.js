@@ -1160,7 +1160,7 @@ function mapQuestionSource(row) {
   };
 }
 
-const QUESTION_IS_MISTAKE_SQL = `(
+export const QUESTION_IS_MISTAKE_SQL = `(
   EXISTS (
     SELECT 1 FROM question_categories qc
     WHERE qc.question_id = m.id AND qc.category = 'mistake'
