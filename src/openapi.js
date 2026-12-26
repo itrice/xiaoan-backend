@@ -8069,7 +8069,9 @@ Object.assign(paths, {
   "/api/family/devices": {
     get: {
       tags: ["家庭"],
-      summary: "读取家庭设备列表",
+      summary: "读取家庭当前有效设备列表",
+      description:
+        "仅返回当前未吊销的设备。已吊销设备保留在服务端供安全审计和平台管理，不向家庭设备列表展示；同一终端重新扫码绑定会创建新的有效设备和令牌，旧令牌保持失效。",
       operationId: "listFamilyDevices",
       parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
       responses: {
@@ -8779,7 +8781,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.37.0"
+  version = "0.38.0"
 } = {}) {
   return {
     openapi: "3.1.0",

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import {
   LearningRepository,
   runWithTenantContext
@@ -499,6 +500,18 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
     });
     assert.equal(queueAfterRevoke.status, 401);
 
+    const devicesAfterRevoke = await request(
+      server.baseUrl,
+      "/api/family/devices",
+      { headers: parentHeaders }
+    );
+    assert.equal(devicesAfterRevoke.status, 200);
+    assert.equal(
+      devicesAfterRevoke.body.some((device) => device.id === deviceId),
+      false,
+      "家庭设备列表不应继续展示已吊销设备"
+    );
+
     const audit = await request(server.baseUrl, "/api/family/audit", {
       headers: parentHeaders
     });
@@ -530,10 +543,20 @@ test("设备配对固定绑定孩子、改绑只影响后续取数、吊销即�
       { headers: parentHeaders }
     );
     assert.equal(
-      devicesAfterDelete.body.find((device) => device.id === deviceId)
-        .cacheEpoch,
-      4
+      devicesAfterDelete.body.some((device) => device.id === deviceId),
+      false
     );
+    const persistedDb = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const revokedRow = persistedDb
+        .prepare("SELECT status, revoked_at, cache_epoch FROM devices WHERE id = ?")
+        .get(deviceId);
+      assert.equal(revokedRow.status, "revoked");
+      assert.ok(revokedRow.revoked_at);
+      assert.equal(Number(revokedRow.cache_epoch), 4);
+    } finally {
+      persistedDb.close();
+    }
   } finally {
     await stopServer(server.child);
     removeTemporaryDirectory(directory);

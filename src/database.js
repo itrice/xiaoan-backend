@@ -2661,13 +2661,16 @@ export class LearningRepository {
     };
   }
 
-  listFamilyDevices(familyId) {
+  listFamilyDevices(familyId, { includeRevoked = false } = {}) {
+    const statusClause = includeRevoked
+      ? ""
+      : " AND d.status = 'active' AND d.revoked_at IS NULL";
     return this.db
       .prepare(
         `SELECT d.*, s.name AS student_name, s.grade AS student_grade
          FROM devices d
          JOIN students s ON s.id = d.bound_student_id
-         WHERE d.family_id = ?
+         WHERE d.family_id = ?${statusClause}
          ORDER BY d.status, d.id`
       )
       .all(Number(familyId))

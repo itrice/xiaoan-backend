@@ -206,6 +206,17 @@ test("平台管理台覆盖家庭、设备、配额、公共题、功能开关�
     );
     assert.equal(revoked.response.status, 200);
     assert.equal(revoked.data.status, "revoked");
+    const familyDetailAfterRevoke = await requestJson(
+      `${baseUrl}/api/admin/families/${familyId}`,
+      { headers: adminHeaders }
+    );
+    assert.equal(familyDetailAfterRevoke.response.status, 200);
+    assert.ok(
+      familyDetailAfterRevoke.data.devices.some(
+        (device) => device.id === deviceId && device.status === "revoked"
+      ),
+      "平台审计仍应保留已吊销设备记录"
+    );
 
     const question = await requestJson(`${baseUrl}/api/admin/question-bank`, {
       method: "POST",
