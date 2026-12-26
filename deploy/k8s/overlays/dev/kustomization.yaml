@@ -17,6 +17,14 @@ patches:
         value: xiaoan-backend-dev.home.arpa
   - target:
       version: v1
+      kind: ConfigMap
+      name: xiaoan-backend-config
+    patch: |-
+      - op: replace
+        path: /data/PUBLIC_WEB_URL
+        value: http://xiaoan-dev.home.arpa
+  - target:
+      version: v1
       kind: PersistentVolumeClaim
       name: xiaoan-backend-data
     patch: |-

@@ -4,6 +4,8 @@
 
 - 后端新增 `PUBLIC_WEB_URL`，用于生成终端二维码中的家长确认地址；默认
   `http://192.168.1.66`。本机使用其他端口或域名时在 ConfigMap/环境变量中覆盖。
+  `dev` 必须使用 `http://xiaoan-dev.home.arpa`，因为其 Web Ingress 按域名路由；
+  直接填写服务器 IP 会打开 Ingress 默认 404，而不是 `/pair` 页面。
 - 后端需升级到 schema v43；迁移为加法迁移，不删除旧错题、听写、家庭和设备数据。
 - `LEARNING_AGENT_SERVICE_TOKEN` 用于 Agent 内部学习接口；生产环境应设置独立的
   `LEARNING_CURSOR_SECRET` 作为家长每日学习明细的分页游标签名密钥。游标密钥未设
