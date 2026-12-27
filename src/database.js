@@ -82,6 +82,9 @@ const DEFAULT_DEVICE_QUOTA = 10;
 const LEARNING_CHILD_DATA_DELETE_TABLES = Object.freeze([
   "learning_result_page_grants",
   "learning_page_grants",
+  "learning_session_verification_receipts",
+  "learning_session_record_items",
+  "learning_session_records",
   "learning_submitted_record_corrections",
   "learning_submitted_records",
   "learning_snapshot_assets",

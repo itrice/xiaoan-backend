@@ -105,7 +105,7 @@ function safeText(value, maxLength = 5000) {
   return String(value ?? "").trim().slice(0, maxLength);
 }
 
-function safeSnapshotItem(row) {
+export function safeSnapshotItem(row) {
   if (row.snapshot_status !== "available") return null;
   const snapshot = parseJson(row.snapshot_json, null);
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
@@ -201,8 +201,12 @@ function publicRecord(row, { includeCorrections = null } = {}) {
     learningPhase: row.learning_phase || null,
     knowledgePoint: row.knowledge_point || null,
     result: row.result,
-    verification: row.verification,
-    answerMode: row.answer_mode,
+    verification:
+      row.result === "unchecked" ? null : row.verification,
+    answerMode:
+      row.result === "unchecked"
+        ? "unchecked"
+        : row.answer_mode,
     capturedAnswer:
       answerModeCaptured(row.answer_mode) && capturedAnswer
         ? capturedAnswer
@@ -212,7 +216,10 @@ function publicRecord(row, { includeCorrections = null } = {}) {
     hintLevel: Number(row.hint_level || 0),
     answerRevealed: Number(row.answer_revealed) === 1,
     assistance: row.assistance || "none",
-    operatorRole: row.operator_role || "unknown",
+    operatorRole:
+      row.result === "unchecked"
+        ? null
+        : row.operator_role || "unknown",
     submittedAt: row.submitted_at,
     timeZone: row.time_zone,
     correctionCount
@@ -386,8 +393,8 @@ export function createDailyLearningDetailService({
   function snapshotSequence(familyId, studentId) {
     const row = db
       .prepare(
-        `SELECT COALESCE(MAX(created_seq), 0) AS sequence
-         FROM learning_submitted_records
+        `SELECT COALESCE(MAX(visible_seq), 0) AS sequence
+         FROM learning_daily_visible_records
          WHERE family_id = ? AND student_id = ?`
       )
       .get(familyId, studentId);
@@ -512,9 +519,9 @@ export function createDailyLearningDetailService({
       .prepare(
         `SELECT COUNT(*) AS record_count,
                 COUNT(DISTINCT session_id) AS session_count
-         FROM learning_submitted_records
+         FROM learning_daily_visible_records
          WHERE family_id = ? AND student_id = ? AND learning_date = ?
-           AND submitted_at <= ? AND created_seq <= ?`
+           AND submitted_at <= ? AND visible_seq <= ?`
       )
       .get(
         familyId,
@@ -527,11 +534,12 @@ export function createDailyLearningDetailService({
       .prepare(
         `SELECT subject,
                 COUNT(*) AS record_count,
-                SUM(CASE WHEN correct = 1 THEN 1 ELSE 0 END) AS correct,
-                SUM(CASE WHEN correct = 0 THEN 1 ELSE 0 END) AS incorrect
-         FROM learning_submitted_records
+                SUM(CASE WHEN result = 'correct' THEN 1 ELSE 0 END) AS correct,
+                SUM(CASE WHEN result = 'incorrect' THEN 1 ELSE 0 END) AS incorrect,
+                SUM(CASE WHEN result = 'unchecked' THEN 1 ELSE 0 END) AS unchecked
+         FROM learning_daily_visible_records
          WHERE family_id = ? AND student_id = ? AND learning_date = ?
-           AND submitted_at <= ? AND created_seq <= ?
+           AND submitted_at <= ? AND visible_seq <= ?
          GROUP BY subject`
       )
       .all(
@@ -553,7 +561,8 @@ export function createDailyLearningDetailService({
           return {
             subject,
             correct: Number(row.correct || 0),
-            incorrect: Number(row.incorrect || 0)
+            incorrect: Number(row.incorrect || 0),
+            unchecked: Number(row.unchecked || 0)
           };
         }
       )
@@ -561,7 +570,7 @@ export function createDailyLearningDetailService({
   }
 
   function recordSelectSql() {
-    return `SELECT r.*, st.snapshot_json, ls.completed_at AS session_completed_at,
+    return `SELECT r.*, st.snapshot_json,
                    (
                      SELECT COUNT(*)
                      FROM learning_submitted_record_corrections c
@@ -569,15 +578,11 @@ export function createDailyLearningDetailService({
                        AND c.family_id = r.family_id
                        AND c.student_id = r.student_id
                    ) AS correction_count
-            FROM learning_submitted_records r
+            FROM learning_daily_visible_records r
             LEFT JOIN learning_task_snapshots st
               ON st.task_id = r.snapshot_task_id
              AND st.family_id = r.family_id
-             AND st.student_id = r.student_id
-            LEFT JOIN learning_sessions ls
-              ON ls.id = r.session_id
-             AND ls.family_id = r.family_id
-             AND ls.student_id = r.student_id`;
+             AND st.student_id = r.student_id`;
   }
 
   function sessionMetadataForRows({
@@ -592,10 +597,11 @@ export function createDailyLearningDetailService({
     const placeholders = sessionIds.map(() => "?").join(",");
     const metadataRows = db
       .prepare(
-        `SELECT session_id, task_source, session_title, submitted_at
-         FROM learning_submitted_records
+        `SELECT session_id, task_source, session_title, submitted_at,
+                session_source
+         FROM learning_daily_visible_records
          WHERE family_id = ? AND student_id = ?
-           AND submitted_at <= ? AND created_seq <= ?
+           AND submitted_at <= ? AND visible_seq <= ?
            AND session_id IN (${placeholders})
          ORDER BY session_id ASC, submitted_at ASC, record_id ASC`
       )
@@ -611,14 +617,18 @@ export function createDailyLearningDetailService({
       const existing = metadata.get(row.session_id);
       if (!existing) {
         metadata.set(row.session_id, {
-          sources: new Set([row.task_source || "unknown"]),
+          sessionSources: new Set(
+            row.session_source ? [row.session_source] : []
+          ),
+          stages: new Set([row.task_source || "unknown"]),
           title: row.session_title || "",
           firstSubmittedAt: row.submitted_at,
           lastSubmittedAt: row.submitted_at
         });
         continue;
       }
-      existing.sources.add(row.task_source || "unknown");
+      if (row.session_source) existing.sessionSources.add(row.session_source);
+      existing.stages.add(row.task_source || "unknown");
       existing.lastSubmittedAt = row.submitted_at;
       if (!existing.title && row.session_title) {
         existing.title = row.session_title;
@@ -629,9 +639,11 @@ export function createDailyLearningDetailService({
         sessionId,
         {
           source:
-            row.sources.size === 1
-              ? [...row.sources][0]
-              : "mixed",
+            row.sessionSources.size === 1
+              ? [...row.sessionSources][0]
+              : row.stages.size === 1
+                ? [...row.stages][0]
+                : "mixed",
           title: row.title,
           firstSubmittedAt: row.firstSubmittedAt,
           lastSubmittedAt: row.lastSubmittedAt
@@ -810,7 +822,7 @@ export function createDailyLearningDetailService({
         `${recordSelectSql()}
          WHERE r.family_id = ? AND r.student_id = ?
            AND r.learning_date = ?
-           AND r.submitted_at <= ? AND r.created_seq <= ?
+           AND r.submitted_at <= ? AND r.visible_seq <= ?
            ${extraWhere}
          ORDER BY r.submitted_at ASC, r.record_id ASC
          LIMIT ?`

@@ -514,7 +514,7 @@ test("稳定游标分页冻结概览和集合，新提交不插入旧游标且�
     assert.equal(first.summary.recordCount, 5);
     assert.equal(first.summary.sessionCount, 5);
     assert.deepEqual(first.summary.subjects, [
-      { subject: "english", correct: 5, incorrect: 0 }
+      { subject: "english", correct: 5, incorrect: 0, unchecked: 0 }
     ]);
     assert.equal(collectRecordIds(first).length, 2);
     assert.equal(first.page.hasMore, true);

@@ -13,6 +13,15 @@ const DAILY_RECORD_PATH =
   /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning\/records\/([A-Za-z0-9_.:-]+)$/;
 const DAILY_ASSET_PATH =
   /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning\/assets\/([A-Za-z0-9_.:-]+)$/;
+const RECORD_SESSIONS_PATH =
+  /^\/api\/learning\/v2\/record-sessions$/;
+const RECORD_SESSION_PATH =
+  /^\/api\/learning\/v2\/record-sessions\/([A-Za-z0-9_.:-]{4,160})$/;
+const RECORD_VERIFICATION_PATH =
+  /^\/api\/learning\/v2\/record-sessions\/([A-Za-z0-9_.:-]{4,160})\/verification$/;
+const PARENT_RECORDS_PATH = /^\/api\/parent\/learning-records$/;
+const PARENT_RECORD_PATH =
+  /^\/api\/parent\/learning-records\/([A-Za-z0-9_.:-]{4,160})$/;
 
 const INTERNAL_SESSION_PATH =
   /^\/internal\/v1\/learning\/sessions\/([A-Za-z0-9_-]+)$/;
@@ -375,7 +384,104 @@ export function createLearningHttpHandlers({
         "每日学习明细接口不存在"
       );
     }
+    if (/^\/api\/parent\/learning-records(?:\/|$)/.test(pathname)) {
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "家长学习记录接口只支持只读查询"
+        );
+      }
+      if (PARENT_RECORDS_PATH.test(pathname)) {
+        sendJson(
+          response,
+          200,
+          service.listParentLearningRecords(request.tenantContext, {
+            childId: url.searchParams.get("childId"),
+            status: url.searchParams.get("status")
+          })
+        );
+        return true;
+      }
+      const recordMatch = PARENT_RECORD_PATH.exec(pathname);
+      if (recordMatch) {
+        sendJson(
+          response,
+          200,
+          service.getParentLearningRecord(request.tenantContext, {
+            sessionId: safeDecode(recordMatch[1]),
+            childId: url.searchParams.get("childId")
+          })
+        );
+        return true;
+      }
+      throw new LearningHttpError(
+        404,
+        "LEARNING_RECORD_ROUTE_NOT_FOUND",
+        "家长学习记录接口不存在"
+      );
+    }
     if (!pathname.startsWith("/api/learning/v2/")) return false;
+
+    if (RECORD_SESSIONS_PATH.test(pathname)) {
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "学习记录列表只支持只读查询"
+        );
+      }
+      sendJson(
+        response,
+        200,
+        service.listRecordSessions(request.tenantContext, {
+          status: url.searchParams.get("status")
+        })
+      );
+      return true;
+    }
+
+    const verificationMatch = RECORD_VERIFICATION_PATH.exec(pathname);
+    if (verificationMatch) {
+      if (request.method !== "POST") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "学习记录核对只支持 POST"
+        );
+      }
+      const body = await readJson(request);
+      sendJson(
+        response,
+        200,
+        service.verifyRecordSession(
+          request.tenantContext,
+          safeDecode(verificationMatch[1]),
+          body
+        )
+      );
+      return true;
+    }
+
+    const recordSessionMatch = RECORD_SESSION_PATH.exec(pathname);
+    if (recordSessionMatch) {
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "学习场次详情只支持只读查询"
+        );
+      }
+      sendJson(
+        response,
+        200,
+        service.getRecordSession(
+          request.tenantContext,
+          safeDecode(recordSessionMatch[1])
+        )
+      );
+      return true;
+    }
 
     if (
       request.method === "POST" &&

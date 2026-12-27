@@ -235,7 +235,8 @@ function sendJson(
 ) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": cacheControl
+    "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff"
   });
   response.end(JSON.stringify(value));
 }
@@ -1171,20 +1172,36 @@ async function handleTenantApi(request, response, url) {
     );
   }
 
+  const privateParentLearningPath =
+    /^\/api\/parent\/(?:children\/[^/]+\/daily-learning|learning-records)(?:\/|$)/.test(
+      url.pathname
+    );
+  const privateLearningRecordPath =
+    /^\/api\/learning\/v2\/record-sessions(?:\/|$)/.test(url.pathname);
   if (
     !request.tenantContext &&
-    /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
-      url.pathname
-    ) &&
+    (privateParentLearningPath || privateLearningRecordPath) &&
     String(request.headers["x-platform-session"] || "").trim()
   ) {
     resolvePlatformAdminContext({
       repository,
       headers: request.headers
     });
-    throw new HttpError(403, "平台管理员不能绕过家庭授权查看学习明细", {
-      code: "LEARNING_DAILY_DETAIL_FORBIDDEN"
-    });
+    const isDailyDetail =
+      /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
+        url.pathname
+      );
+    throw new HttpError(
+      403,
+      isDailyDetail
+        ? "平台管理员不能绕过家庭授权查看学习明细"
+        : "平台管理员不能绕过家庭授权查看学习记录",
+      {
+        code: isDailyDetail
+          ? "LEARNING_DAILY_DETAIL_FORBIDDEN"
+          : "LEARNING_RECORD_FORBIDDEN"
+      }
+    );
   }
 
   if (await learningHttpHandlers.handleBrowser(request, response, url)) {
@@ -4322,7 +4339,10 @@ async function handleTenantApi(request, response, url) {
     return sendJson(
       response,
       200,
-      vocabStore.submitReviews({ studentId, reviews, now: new Date() })
+      learningService.submitLegacyVocabReviews(
+        request.tenantContext,
+        { studentId, reviews }
+      )
     );
   }
 
@@ -4885,6 +4905,8 @@ const server = http.createServer(async (request, response) => {
       throw new HttpError(405, "不支持该请求");
     }
   } catch (error) {
+    const publicError =
+      error instanceof HttpError || Number.isInteger(error.status);
     const status =
       error instanceof HttpError
         ? error.status
@@ -4895,22 +4917,22 @@ const server = http.createServer(async (request, response) => {
       console.error(error.stack || error.message || String(error));
     }
     if (!response.headersSent) {
-      const dailyLearningPath =
-        /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
+      const privateParentLearningPath =
+        /^\/api\/parent\/(?:children\/[^/]+\/daily-learning|learning-records)(?:\/|$)/.test(
           url.pathname
         );
+      const privateLearningRecordPath =
+        /^\/api\/learning\/v2\/record-sessions(?:\/|$)/.test(url.pathname);
       sendJson(
         response,
         status,
         {
-          error:
-            error instanceof HttpError || error.code
-              ? error.message
-              : "服务器暂时出错",
-          ...(error.code ? { code: error.code } : {})
+          error: publicError ? error.message : "服务器暂时出错",
+          ...(publicError && error.code ? { code: error.code } : {})
         },
         {
-          cacheControl: dailyLearningPath
+          cacheControl:
+            privateParentLearningPath || privateLearningRecordPath
             ? "private, no-store"
             : "no-store"
         }

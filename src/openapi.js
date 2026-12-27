@@ -4049,9 +4049,9 @@ const dailyLearningRecordSchema = {
     knowledgePoint: anyOfNullable({ type: "string" }),
     result: {
       type: "string",
-      enum: ["correct", "incorrect"]
+      enum: ["correct", "incorrect", "unchecked"]
     },
-    verification: { type: "string" },
+    verification: anyOfNullable({ type: "string" }),
     answerMode: { type: "string" },
     capturedAnswer: anyOfNullable({ type: "string" }),
     errorCategory: anyOfNullable({ type: "string" }),
@@ -4059,7 +4059,7 @@ const dailyLearningRecordSchema = {
     hintLevel: { type: "integer", minimum: 0 },
     answerRevealed: { type: "boolean" },
     assistance: { type: "string" },
-    operatorRole: { type: "string" },
+    operatorRole: anyOfNullable({ type: "string" }),
     submittedAt: { type: "string", format: "date-time" },
     timeZone: { type: "string" },
     correctionCount: { type: "integer", minimum: 0 },
@@ -4081,14 +4081,15 @@ const dailyLearningSummarySchema = {
       type: "array",
       items: {
         type: "object",
-        required: ["subject", "correct", "incorrect"],
+        required: ["subject", "correct", "incorrect", "unchecked"],
         properties: {
           subject: {
             type: "string",
             enum: ["english", "chinese", "math"]
           },
           correct: { type: "integer", minimum: 0 },
-          incorrect: { type: "integer", minimum: 0 }
+          incorrect: { type: "integer", minimum: 0 },
+          unchecked: { type: "integer", minimum: 0 }
         },
         additionalProperties: false
       }
@@ -4186,6 +4187,230 @@ const dailyLearningRecordDetailSchema = {
     record: dailyLearningRecordSchema
   },
   additionalProperties: false
+};
+
+const learningRecordSummarySchema = {
+  type: "object",
+  required: [
+    "total",
+    "judged",
+    "correct",
+    "incorrect",
+    "unchecked",
+    "pending"
+  ],
+  properties: {
+    total: { type: "integer", minimum: 0 },
+    judged: { type: "integer", minimum: 0 },
+    correct: { type: "integer", minimum: 0 },
+    incorrect: { type: "integer", minimum: 0 },
+    unchecked: { type: "integer", minimum: 0 },
+    pending: { type: "integer", minimum: 0 }
+  },
+  additionalProperties: false
+};
+
+const learningRecordSessionItemSchema = {
+  type: "object",
+  required: [
+    "taskId",
+    "position",
+    "itemType",
+    "taskStage",
+    "taskKind",
+    "snapshotStatus",
+    "item",
+    "result",
+    "verification",
+    "answerMode",
+    "errorCategory",
+    "assistance",
+    "operatorRole",
+    "hintUsed",
+    "hintLevel",
+    "answerRevealed",
+    "submittedAt"
+  ],
+  properties: {
+    taskId: { type: "string" },
+    position: { type: "integer", minimum: 1 },
+    itemType: { type: "string", enum: ["new", "review"] },
+    taskStage: { type: "string" },
+    taskKind: { type: "string" },
+    snapshotStatus: {
+      type: "string",
+      enum: ["available", "unavailable"]
+    },
+    item: dailyLearningItemSchema,
+    result: anyOfNullable({
+      type: "string",
+      enum: ["correct", "incorrect", "unchecked"]
+    }),
+    verification: anyOfNullable({ type: "string" }),
+    answerMode: anyOfNullable({ type: "string" }),
+    errorCategory: anyOfNullable({ type: "string" }),
+    assistance: { type: "string" },
+    operatorRole: anyOfNullable({
+      type: "string",
+      enum: ["parent", "student", "legacy_unknown"]
+    }),
+    hintUsed: { type: "boolean" },
+    hintLevel: { type: "integer", minimum: 0, maximum: 5 },
+    answerRevealed: { type: "boolean" },
+    submittedAt: anyOfNullable({ type: "string", format: "date-time" })
+  },
+  additionalProperties: false
+};
+
+const learningRecordSessionSchema = {
+  type: "object",
+  required: [
+    "sessionId",
+    "source",
+    "status",
+    "subject",
+    "kind",
+    "title",
+    "learningDate",
+    "timeZone",
+    "startedAt",
+    "terminalCompletedAt",
+    "completedAt",
+    "policyVersion",
+    "summary"
+  ],
+  properties: {
+    sessionId: { type: "string" },
+    source: { type: "string", enum: ["web", "esp32_terminal"] },
+    status: {
+      type: "string",
+      enum: ["pending_verification", "completed"]
+    },
+    subject: { type: "string", enum: ["chinese", "english"] },
+    kind: { const: "dictation" },
+    title: { type: "string" },
+    learningDate: { type: "string", format: "date" },
+    timeZone: { type: "string" },
+    startedAt: { type: "string", format: "date-time" },
+    terminalCompletedAt: anyOfNullable({
+      type: "string",
+      format: "date-time"
+    }),
+    completedAt: anyOfNullable({ type: "string", format: "date-time" }),
+    policyVersion: { type: "string" },
+    summary: learningRecordSummarySchema,
+    items: {
+      type: "array",
+      items: learningRecordSessionItemSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const learningRecordListSchema = {
+  type: "object",
+  required: [
+    "schemaVersion",
+    "generatedAt",
+    "childId",
+    "pendingVerificationCount",
+    "records"
+  ],
+  properties: {
+    schemaVersion: { const: 1 },
+    generatedAt: { type: "string", format: "date-time" },
+    childId: { type: "string" },
+    pendingVerificationCount: { type: "integer", minimum: 0 },
+    records: {
+      type: "array",
+      items: learningRecordSessionSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const learningRecordDetailSchema = {
+  type: "object",
+  required: ["schemaVersion", "generatedAt", "childId", "record"],
+  properties: {
+    schemaVersion: { const: 1 },
+    generatedAt: { type: "string", format: "date-time" },
+    childId: { type: "string" },
+    record: learningRecordSessionSchema
+  },
+  additionalProperties: false
+};
+
+const learningRecordVerificationResultSchema = {
+  type: "object",
+  required: ["schemaVersion", "childId", "record"],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    record: learningRecordSessionSchema
+  },
+  additionalProperties: false
+};
+
+const learningRecordVerificationInputSchema = {
+  type: "object",
+  required: ["eventId", "items"],
+  properties: {
+    eventId: {
+      type: "string",
+      minLength: 8,
+      maxLength: 128,
+      pattern: "^[A-Za-z0-9_.:-]{8,128}$"
+    },
+    items: {
+      type: "array",
+      minItems: 1,
+      items: {
+        oneOf: [
+          {
+            type: "object",
+            required: ["taskId", "result"],
+            properties: {
+              taskId: {
+                type: "string",
+                pattern: "^[A-Za-z0-9_.:-]{1,160}$"
+              },
+              result: {
+                type: "string",
+                enum: ["correct", "unchecked"]
+              }
+            },
+            additionalProperties: false
+          },
+          {
+            type: "object",
+            required: ["taskId", "result"],
+            properties: {
+              taskId: {
+                type: "string",
+                pattern: "^[A-Za-z0-9_.:-]{1,160}$"
+              },
+              result: { const: "incorrect" },
+              errorCategory: anyOfNullable({ type: "string" })
+            },
+            additionalProperties: false
+          }
+        ]
+      }
+    }
+  },
+  additionalProperties: false
+};
+
+const learningRecordSessionPathParameter = {
+  name: "sessionId",
+  in: "path",
+  required: true,
+  description: "学习场次的不透明编号。",
+  schema: {
+    type: "string",
+    pattern: "^[A-Za-z0-9_.:-]{4,160}$"
+  }
 };
 
 const dailyChildPathParameter = {
@@ -4366,7 +4591,16 @@ const components = {
     VocabWordbookImport: vocabWordbookImportSchema,
     DailyLearningRecord: dailyLearningRecordSchema,
     DailyLearningList: dailyLearningListSchema,
-    DailyLearningRecordDetail: dailyLearningRecordDetailSchema
+    DailyLearningRecordDetail: dailyLearningRecordDetailSchema,
+    LearningRecordSummary: learningRecordSummarySchema,
+    LearningRecordSessionItem: learningRecordSessionItemSchema,
+    LearningRecordSession: learningRecordSessionSchema,
+    LearningRecordList: learningRecordListSchema,
+    LearningRecordDetail: learningRecordDetailSchema,
+    LearningRecordVerificationResult:
+      learningRecordVerificationResultSchema,
+    LearningRecordVerificationInput:
+      learningRecordVerificationInputSchema
   }
 };
 
@@ -4493,6 +4727,89 @@ const paths = {
         200: jsonResponse("更新后的学习会话与可选反馈", learningSessionSchema),
         404: errorResponse("学习会话不存在或无权访问"),
         409: errorResponse("事件与当前会话状态冲突")
+      }
+    }
+  },
+  "/api/learning/v2/record-sessions": {
+    get: {
+      tags: ["学习"],
+      summary: "列出孩子的听写场次记录",
+      description:
+        "按真实学习场次返回当前家庭、当前孩子的英语或语文听写记录。ESP32 终端上报先进入 pending_verification，不进入已完成统计；status 可筛选待核对或已完成。响应使用 Cache-Control: private, no-store。",
+      operationId: "listLearningRecordSessions",
+      parameters: [
+        familySessionHeader,
+        {
+          name: "status",
+          in: "query",
+          required: false,
+          description: "只返回指定状态的场次记录。",
+          schema: {
+            type: "string",
+            enum: ["pending_verification", "completed"]
+          }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("学习场次记录列表", ref("LearningRecordList")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("状态筛选参数非法"),
+        401: errorResponse("需要有效的家庭会话"),
+        403: errorResponse("当前身份不能访问学习场次记录"),
+        404: errorResponse("当前孩子不存在或不属于当前家庭")
+      }
+    }
+  },
+  "/api/learning/v2/record-sessions/{sessionId}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取单场学习记录详情",
+      description:
+        "只返回当前家庭、当前孩子的不可变目标快照、逐项 final 结果、核对方式与人工操作者审计信息。缺失快照显式返回 snapshotStatus=unavailable，不从当前词书回填。响应使用 Cache-Control: private, no-store。",
+      operationId: "getLearningRecordSession",
+      parameters: [
+        familySessionHeader,
+        learningRecordSessionPathParameter
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("学习场次记录详情", ref("LearningRecordDetail")),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家庭会话"),
+        403: errorResponse("当前身份不能访问学习场次记录"),
+        404: errorResponse("学习场次不存在或无权访问")
+      }
+    }
+  },
+  "/api/learning/v2/record-sessions/{sessionId}/verification": {
+    post: {
+      tags: ["学习"],
+      summary: "确认 ESP32 听写场次核对结果",
+      description:
+        "学生与家长共用此学端写接口；items 必须完整且唯一覆盖场次全部目标，逐项提交 correct、incorrect 或 unchecked。前两者使用统一 manual_check，操作者仅用于审计；unchecked 不写证据、掌握或调度，也不消费复习实例。相同 eventId 重放返回原结果，不同载荷复用 eventId 或已完成场次再次判题返回 409。整个提交在同一事务中完成。",
+      operationId: "verifyLearningRecordSession",
+      parameters: [
+        familySessionHeader,
+        learningRecordSessionPathParameter
+      ],
+      requestBody: requestBody(ref("LearningRecordVerificationInput")),
+      responses: {
+        200: {
+          ...jsonResponse(
+            "完成后的学习场次记录",
+            ref("LearningRecordVerificationResult")
+          ),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("核对项缺项、重复、字段或结果非法"),
+        401: errorResponse("需要有效的家庭会话"),
+        403: errorResponse("当前身份不能核对学习场次"),
+        404: errorResponse("学习场次不存在或无权访问"),
+        409: errorResponse("场次状态、策略、快照或幂等标识冲突"),
+        413: errorResponse("请求体过大")
       }
     }
   },
@@ -4675,6 +4992,74 @@ const paths = {
         403: errorResponse("当前账号没有家长明细访问能力"),
         404: errorResponse("孩子、附件不存在或不属于当前家庭"),
         503: errorResponse("每日学习明细暂不可用")
+      }
+    }
+  },
+  "/api/parent/learning-records": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "只读列出孩子的学习场次记录",
+      description:
+        "家长管理端只读接口。必须指定当前家庭中的 childId，可按状态查看 ESP32 待核对和已完成听写场次；不提供家长专属判题、重评或远程核对能力。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "listParentLearningRecords",
+      parameters: [
+        familySessionHeader,
+        {
+          name: "childId",
+          in: "query",
+          required: true,
+          description: "当前家庭中的孩子编号。",
+          schema: { type: "string", pattern: "^[A-Za-z0-9_-]+$" }
+        },
+        {
+          name: "status",
+          in: "query",
+          required: false,
+          description: "只返回指定状态的场次记录。",
+          schema: {
+            type: "string",
+            enum: ["pending_verification", "completed"]
+          }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("孩子的学习场次记录列表", ref("LearningRecordList")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("状态筛选参数非法"),
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能访问学习记录"),
+        404: errorResponse("孩子不存在或不属于当前家庭")
+      }
+    }
+  },
+  "/api/parent/learning-records/{sessionId}": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "只读查看单场学习记录",
+      description:
+        "家长管理端只读详情。仅返回当前家庭中的场次快照与逐项结果，不提供判断控件或写入接口；跨家庭、跨孩子和不存在的场次统一不可见。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "getParentLearningRecord",
+      parameters: [
+        familySessionHeader,
+        learningRecordSessionPathParameter,
+        {
+          name: "childId",
+          in: "query",
+          required: false,
+          description: "可选的孩子编号；提供时必须属于当前家庭。",
+          schema: { type: "string", pattern: "^[A-Za-z0-9_-]+$" }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("学习场次记录详情", ref("LearningRecordDetail")),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能访问学习记录"),
+        404: errorResponse("孩子、学习场次不存在或不属于当前家庭")
       }
     }
   },
@@ -8781,7 +9166,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.38.0"
+  version = "0.39.0"
 } = {}) {
   return {
     openapi: "3.1.0",

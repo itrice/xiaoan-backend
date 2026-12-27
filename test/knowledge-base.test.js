@@ -47,7 +47,7 @@ function validDiagnosis(overrides = {}) {
 
 test("v8 知识库包含 12 张完整卡片和可追溯来源", () => {
   const { repository } = createFixture();
-  assert.equal(repository.getSchemaVersion(), 47);
+  assert.equal(repository.getSchemaVersion(), 48);
 
   const cards = repository.getKnowledgeCards();
   assert.equal(cards.length, 12);
