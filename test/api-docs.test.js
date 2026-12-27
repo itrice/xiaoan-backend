@@ -49,12 +49,17 @@ const DOCUMENTED_PATHS = [
   "/api/learning/v2/sessions/{sessionId}",
   "/api/learning/v2/sessions/{sessionId}/tasks/{taskId}/assets/{assetRef}",
   "/api/learning/v2/sessions/{sessionId}/events",
+  "/api/learning/v2/record-sessions",
+  "/api/learning/v2/record-sessions/{sessionId}",
+  "/api/learning/v2/record-sessions/{sessionId}/verification",
   "/api/learning/v2/audio/{audioId}",
   "/api/learning/v2/progress",
   "/api/learning/v2/reports/weekly",
   "/api/parent/children/{child_id}/daily-learning",
   "/api/parent/children/{child_id}/daily-learning/records/{record_id}",
   "/api/parent/children/{child_id}/daily-learning/assets/{asset_ref}",
+  "/api/parent/learning-records",
+  "/api/parent/learning-records/{sessionId}",
   "/api/tools",
   "/api/ai/status",
   "/api/ai/test",
@@ -236,7 +241,7 @@ test(
       assert.equal(Object.keys(document.paths).length, DOCUMENTED_PATHS.length);
 
       const operations = collectOperations(document);
-      assert.equal(operations.length, 159);
+      assert.equal(operations.length, 164);
       const operationIds = operations.map(
         ({ operation }) => operation.operationId
       );
@@ -388,6 +393,27 @@ test(
         ),
         ["get"]
       );
+      for (const parentRecordsPath of [
+        "/api/parent/learning-records",
+        "/api/parent/learning-records/{sessionId}"
+      ]) {
+        assert.deepEqual(
+          Object.keys(document.paths[parentRecordsPath]),
+          ["get"]
+        );
+        const operation = document.paths[parentRecordsPath].get;
+        assert.match(operation.description, /只读/);
+        assert.match(operation.description, /private, no-store/);
+        assert.equal(
+          operation.responses[200].headers["Cache-Control"].schema.enum[0],
+          "private, no-store"
+        );
+      }
+      assert.match(
+        document.paths["/api/learning/v2/record-sessions/{sessionId}/verification"]
+          .post.description,
+        /unchecked.*不写证据.*不消费复习实例/
+      );
 
       const calendarResponse = await fetch(
         `${baseUrl}/api/feedback/calendar?month=2026-11`
@@ -529,7 +555,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   assert.match(document.info.description, /Idempotency-Key/);
   assert.match(document.info.description, /未内置账号体系|无内置鉴权|鉴权/);
   assert.match(document.info.description, /尾斜杠/);
-  assert.equal(document.info.version, "0.38.0");
+  assert.equal(document.info.version, "0.39.0");
   assert.deepEqual(
     document.components.schemas.Attachment.properties.assetRole.enum,
     ["content", "ocr_evidence"]
@@ -659,7 +685,7 @@ test("OpenAPI 生成器可独立构建且包含第三方接入说明", async () 
   );
   assert.equal(
     collectOperations(document).length,
-    159
+    164
   );
 });
 
@@ -675,12 +701,17 @@ test("OpenAPI paths 与服务端已注册 API 路由双向覆盖", async () => {
     "/api/learning/v2/sessions/{param}",
     "/api/learning/v2/sessions/{param}/tasks/{param}/assets/{param}",
     "/api/learning/v2/sessions/{param}/events",
+    "/api/learning/v2/record-sessions",
+    "/api/learning/v2/record-sessions/{param}",
+    "/api/learning/v2/record-sessions/{param}/verification",
     "/api/learning/v2/audio/{param}",
     "/api/learning/v2/progress",
     "/api/learning/v2/reports/weekly",
     "/api/parent/children/{param}/daily-learning",
     "/api/parent/children/{param}/daily-learning/records/{param}",
-    "/api/parent/children/{param}/daily-learning/assets/{param}"
+    "/api/parent/children/{param}/daily-learning/assets/{param}",
+    "/api/parent/learning-records",
+    "/api/parent/learning-records/{param}"
   ]) {
     registered.add(route);
   }
