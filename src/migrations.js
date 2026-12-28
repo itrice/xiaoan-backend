@@ -4383,6 +4383,65 @@ const M1_SESSION_RECORDS_CHECKSUM_SOURCE = JSON.stringify({
   verificationReceipt: "event_hash_and_session_unique"
 });
 
+const VOCAB_AUDIO_GENERATION_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS vocab_audio_assets (
+    family_id INTEGER NOT NULL,
+    textbook_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('english')),
+    term_key TEXT NOT NULL,
+    reading_text TEXT NOT NULL,
+    mp3_storage_key TEXT NOT NULL,
+    mp3_size INTEGER NOT NULL CHECK (mp3_size > 0),
+    ogg_storage_key TEXT NOT NULL,
+    ogg_size INTEGER NOT NULL CHECK (ogg_size > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (family_id, textbook_id, subject, term_key),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(textbook_id) REFERENCES textbooks(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_vocab_audio_assets_lookup
+  ON vocab_audio_assets(family_id, subject, term_key, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS vocab_audio_jobs (
+    id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    textbook_id INTEGER NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('missing', 'all')),
+    status TEXT NOT NULL CHECK (
+      status IN ('queued', 'running', 'completed', 'partial_failed', 'failed')
+    ),
+    total INTEGER NOT NULL CHECK (total > 0),
+    processed INTEGER NOT NULL DEFAULT 0 CHECK (processed >= 0),
+    succeeded INTEGER NOT NULL DEFAULT 0 CHECK (succeeded >= 0),
+    failed INTEGER NOT NULL DEFAULT 0 CHECK (failed >= 0),
+    terms_json TEXT NOT NULL,
+    error_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(textbook_id) REFERENCES textbooks(id) ON DELETE CASCADE
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_vocab_audio_jobs_active
+  ON vocab_audio_jobs(family_id, textbook_id)
+  WHERE status IN ('queued', 'running');
+
+  CREATE INDEX IF NOT EXISTS idx_vocab_audio_jobs_book
+  ON vocab_audio_jobs(family_id, textbook_id, created_at DESC, id DESC);
+`;
+
+const VOCAB_AUDIO_GENERATION_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_AUDIO_GENERATION_SCHEMA_SQL,
+  scope: "family_wordbook_english",
+  modes: "missing,all",
+  formats: "mp3+ogg_opus",
+  activeJob: "one_per_family_book",
+  source: "explicit_batch_generation_only"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -5429,6 +5488,40 @@ export const SCHEMA_MIGRATIONS = [
         "visible_seq",
         "session_source",
         "session_completed_at"
+      ]);
+    }
+  },
+  {
+    version: 49,
+    name: "vocab_audio_generation",
+    checksumSource: VOCAB_AUDIO_GENERATION_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_AUDIO_GENERATION_SCHEMA_SQL);
+      assertRequiredColumns(db, "vocab_audio_assets", [
+        "family_id",
+        "textbook_id",
+        "subject",
+        "term_key",
+        "reading_text",
+        "mp3_storage_key",
+        "mp3_size",
+        "ogg_storage_key",
+        "ogg_size",
+        "updated_at"
+      ]);
+      assertRequiredColumns(db, "vocab_audio_jobs", [
+        "id",
+        "family_id",
+        "textbook_id",
+        "mode",
+        "status",
+        "total",
+        "processed",
+        "succeeded",
+        "failed",
+        "terms_json",
+        "error_code",
+        "created_at"
       ]);
     }
   }
