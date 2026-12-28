@@ -3,7 +3,8 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const FORMAT_INFO = Object.freeze({
   mp3: { contentType: "audio/mpeg", extension: "mp3" },
@@ -12,6 +13,11 @@ const FORMAT_INFO = Object.freeze({
 const MAX_PROVIDER_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MIN_AUDIO_BYTES = 64;
+const EDGE_TTS_SCRIPT_PATH = fileURLToPath(
+  new URL("../../scripts/vocab-audio-edge-tts.py", import.meta.url)
+);
+const EDGE_VOICE_PATTERN = /^[A-Za-z0-9-]+Neural$/;
+const EDGE_RATE_PATTERN = /^[+-]\d{1,3}%$/;
 
 export class VocabAudioGenerationError extends Error {
   constructor(status, code, message) {
@@ -128,6 +134,9 @@ export function createHttpVocabAudioProvider(env = process.env) {
 
   return {
     name: String(env.VOCAB_AUDIO_PROVIDER_NAME || "configured-http").trim(),
+    async isAvailable() {
+      return true;
+    },
     async synthesize({ subject, text }) {
       const voice = subject === "english" ? voices.english : voices.chinese;
       const controller = new AbortController();
@@ -182,6 +191,188 @@ export function createHttpVocabAudioProvider(env = process.env) {
       } finally {
         clearTimeout(timer);
       }
+    }
+  };
+}
+
+function boundedInteger(value, fallback, minimum, maximum) {
+  if (String(value ?? "").trim() === "") return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) return fallback;
+  return Math.min(maximum, Math.max(minimum, parsed));
+}
+
+function edgeVoice(env, subject) {
+  const key =
+    subject === "english"
+      ? "VOCAB_AUDIO_VOICE_EN"
+      : "VOCAB_AUDIO_VOICE_ZH";
+  const configured = String(env[key] || "").trim();
+  if (configured && EDGE_VOICE_PATTERN.test(configured)) {
+    return configured;
+  }
+  return subject === "english"
+    ? "en-US-AriaNeural"
+    : "zh-CN-XiaoxiaoNeural";
+}
+
+function edgeRate(env) {
+  const configured = String(env.VOCAB_AUDIO_EDGE_RATE || "").trim();
+  return EDGE_RATE_PATTERN.test(configured) ? configured : "-12%";
+}
+
+function edgePythonAvailable(command) {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      ["-c", "import edge_tts"],
+      {
+        timeout: 5_000,
+        windowsHide: true,
+        maxBuffer: 64 * 1024
+      },
+      (error) => resolve(!error)
+    );
+  });
+}
+
+function runEdgeTtsProcess(command, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(command, [EDGE_TTS_SCRIPT_PATH], {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true
+      });
+    } catch {
+      reject(new Error("Edge TTS process unavailable"));
+      return;
+    }
+    const chunks = [];
+    let bytesRead = 0;
+    let settled = false;
+    let timer = null;
+
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      callback(value);
+    };
+    child.once("error", () => {
+      finish(reject, new Error("Edge TTS process unavailable"));
+    });
+    child.stderr.resume();
+    child.stdout.on("data", (chunk) => {
+      bytesRead += chunk.length;
+      if (bytesRead > MAX_PROVIDER_BYTES) {
+        child.kill();
+        finish(reject, new Error("Edge TTS output too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.once("close", (code) => {
+      if (code === 0) {
+        finish(resolve, Buffer.concat(chunks));
+      } else {
+        finish(reject, new Error("Edge TTS synthesis failed"));
+      }
+    });
+    timer = setTimeout(() => {
+      child.kill();
+      finish(reject, new Error("Edge TTS synthesis timed out"));
+    }, timeoutMs);
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(payload), "utf8");
+  });
+}
+
+export function createEdgeVocabAudioProvider(
+  env = process.env,
+  {
+    checkAvailability = edgePythonAvailable,
+    execute = runEdgeTtsProcess
+  } = {}
+) {
+  const configuredPython = String(
+    env.VOCAB_AUDIO_PYTHON_PATH || ""
+  ).trim();
+  const pythonCandidates = configuredPython
+    ? [configuredPython]
+    : process.platform === "win32"
+      ? ["python", "python3"]
+      : ["python3", "python"];
+  const timeoutMs = boundedInteger(
+    env.VOCAB_AUDIO_PROVIDER_TIMEOUT_MS,
+    20_000,
+    1_000,
+    120_000
+  );
+  const retries = boundedInteger(env.VOCAB_AUDIO_EDGE_RETRIES, 3, 1, 5);
+  let pythonCommand = "";
+
+  async function isAvailable() {
+    if (!fs.existsSync(EDGE_TTS_SCRIPT_PATH)) {
+      pythonCommand = "";
+      return false;
+    }
+    for (const candidate of pythonCandidates) {
+      if (await checkAvailability(candidate)) {
+        pythonCommand = candidate;
+        return true;
+      }
+    }
+    pythonCommand = "";
+    return false;
+  }
+
+  return {
+    name: "edge-tts",
+    isAvailable,
+    async synthesize({ subject, text }) {
+      if (!pythonCommand && !(await isAvailable())) {
+        fail(503, "VOCAB_AUDIO_PROVIDER_UNAVAILABLE", "音频生成服务不可用");
+      }
+      const normalized = String(text || "").trim();
+      if (!normalized || normalized.length > 100) {
+        fail(422, "VOCAB_AUDIO_PROVIDER_TEXT_INVALID", "音频生成词条无效");
+      }
+      const payload = {
+        subject,
+        language: subject === "english" ? "en" : "zh",
+        text: normalized,
+        voice: edgeVoice(env, subject),
+        rate: edgeRate(env)
+      };
+
+      for (let attempt = 1; attempt <= retries; attempt += 1) {
+        try {
+          const bytes = await execute(pythonCommand, payload, timeoutMs);
+          if (!Buffer.isBuffer(bytes) || !bytes.length) {
+            fail(422, "VOCAB_AUDIO_PROVIDER_INVALID", "音频生成结果无效");
+          }
+          if (bytes.length > MAX_PROVIDER_BYTES) {
+            fail(
+              422,
+              "VOCAB_AUDIO_PROVIDER_TOO_LARGE",
+              "音频生成结果超过大小限制"
+            );
+          }
+          if (!isMp3(bytes)) {
+            throw new Error("Edge TTS returned invalid MP3");
+          }
+          return bytes;
+        } catch (error) {
+          if (error instanceof VocabAudioGenerationError) throw error;
+          if (attempt < retries) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, 400 * attempt)
+            );
+          }
+        }
+      }
+      fail(502, "VOCAB_AUDIO_PROVIDER_FAILED", "音频生成服务暂不可用");
     }
   };
 }
@@ -297,9 +488,33 @@ export async function createVocabAudioGenerationRuntime(env = process.env) {
     String(env.VOCAB_AUDIO_GENERATION_ENABLED || "").trim().toLowerCase() ===
     "true";
   if (!enabled) return { provider: null, transcoder: null };
-  const provider = createHttpVocabAudioProvider(env);
+  const requestedProvider = String(
+    env.VOCAB_AUDIO_PROVIDER || "auto"
+  )
+    .trim()
+    .toLowerCase();
+  const hasHttpProvider = Boolean(
+    String(env.VOCAB_AUDIO_PROVIDER_URL || "").trim()
+  );
+  let provider = null;
+  if (
+    requestedProvider === "http" ||
+    (requestedProvider === "auto" && hasHttpProvider)
+  ) {
+    provider = createHttpVocabAudioProvider(env);
+  } else if (
+    requestedProvider === "edge" ||
+    (requestedProvider === "auto" && !hasHttpProvider)
+  ) {
+    provider = createEdgeVocabAudioProvider(env);
+  }
   const transcoder = createFfmpegVocabAudioTranscoder(env);
-  if (!provider || !transcoder || !(await transcoder.isAvailable())) {
+  if (
+    !provider ||
+    !(await provider.isAvailable()) ||
+    !transcoder ||
+    !(await transcoder.isAvailable())
+  ) {
     return { provider: null, transcoder: null };
   }
   return { provider, transcoder };

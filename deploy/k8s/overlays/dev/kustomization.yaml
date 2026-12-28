@@ -23,6 +23,9 @@ patches:
       - op: replace
         path: /data/PUBLIC_WEB_URL
         value: http://xiaoan-dev.home.arpa
+      - op: replace
+        path: /data/VOCAB_AUDIO_GENERATION_ENABLED
+        value: "true"
   - target:
       version: v1
       kind: PersistentVolumeClaim

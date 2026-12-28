@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import test from "node:test";
 import { LearningRepository } from "../src/database.js";
 import { VocabAudioCatalog } from "../src/vocab/audio.js";
 import {
+  createEdgeVocabAudioProvider,
   createVocabAudioGenerationService,
   VocabAudioGenerationError
 } from "../src/vocab/audio-generation.js";
@@ -26,6 +28,148 @@ const OGG_BYTES = Buffer.concat([
   Buffer.from("OpusHead"),
   Buffer.alloc(96, 3)
 ]);
+
+test("内置 EdgeTTS 提供方只接收词条与固定声音配置", async () => {
+  const executed = [];
+  const provider = createEdgeVocabAudioProvider(
+    {
+      VOCAB_AUDIO_VOICE_EN: "en-US-AriaNeural",
+      VOCAB_AUDIO_EDGE_RATE: "-12%",
+      VOCAB_AUDIO_PYTHON_PATH: "python"
+    },
+    {
+      checkAvailability: async (command) => command === "python",
+      execute: async (command, payload) => {
+        executed.push({ command, payload });
+        return MP3_BYTES;
+      }
+    }
+  );
+  assert.equal(provider.name, "edge-tts");
+  assert.equal(await provider.isAvailable(), true);
+  const bytes = await provider.synthesize({
+    subject: "english",
+    text: "apple"
+  });
+  assert.deepEqual(bytes, MP3_BYTES);
+  assert.deepEqual(executed, [
+    {
+      command: "python",
+      payload: {
+        subject: "english",
+        language: "en",
+        text: "apple",
+        voice: "en-US-AriaNeural",
+        rate: "-12%"
+      }
+    }
+  ]);
+});
+
+test("内置 EdgeTTS 对无效音频重试并在重试耗尽后返回有限错误码", async () => {
+  let attempts = 0;
+  const provider = createEdgeVocabAudioProvider(
+    {
+      VOCAB_AUDIO_PYTHON_PATH: "python",
+      VOCAB_AUDIO_EDGE_RETRIES: "2",
+      VOCAB_AUDIO_PROVIDER_TIMEOUT_MS: "1000"
+    },
+    {
+      checkAvailability: async () => true,
+      execute: async () => {
+        attempts += 1;
+        return Buffer.from("not-mp3");
+      }
+    }
+  );
+  assert.equal(await provider.isAvailable(), true);
+  await assert.rejects(
+    () => provider.synthesize({ subject: "english", text: "apple" }),
+    (error) =>
+      error instanceof VocabAudioGenerationError &&
+      error.status === 502 &&
+      error.code === "VOCAB_AUDIO_PROVIDER_FAILED"
+  );
+  assert.equal(attempts, 2);
+});
+
+test("EdgeTTS 辅助进程强制 IPv4、只输出音频且不回显词条", (t) => {
+  const python = process.platform === "win32" ? "python" : "python3";
+  const probe = spawnSync(python, ["--version"], {
+    windowsHide: true,
+    timeout: 5_000
+  });
+  if (probe.error || probe.status !== 0) {
+    t.skip("当前测试环境没有 Python，跳过 Python 辅助进程契约测试");
+    return;
+  }
+
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "xiaoan-edge-tts-helper-")
+  );
+  try {
+    fs.writeFileSync(
+      path.join(directory, "aiohttp.py"),
+      [
+        "import socket",
+        "class TCPConnector:",
+        "    def __init__(self, **kwargs):",
+        "        if kwargs.get('family') != socket.AF_INET:",
+        "            raise RuntimeError('IPv4 required')",
+        "        if kwargs.get('force_close') is not True:",
+        "            raise RuntimeError('force_close required')",
+        "    async def close(self):",
+        "        return None"
+      ].join("\n")
+    );
+    fs.writeFileSync(
+      path.join(directory, "edge_tts.py"),
+      [
+        "class Communicate:",
+        "    def __init__(self, text, **kwargs):",
+        "        if text != 'apple':",
+        "            raise RuntimeError('unexpected text')",
+        "        if kwargs.get('voice') != 'en-US-AriaNeural':",
+        "            raise RuntimeError('unexpected voice')",
+        "        if kwargs.get('rate') != '-12%':",
+        "            raise RuntimeError('unexpected rate')",
+        "        if kwargs.get('connector') is None:",
+        "            raise RuntimeError('connector required')",
+        "    async def stream(self):",
+        "        yield {'type': 'metadata'}",
+        "        yield {'type': 'audio', 'data': b'ID3' + (b'a' * 128)}"
+      ].join("\n")
+    );
+    const result = spawnSync(
+      python,
+      [
+        path.resolve("scripts/vocab-audio-edge-tts.py")
+      ],
+      {
+        input: JSON.stringify({
+          subject: "english",
+          language: "en",
+          text: "apple",
+          voice: "en-US-AriaNeural",
+          rate: "-12%"
+        }),
+        env: {
+          ...process.env,
+          PYTHONDONTWRITEBYTECODE: "1",
+          PYTHONPATH: directory
+        },
+        timeout: 10_000,
+        windowsHide: true
+      }
+    );
+    assert.equal(result.status, 0, result.stderr?.toString());
+    assert.equal(Buffer.from(result.stdout).subarray(0, 3).toString(), "ID3");
+    assert.equal(result.stderr.length, 0);
+    assert.equal(result.stdout.includes(Buffer.from("apple")), false);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 function writePreset(root, bucket, hash) {
   const directory = path.join(root, bucket);
