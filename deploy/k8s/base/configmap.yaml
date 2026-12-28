@@ -9,6 +9,8 @@ data:
   ATTACHMENTS_DIR: /app/data/attachments
   BACKUP_DIR: /app/data/backups
   VOCAB_AUDIO_DIR: /home/public/ssaa-data/vocab-audio
+  VOCAB_AUDIO_PRIVATE_DIR: /app/data/vocab-audio-private
+  VOCAB_AUDIO_GENERATION_ENABLED: "false"
   TZ: Asia/Shanghai
   PUBLIC_WEB_URL: "http://192.168.1.66"
   OCR_BASE_URL: http://xiaoan-ocr.xiaoan-ocr.svc.cluster.local:8000

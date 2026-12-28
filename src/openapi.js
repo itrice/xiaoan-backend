@@ -3657,6 +3657,86 @@ const vocabWordbookDeletedSchema = {
   additionalProperties: false
 };
 
+const vocabAudioJobFields = {
+  jobId: { type: "string" },
+  textbookId: { type: "integer", minimum: 1 },
+  mode: { type: "string", enum: ["missing", "all"] },
+  status: {
+    type: "string",
+    enum: ["queued", "running", "completed", "partial_failed", "failed"]
+  },
+  total: { type: "integer", minimum: 1 },
+  processed: { type: "integer", minimum: 0 },
+  succeeded: { type: "integer", minimum: 0 },
+  failed: { type: "integer", minimum: 0 },
+  errorCode: anyOfNullable({ type: "string" }),
+  createdAt: { type: "string", format: "date-time" },
+  startedAt: anyOfNullable({ type: "string", format: "date-time" }),
+  finishedAt: anyOfNullable({ type: "string", format: "date-time" })
+};
+
+const vocabAudioJobRequired = [
+  "jobId",
+  "textbookId",
+  "mode",
+  "status",
+  "total",
+  "processed",
+  "succeeded",
+  "failed",
+  "errorCode",
+  "createdAt",
+  "startedAt",
+  "finishedAt"
+];
+
+const vocabAudioJobSchema = {
+  type: "object",
+  required: vocabAudioJobRequired,
+  properties: vocabAudioJobFields,
+  additionalProperties: false
+};
+
+const vocabAudioJobStartedSchema = {
+  type: "object",
+  required: [...vocabAudioJobRequired, "reused"],
+  properties: {
+    ...vocabAudioJobFields,
+    reused: { type: "boolean" }
+  },
+  additionalProperties: false
+};
+
+const vocabAudioSummarySchema = {
+  type: "object",
+  required: [
+    "textbookId",
+    "generationAvailable",
+    "total",
+    "ready",
+    "missing",
+    "job"
+  ],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    generationAvailable: { type: "boolean" },
+    total: { type: "integer", minimum: 0 },
+    ready: { type: "integer", minimum: 0 },
+    missing: { type: "integer", minimum: 0 },
+    job: anyOfNullable(ref("VocabAudioJob"))
+  },
+  additionalProperties: false
+};
+
+const vocabAudioJobInputSchema = {
+  type: "object",
+  required: ["mode"],
+  properties: {
+    mode: { type: "string", enum: ["missing", "all"] }
+  },
+  additionalProperties: false
+};
+
 const vocabWordbookImportInputSchema = {
   type: "object",
   required: ["text"],
@@ -4586,6 +4666,10 @@ const components = {
     VocabWordbookCreated: vocabWordbookCreatedSchema,
     VocabWordbookPatch: vocabWordbookPatchSchema,
     VocabWordbookDeleted: vocabWordbookDeletedSchema,
+    VocabAudioJob: vocabAudioJobSchema,
+    VocabAudioJobStarted: vocabAudioJobStartedSchema,
+    VocabAudioSummary: vocabAudioSummarySchema,
+    VocabAudioJobInput: vocabAudioJobInputSchema,
     VocabWordbookImportInput: vocabWordbookImportInputSchema,
     VocabWordbookImportRow: vocabWordbookImportRowSchema,
     VocabWordbookImport: vocabWordbookImportSchema,
@@ -7768,6 +7852,167 @@ Object.assign(paths, {
         400: errorResponse("表格格式无效、缺少单词表头或单元格过长"),
         413: errorResponse("导入表格请求内容超过 10 MB"),
         404: errorResponse("词书不存在或不是英语词书")
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/audio-summary": {
+    get: {
+      tags: ["字词"],
+      summary: "读取英语词书音频准备情况",
+      description:
+        "只针对用户自建英语词书，按当前家庭统计整本音频准备情况；公共预置音频也计为已准备。",
+      operationId: "getVocabWordbookAudioSummary",
+      parameters: [idParameter("英语词书编号")],
+      responses: {
+        200: jsonResponse("音频准备情况", ref("VocabAudioSummary"), {
+          textbookId: 12,
+          generationAvailable: true,
+          total: 100,
+          ready: 80,
+          missing: 20,
+          job: null
+        }),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("英语词书不存在"),
+        409: errorResponse("公共教材不使用家庭音频生成")
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/audio-jobs": {
+    post: {
+      tags: ["字词"],
+      summary: "生成或重新生成整本英语词书音频",
+      description:
+        "mode=missing 补齐缺少音频的词，mode=all 重新生成整本。同一家庭同一词书同时只运行一个任务；重复提交返回已有活动任务。",
+      operationId: "startVocabWordbookAudioJob",
+      parameters: [idParameter("英语词书编号")],
+      requestBody: requestBody(ref("VocabAudioJobInput"), {
+        example: { mode: "missing" }
+      }),
+      responses: {
+        200: jsonResponse(
+          "已有活动任务",
+          ref("VocabAudioJobStarted"),
+          {
+            jobId: "vaj_existing",
+            textbookId: 12,
+            mode: "missing",
+            status: "running",
+            total: 20,
+            processed: 3,
+            succeeded: 3,
+            failed: 0,
+            errorCode: null,
+            createdAt: "2026-12-28T00:00:00.000Z",
+            startedAt: "2026-12-28T00:00:01.000Z",
+            finishedAt: null,
+            reused: true
+          }
+        ),
+        202: jsonResponse(
+          "已开始整本音频任务",
+          ref("VocabAudioJobStarted"),
+          {
+            jobId: "vaj_new",
+            textbookId: 12,
+            mode: "missing",
+            status: "queued",
+            total: 20,
+            processed: 0,
+            succeeded: 0,
+            failed: 0,
+            errorCode: null,
+            createdAt: "2026-12-28T00:00:00.000Z",
+            startedAt: null,
+            finishedAt: null,
+            reused: false
+          }
+        ),
+        400: errorResponse("mode 或词书编号无效"),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("英语词书不存在"),
+        409: errorResponse("公共教材不可生成，或没有需要处理的词", {
+          error: "这本词书的音频已经齐全",
+          code: "VOCAB_AUDIO_NOTHING_TO_GENERATE"
+        }),
+        503: errorResponse("当前环境未开启音频生成", {
+          error: "当前环境未开启音频生成",
+          code: "VOCAB_AUDIO_GENERATION_UNAVAILABLE"
+        })
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/audio-jobs/{jobId}": {
+    get: {
+      tags: ["字词"],
+      summary: "读取整本英语词书音频任务进度",
+      description:
+        "任务按当前家庭和英语词书隔离；完成后成功项已原子替换，失败项可直接重新发起任务。",
+      operationId: "getVocabWordbookAudioJob",
+      parameters: [
+        idParameter("英语词书编号"),
+        {
+          name: "jobId",
+          in: "path",
+          required: true,
+          schema: { type: "string", minLength: 1, maxLength: 80 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("音频任务进度", ref("VocabAudioJob")),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("任务或英语词书不存在")
+      }
+    }
+  },
+  "/api/vocab/audio": {
+    get: {
+      tags: ["字词"],
+      summary: "读取当前家庭可用的听写音频",
+      description:
+        "英语词条优先使用当前家庭生成的音频，其次回退公共预置音频；语文使用公共预置音频。响应不进入共享缓存。",
+      operationId: "getVocabAudio",
+      parameters: [
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          schema: { type: "string", enum: ["chinese", "english"] }
+        },
+        {
+          name: "term",
+          in: "query",
+          required: true,
+          schema: { type: "string", minLength: 1, maxLength: 100 }
+        },
+        {
+          name: "textbookId",
+          in: "query",
+          required: false,
+          description:
+            "当前听写使用的词书编号；提供时只优先取该家庭在这本词书中的生成音频，缺省时按家庭当前生成音频选择。",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "format",
+          in: "query",
+          required: false,
+          schema: {
+            type: "string",
+            enum: ["mp3", "ogg"],
+            default: "mp3"
+          }
+        }
+      ],
+      responses: {
+        200: binaryResponse("听写音频", "audio/*"),
+        206: binaryResponse("听写音频片段", "audio/*"),
+        400: errorResponse("学科、词条或格式无效"),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("该听写音频暂不可用", {
+          error: "该听写音频暂不可用",
+          code: "AUDIO_NOT_FOUND"
+        })
       }
     }
   },

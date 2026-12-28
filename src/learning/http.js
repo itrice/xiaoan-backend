@@ -263,6 +263,7 @@ export function createLearningHttpHandlers({
   dailyDetailService = null,
   pageService = null,
   vocabAudioCatalog,
+  vocabAudioGeneration = null,
   serveAudioAsset,
   agentServiceToken = ""
 }) {
@@ -284,11 +285,19 @@ export function createLearningHttpHandlers({
       url.searchParams.get("format"),
       defaultFormat
     );
-    const asset = await vocabAudioCatalog.resolve(
-      grant.subject,
-      grant.term,
-      format
-    );
+    const asset =
+      vocabAudioGeneration && context?.familyId
+        ? await vocabAudioGeneration.resolveAudio({
+            familyId: context.familyId,
+            subject: grant.subject,
+            term: grant.term,
+            format
+          })
+        : await vocabAudioCatalog.resolve(
+            grant.subject,
+            grant.term,
+            format
+          );
     if (!asset) {
       throw new LearningHttpError(
         404,
