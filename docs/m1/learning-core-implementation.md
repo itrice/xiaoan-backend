@@ -269,6 +269,8 @@ GET  /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
 GET  /api/learning/v2/audio/{audio_id}?format=mp3|ogg
 GET  /api/learning/v2/progress
 GET  /api/learning/v2/reports/weekly?to=<ISO time>
+GET  /api/learning/v2/reports/history
+GET  /api/learning/v2/reports/history/{report_type}/{period_key}
 GET  /api/parent/children/{child_id}/daily-learning
 GET  /api/parent/children/{child_id}/daily-learning/records/{record_id}
 GET  /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
@@ -544,6 +546,7 @@ If-None-Match: "<last-etag>"   # 可选
 - 数学诊断、最小知识缺口、提示修补、独立练习、同知识点不同题的真实变式、延迟保持与下次复习展示；
 - 数学当前任务生成、提示阶梯、答案门控、确定性判题、独立/提示证据、练习后动态推进任务；
 - `/api/learning/v2/progress` 与周报汇总 `learning_evidence / learning_mastery / learning_review_items`，输出稳定知识点、优先缺口、家长行动和真实数据边界；
+- 历史报告只读接口从 `report_snapshots` 返回当前家庭、当前孩子的旧版日报/周报列表与详情；详情只白名单化呈现快照中的报告事实，损坏或缺失载荷显式返回 `snapshotStatus=unavailable`，不读取当前题库或待复习队列补算；平台管理员和终端身份不能绕过家庭授权；
 - 英语与语文听写任务、标准音频授权、统一 `manual_check`、键入校验、错词修复、延迟保持和隔离；
 - 学生与家长共用同一人工核对主链，实际操作者只进入审计字段，不改变政策结果；
 - 到期复习实例原子消费、当天离队和严格晚于家庭自然日的下一次调度；
@@ -590,7 +593,7 @@ If-None-Match: "<last-etag>"   # 可选
 本轮验证：
 
 - `pnpm test`：517/517 通过；
-- 本轮受影响测试：`learning-session-records` 覆盖唯一场次、待核对、原子核对、幂等回执、`unchecked` 不推进、跨日归属、隔离、不可变快照和删除联动；`learning-session-records-http` 覆盖 Web/旧接口兼容、ESP32 上报、家长只读、匿名/设备/管理员拒绝、跨家庭/孩子、私有缓存及 500 日志最小化；`migrations` 覆盖 v47→v48 历史回填、视图和幂等；`api-docs` 覆盖 OpenAPI `0.39.0`、五条新路径和只读/缓存约束；
+- 本轮受影响测试：`learning-session-records` 覆盖唯一场次、待核对、原子核对、幂等回执、`unchecked` 不推进、跨日归属、隔离、不可变快照和删除联动；`learning-session-records-http` 覆盖 Web/旧接口兼容、ESP32 上报、家长只读、匿名/设备/管理员拒绝、跨家庭/孩子、私有缓存及 500 日志最小化；`migrations` 覆盖 v47→v48 历史回填、视图和幂等；`api-docs` 覆盖 OpenAPI `0.40.0`、历史报告只读路径和私有缓存约束；
 - 既有学习核心回归继续通过：`learning-family-time`、`learning-core-v3`、`learning-daily-detail`、`learning-daily-detail-http`、`learning-dictation-plan`、`question-basic-types`、`question-intake-ocr-agent`；
 - 受影响源文件 `node --check` 与 `git diff --check` 通过；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
