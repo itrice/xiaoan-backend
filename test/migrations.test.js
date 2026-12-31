@@ -126,7 +126,7 @@ function createLegacyDatabase(filePath) {
 test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   const repository = new LearningRepository();
 
-    assert.equal(repository.getSchemaVersion(), 47);
+    assert.equal(repository.getSchemaVersion(), 49);
   assert.equal(repository.lastBackupPath, null);
   assert.equal(repository.getStudent().name, "六年级同学");
   assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -187,7 +187,9 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
       "mistake_part_calculation_layout",
       "vocab_english_auto_wait_seconds",
       "vocab_chinese_auto_wait_seconds",
-      "question_attachment_asset_roles"
+      "question_attachment_asset_roles",
+      "m1_session_records_and_verification",
+      "vocab_audio_generation"
     ]
   );
   assert.equal(migrations[0].checksum.length, 64);
@@ -237,9 +239,10 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
   assert.equal(migrations[44].checksum.length, 64);
   assert.equal(migrations[45].checksum.length, 64);
   assert.equal(migrations[46].checksum.length, 64);
+  assert.equal(migrations[47].checksum.length, 64);
   assert.equal(
     Number(repository.db.prepare("PRAGMA user_version").get().user_version),
-    47
+    49
   );
 
   for (const table of [
@@ -267,7 +270,12 @@ test("新数据库建立版本化迁移记录并初始化基线数据", () => {
     "learning_submitted_records",
     "learning_submitted_record_corrections",
     "learning_review_instances",
-    "learning_cursor_revisions"
+    "learning_cursor_revisions",
+    "learning_session_records",
+    "learning_session_record_items",
+    "learning_session_verification_receipts",
+    "vocab_audio_assets",
+    "vocab_audio_jobs"
   ]) {
     assert.ok(
       repository.db
@@ -340,7 +348,7 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     createLegacyDatabase(databasePath);
 
     const repository = new LearningRepository(databasePath);
-  assert.equal(repository.getSchemaVersion(), 47);
+    assert.equal(repository.getSchemaVersion(), 49);
     assert.ok(repository.lastBackupPath);
     assert.equal(fs.existsSync(repository.lastBackupPath), true);
     assert.equal(repository.getDefaultFamily().name, "我的家庭");
@@ -391,13 +399,13 @@ test("旧数据库自动升级、创建校验备份并保留学习记录", () =>
     repository.close();
     const reopened = new LearningRepository(databasePath);
     assert.equal(reopened.lastBackupPath, null);
-    assert.equal(reopened.getSchemaVersion(), 47);
+    assert.equal(reopened.getSchemaVersion(), 49);
     assert.equal(reopened.listMistakes().length, 1);
     assert.equal(
       reopened.db
         .prepare("SELECT COUNT(*) AS count FROM schema_migrations")
         .get().count,
-      47
+      49
     );
 
     try {
@@ -474,8 +482,8 @@ test("已有 v1 数据库可以增量升级到最新版本", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 1);
-  assert.equal(result.toVersion, 47);
-  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
+  assert.equal(result.toVersion, 49);
+  assert.deepEqual(result.appliedVersions, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
   assert.equal(
     db
       .prepare(
@@ -499,7 +507,7 @@ test("已有训练计划升级到最新版本后默认保留按完成天数模�
   ).run(timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
+  assert.equal(result.toVersion, 49);
   const plan = db
     .prepare(
       `SELECT plan_mode, daily_new_count, duration_days
@@ -519,8 +527,8 @@ test("已有 v2 数据库可以增量升级到最新数据模型", () => {
 
   const result = migrateDatabase(db);
   assert.equal(result.fromVersion, 2);
-  assert.equal(result.toVersion, 47);
-  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
+  assert.equal(result.toVersion, 49);
+  assert.deepEqual(result.appliedVersions, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
   const toolColumns = new Set(
     db
       .prepare('PRAGMA table_info("tool_calls")')
@@ -546,8 +554,8 @@ test("已有 v3 数据库可以增量升级到最新数据模型", () => {
   assert.equal(getSchemaVersion(db), 3);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
-  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
+  assert.equal(result.toVersion, 49);
+  assert.deepEqual(result.appliedVersions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
   const mistakeColumns = new Set(
     db
       .prepare('PRAGMA table_info("mistakes")')
@@ -572,8 +580,8 @@ test("已有 v4 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 4);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
-  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
+  assert.equal(result.toVersion, 49);
+  assert.deepEqual(result.appliedVersions, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
   assert.equal(
     db
       .prepare(
@@ -591,8 +599,8 @@ test("已有 v5 数据库可以增量升级到最新模型", () => {
   assert.equal(getSchemaVersion(db), 5);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
-  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
+  assert.equal(result.toVersion, 49);
+  assert.deepEqual(result.appliedVersions, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
   assert.equal(
     db
       .prepare(
@@ -618,8 +626,8 @@ test("已有 v6 数据库可以增量升级到 v9 掌握证据模型", () => {
   assert.equal(getSchemaVersion(db), 6);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
-  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]);
+  assert.equal(result.toVersion, 49);
+  assert.deepEqual(result.appliedVersions, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]);
   assert.equal(
     db
       .prepare(
@@ -722,7 +730,7 @@ test("v7 零作答旧题升级后补齐掌握证据且不重复回填", () => {
   );
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
+  assert.equal(result.toVersion, 49);
   const zeroEvidence = db
     .prepare(
       `SELECT evidence_type, attempt_id, previous_status, next_status
@@ -870,7 +878,7 @@ test("v30 回填旧导入批次的家庭与孩子归属，并按孩子隔离幂�
   ).run(scanA, timestamp, timestamp);
 
   const result = migrateDatabase(db);
-  assert.equal(result.toVersion, 47);
+  assert.equal(result.toVersion, 49);
   const batch = db
     .prepare(
       `SELECT family_id, student_id FROM question_scan_import_batches
@@ -1584,7 +1592,9 @@ test("v46 旧扫描切图升级到 v47 时标记为 OCR 证据并保留历史快
       "2026-12-25T00:00:00.000Z"
     );
 
-    const result = migrateDatabase(db);
+    const result = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 47)
+    });
     assert.equal(result.fromVersion, 46);
     assert.equal(result.toVersion, 47);
     assert.deepEqual(result.appliedVersions, [47]);
@@ -1646,6 +1656,300 @@ test("v46 旧扫描切图升级到 v47 时标记为 OCR 证据并保留历史快
       "00000000-0000-4000-8000-000000000001.png"
     );
     assert.equal(historicalSnapshotAsset.alt_text, "历史快照 1");
+  } finally {
+    db.close();
+  }
+});
+
+test("v47 升级到 v48 回填听写场次记录且保持历史和迁移幂等", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 47)
+    });
+    assert.equal(getSchemaVersion(db), 47);
+
+    const familyId = Number(
+      db.prepare("SELECT id FROM families ORDER BY id LIMIT 1").get().id
+    );
+    const studentId = Number(
+      db
+        .prepare(
+          "SELECT id FROM students WHERE family_id = ? ORDER BY id LIMIT 1"
+        )
+        .get(familyId).id
+    );
+    const timestamp = "2026-12-18T02:00:00.000Z";
+    const sessionId = "ses_m48_backfill";
+    const taskId = "task_m48_backfill";
+    db.prepare(
+      `INSERT INTO learning_sessions (
+        id, family_id, student_id, kind, subject, status, time_budget_seconds,
+        current_task_id, policy_version, request_id, created_by_source,
+        created_by_user_id, created_at, updated_at, expires_at, completed_at,
+        focus_json
+      ) VALUES (?, ?, ?, 'dictation', 'english', 'completed', 900, NULL,
+        'm1-v3.0', 'm48-backfill', 'parent_session', 42, ?, ?, ?, ?, '{}')`
+    ).run(
+      sessionId,
+      familyId,
+      studentId,
+      timestamp,
+      timestamp,
+      "2026-12-19T02:00:00.000Z",
+      timestamp
+    );
+    db.prepare(
+      `INSERT INTO learning_tasks (
+        id, session_id, family_id, student_id, position, task_kind,
+        content_type, content_id, status, hint_level, answer_revealed,
+        attempts_count, created_at, presented_at, completed_at,
+        learning_phase, knowledge_point
+      ) VALUES (?, ?, ?, ?, 0, 'dictation_new', 'vocabulary', 17,
+        'completed', 0, 0, 1, ?, ?, ?, 'practice', '')`
+    ).run(
+      taskId,
+      sessionId,
+      familyId,
+      studentId,
+      timestamp,
+      timestamp,
+      timestamp
+    );
+    db.prepare(
+      `INSERT INTO learning_task_snapshots (
+        task_id, family_id, student_id, session_id, subject, task_kind,
+        content_type, content_id, learning_phase, knowledge_point,
+        snapshot_status, snapshot_json, content_version, created_at
+      ) VALUES (?, ?, ?, ?, 'english', 'dictation_new', 'vocabulary', 17,
+        'practice', '', 'available', ?, 'm1-vocab-17', ?)`
+    ).run(
+      taskId,
+      familyId,
+      studentId,
+      sessionId,
+      JSON.stringify({
+        schemaVersion: 1,
+        type: "dictation",
+        display: "apple",
+        clue: "苹果",
+        phonetic: "/ˈæpəl/",
+        meaning: "苹果",
+        term: "apple",
+        expectedAnswer: "apple"
+      }),
+      timestamp
+    );
+    const evidenceId = Number(
+      db
+        .prepare(
+          `INSERT INTO learning_evidence (
+            event_id, session_id, task_id, family_id, student_id, subject,
+            track_key, content_type, content_id, evidence_kind,
+            submitted_answer, answer_mode, source, correct, independent,
+            confidence, hint_level, answer_revealed, is_transfer,
+            is_retention, error_category, previous_stage, next_stage,
+            interval_days, policy_version, occurred_at, received_at,
+            verification, assistance, operator_role, operator_user_id
+          ) VALUES (
+            'evt_m48_backfill_0001', ?, ?, ?, ?, 'english',
+            'vocab:english:17', 'vocabulary', 17, 'answer', '',
+            'manual_check', 'web', 1, 0, 'self_reported', 0, 0, 0, 0, '',
+            'GUIDED', 'GUIDED', 1, 'm1-v3.0', ?, ?, 'manual_check',
+            'none', 'parent', 42
+          )`
+        )
+        .run(
+          sessionId,
+          taskId,
+          familyId,
+          studentId,
+          timestamp,
+          timestamp
+        ).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO learning_submitted_records (
+        record_id, family_id, student_id, session_id, task_id, evidence_id,
+        snapshot_task_id, source_event_id, learning_date, time_zone,
+        submitted_at, occurred_at, received_at, subject, session_kind,
+        session_title, task_kind, task_source, learning_phase,
+        knowledge_point, content_type, content_id, submitted_answer, result,
+        correct, verification, answer_mode, confidence, assistance,
+        operator_role, operator_user_id, hint_level, hint_used,
+        answer_revealed, independent, error_category, previous_stage,
+        next_stage, interval_days, policy_version, snapshot_status, created_at
+      ) VALUES (
+        'lrec_m48_backfill', ?, ?, ?, ?, ?, ?, 'evt_m48_backfill_0001',
+        '2026-12-18', 'Asia/Shanghai', ?, ?, ?, 'english', 'dictation',
+        '英语听写', 'dictation_new', 'new', 'practice', '',
+        'vocabulary', 17, '', 'correct', 1, 'manual_check', 'manual_check',
+        'self_reported', 'none', 'parent', 42, 0, 0, 0, 0, '',
+        'GUIDED', 'GUIDED', 1, 'm1-v3.0', 'available', ?
+      )`
+    ).run(
+      familyId,
+      studentId,
+      sessionId,
+      taskId,
+      evidenceId,
+      taskId,
+      timestamp,
+      timestamp,
+      timestamp,
+      timestamp
+    );
+
+    const result = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 48)
+    });
+    assert.equal(result.fromVersion, 47);
+    assert.equal(result.toVersion, 48);
+    assert.deepEqual(result.appliedVersions, [48]);
+    assert.equal(getSchemaVersion(db), 48);
+
+    const records = db
+      .prepare(
+        `SELECT session_id, family_id, student_id, kind, subject, source,
+                status, title, learning_date, time_zone, started_at,
+                terminal_completed_at, completed_at, policy_version
+         FROM learning_session_records`
+      )
+      .all();
+    assert.equal(records.length, 1);
+    assert.equal(records[0].session_id, sessionId);
+    assert.equal(records[0].family_id, familyId);
+    assert.equal(records[0].student_id, studentId);
+    assert.equal(records[0].kind, "dictation");
+    assert.equal(records[0].subject, "english");
+    assert.equal(records[0].source, "web");
+    assert.equal(records[0].status, "completed");
+    assert.equal(records[0].title, "英语听写");
+    assert.equal(records[0].learning_date, "2026-12-18");
+    assert.equal(records[0].time_zone, "Asia/Shanghai");
+    assert.equal(records[0].terminal_completed_at, null);
+    assert.equal(records[0].completed_at, timestamp);
+
+    const items = db
+      .prepare(
+        `SELECT session_id, task_id, item_type, task_kind, task_source,
+                content_type, content_id, snapshot_status, result,
+                verification, answer_mode, operator_role, operator_user_id,
+                submitted_record_id
+         FROM learning_session_record_items`
+      )
+      .all();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].session_id, sessionId);
+    assert.equal(items[0].task_id, taskId);
+    assert.equal(items[0].item_type, "new");
+    assert.equal(items[0].task_kind, "dictation_new");
+    assert.equal(items[0].task_source, "new");
+    assert.equal(items[0].content_type, "vocabulary");
+    assert.equal(items[0].content_id, 17);
+    assert.equal(items[0].snapshot_status, "available");
+    assert.equal(items[0].result, "correct");
+    assert.equal(items[0].verification, "manual_check");
+    assert.equal(items[0].answer_mode, "manual_check");
+    assert.equal(items[0].operator_role, "parent");
+    assert.equal(items[0].operator_user_id, 42);
+    assert.equal(items[0].submitted_record_id, "lrec_m48_backfill");
+
+    const visible = db
+      .prepare(
+        `SELECT result, verification, session_source, session_completed_at,
+                visible_seq
+         FROM learning_daily_visible_records
+         WHERE record_id = 'lrec_m48_backfill'`
+      )
+      .get();
+    assert.equal(visible.result, "correct");
+    assert.equal(visible.verification, "manual_check");
+    assert.equal(visible.session_source, "web");
+    assert.equal(visible.session_completed_at, timestamp);
+    assert.ok(Number(visible.visible_seq) > 0);
+
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE learning_session_records SET status = 'pending_verification' WHERE session_id = ?"
+          )
+          .run(sessionId),
+      /completed learning session records are immutable/
+    );
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            "UPDATE learning_session_record_items SET result = 'incorrect' WHERE task_id = ?"
+          )
+          .run(taskId),
+      /learning session record item result is immutable/
+    );
+
+    const rerun = migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 48)
+    });
+    assert.deepEqual(rerun.appliedVersions, []);
+    assert.equal(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM learning_session_record_items"
+        )
+        .get().count,
+      1
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("v48 升级到 v49 只新增家庭词书音频当前资产和任务表", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateDatabase(db, {
+      migrations: SCHEMA_MIGRATIONS.slice(0, 48)
+    });
+    assert.equal(getSchemaVersion(db), 48);
+
+    const result = migrateDatabase(db);
+    assert.equal(result.fromVersion, 48);
+    assert.equal(result.toVersion, 49);
+    assert.deepEqual(result.appliedVersions, [49]);
+
+    for (const table of ["vocab_audio_assets", "vocab_audio_jobs"]) {
+      assert.ok(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+          )
+          .get(table),
+        `缺少 ${table} 表`
+      );
+    }
+    assert.deepEqual(
+      db.prepare("PRAGMA table_info('vocab_audio_assets')").all().map(
+        (column) => column.name
+      ),
+      [
+        "family_id",
+        "textbook_id",
+        "subject",
+        "term_key",
+        "reading_text",
+        "mp3_storage_key",
+        "mp3_size",
+        "ogg_storage_key",
+        "ogg_size",
+        "created_at",
+        "updated_at"
+      ]
+    );
+    const rerun = migrateDatabase(db);
+    assert.deepEqual(rerun.appliedVersions, []);
   } finally {
     db.close();
   }

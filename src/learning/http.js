@@ -13,6 +13,19 @@ const DAILY_RECORD_PATH =
   /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning\/records\/([A-Za-z0-9_.:-]+)$/;
 const DAILY_ASSET_PATH =
   /^\/api\/parent\/children\/([A-Za-z0-9_-]+)\/daily-learning\/assets\/([A-Za-z0-9_.:-]+)$/;
+const RECORD_SESSIONS_PATH =
+  /^\/api\/learning\/v2\/record-sessions$/;
+const RECORD_SESSION_PATH =
+  /^\/api\/learning\/v2\/record-sessions\/([A-Za-z0-9_.:-]{4,160})$/;
+const RECORD_VERIFICATION_PATH =
+  /^\/api\/learning\/v2\/record-sessions\/([A-Za-z0-9_.:-]{4,160})\/verification$/;
+const PARENT_RECORDS_PATH = /^\/api\/parent\/learning-records$/;
+const PARENT_RECORD_PATH =
+  /^\/api\/parent\/learning-records\/([A-Za-z0-9_.:-]{4,160})$/;
+const LEGACY_REPORT_HISTORY_PATH =
+  /^\/api\/learning\/v2\/reports\/history$/;
+const LEGACY_REPORT_DETAIL_PATH =
+  /^\/api\/learning\/v2\/reports\/history\/([^/]+)\/([^/]+)$/;
 
 const INTERNAL_SESSION_PATH =
   /^\/internal\/v1\/learning\/sessions\/([A-Za-z0-9_-]+)$/;
@@ -252,8 +265,10 @@ function toProtocolEventResult(
 export function createLearningHttpHandlers({
   service,
   dailyDetailService = null,
+  legacyReportService = null,
   pageService = null,
   vocabAudioCatalog,
+  vocabAudioGeneration = null,
   serveAudioAsset,
   agentServiceToken = ""
 }) {
@@ -275,11 +290,19 @@ export function createLearningHttpHandlers({
       url.searchParams.get("format"),
       defaultFormat
     );
-    const asset = await vocabAudioCatalog.resolve(
-      grant.subject,
-      grant.term,
-      format
-    );
+    const asset =
+      vocabAudioGeneration && context?.familyId
+        ? await vocabAudioGeneration.resolveAudio({
+            familyId: context.familyId,
+            subject: grant.subject,
+            term: grant.term,
+            format
+          })
+        : await vocabAudioCatalog.resolve(
+            grant.subject,
+            grant.term,
+            format
+          );
     if (!asset) {
       throw new LearningHttpError(
         404,
@@ -375,7 +398,149 @@ export function createLearningHttpHandlers({
         "每日学习明细接口不存在"
       );
     }
+    if (/^\/api\/parent\/learning-records(?:\/|$)/.test(pathname)) {
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "家长学习记录接口只支持只读查询"
+        );
+      }
+      if (PARENT_RECORDS_PATH.test(pathname)) {
+        sendJson(
+          response,
+          200,
+          service.listParentLearningRecords(request.tenantContext, {
+            childId: url.searchParams.get("childId"),
+            status: url.searchParams.get("status")
+          })
+        );
+        return true;
+      }
+      const recordMatch = PARENT_RECORD_PATH.exec(pathname);
+      if (recordMatch) {
+        sendJson(
+          response,
+          200,
+          service.getParentLearningRecord(request.tenantContext, {
+            sessionId: safeDecode(recordMatch[1]),
+            childId: url.searchParams.get("childId")
+          })
+        );
+        return true;
+      }
+      throw new LearningHttpError(
+        404,
+        "LEARNING_RECORD_ROUTE_NOT_FOUND",
+        "家长学习记录接口不存在"
+      );
+    }
     if (!pathname.startsWith("/api/learning/v2/")) return false;
+
+    if (
+      /^\/api\/learning\/v2\/reports\/history(?:\/|$)/.test(pathname)
+    ) {
+      if (!legacyReportService) {
+        throw new LearningHttpError(
+          503,
+          "LEGACY_REPORT_UNAVAILABLE",
+          "历史报告暂不可用"
+        );
+      }
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEGACY_REPORT_METHOD_NOT_ALLOWED",
+          "历史报告只支持只读查询"
+        );
+      }
+      if (LEGACY_REPORT_HISTORY_PATH.test(pathname)) {
+        sendJson(
+          response,
+          200,
+          legacyReportService.list(request.tenantContext)
+        );
+        return true;
+      }
+      const reportMatch = LEGACY_REPORT_DETAIL_PATH.exec(pathname);
+      if (reportMatch) {
+        sendJson(
+          response,
+          200,
+          legacyReportService.get(
+            request.tenantContext,
+            safeDecode(reportMatch[1]),
+            safeDecode(reportMatch[2])
+          )
+        );
+        return true;
+      }
+      throw new LearningHttpError(
+        404,
+        "LEGACY_REPORT_ROUTE_NOT_FOUND",
+        "历史报告接口不存在"
+      );
+    }
+
+    if (RECORD_SESSIONS_PATH.test(pathname)) {
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "学习记录列表只支持只读查询"
+        );
+      }
+      sendJson(
+        response,
+        200,
+        service.listRecordSessions(request.tenantContext, {
+          status: url.searchParams.get("status")
+        })
+      );
+      return true;
+    }
+
+    const verificationMatch = RECORD_VERIFICATION_PATH.exec(pathname);
+    if (verificationMatch) {
+      if (request.method !== "POST") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "学习记录核对只支持 POST"
+        );
+      }
+      const body = await readJson(request);
+      sendJson(
+        response,
+        200,
+        service.verifyRecordSession(
+          request.tenantContext,
+          safeDecode(verificationMatch[1]),
+          body
+        )
+      );
+      return true;
+    }
+
+    const recordSessionMatch = RECORD_SESSION_PATH.exec(pathname);
+    if (recordSessionMatch) {
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEARNING_RECORD_METHOD_NOT_ALLOWED",
+          "学习场次详情只支持只读查询"
+        );
+      }
+      sendJson(
+        response,
+        200,
+        service.getRecordSession(
+          request.tenantContext,
+          safeDecode(recordSessionMatch[1])
+        )
+      );
+      return true;
+    }
 
     if (
       request.method === "POST" &&
@@ -645,7 +810,10 @@ export function createLearningHttpHandlers({
       const page = await pageService.getPage(
         context,
         safeDecode(pageMatch[1]),
-        { ifNoneMatch: headerValue(request.headers, ["if-none-match"]) }
+        {
+          ifNoneMatch: headerValue(request.headers, ["if-none-match"]),
+          textScale: url.searchParams.get("text_scale")
+        }
       );
       const headers = {
         ETag: page.etag,

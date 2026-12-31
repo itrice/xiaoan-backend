@@ -593,7 +593,9 @@ export function createAuthService({
         const students = repository.listFamilyStudentsWithOptions(family.id, {
           includeArchived: true
         });
-        const devices = repository.listFamilyDevices(family.id);
+        const devices = repository.listFamilyDevices(family.id, {
+          includeRevoked: true
+        });
         return {
           ...family,
           quota: repository.getFamilyQuota(family.id),
@@ -625,7 +627,9 @@ export function createAuthService({
         students: repository.listFamilyStudentsWithOptions(family.id, {
           includeArchived: true
         }),
-        devices: repository.listFamilyDevices(family.id)
+        devices: repository.listFamilyDevices(family.id, {
+          includeRevoked: true
+        })
       };
     },
 

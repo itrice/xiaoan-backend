@@ -8,6 +8,28 @@ export const BODY = Object.freeze({
 export const FONT_SIZES = Object.freeze([28, 26, 24, 22, 20]);
 export const LINE_HEIGHT_MULTIPLIER = 1.55;
 
+export const TEXT_SCALE_LEVELS = Object.freeze([
+  "xsmall",
+  "small",
+  "default",
+  "large",
+  "xlarge"
+]);
+
+const FONT_SIZES_BY_TEXT_SCALE = Object.freeze({
+  xsmall: Object.freeze([20, 18, 16, 14]),
+  small: Object.freeze([24, 22, 20, 18, 16]),
+  default: FONT_SIZES,
+  large: Object.freeze([34, 32, 30, 28, 26, 24, 22, 20]),
+  xlarge: Object.freeze([40, 38, 36, 34, 32, 30, 28, 26, 24, 22, 20])
+});
+
+export function normalizeTextScale(value) {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!normalized) return "default";
+  return TEXT_SCALE_LEVELS.includes(normalized) ? normalized : null;
+}
+
 export function clean(value) {
   return String(value || "").replace(/\r\n?/g, "\n").trim();
 }
@@ -144,9 +166,11 @@ export function wrapText(text, maxWidth, fontSize) {
 
 export function layoutTextPage(
   text,
-  { width = BODY.width, height = BODY.height } = {}
+  { width = BODY.width, height = BODY.height, textScale = "default" } = {}
 ) {
-  for (const fontSize of FONT_SIZES) {
+  const scale = normalizeTextScale(textScale) || "default";
+  const fontSizes = FONT_SIZES_BY_TEXT_SCALE[scale];
+  for (const fontSize of fontSizes) {
     const lineHeight = fontSize * LINE_HEIGHT_MULTIPLIER;
     const maxLines = Math.floor(height / lineHeight);
     const lines = wrapText(text, width, fontSize);
@@ -154,7 +178,7 @@ export function layoutTextPage(
       return { fits: true, fontSize, lineHeight, maxLines, lines };
     }
   }
-  const fontSize = FONT_SIZES[FONT_SIZES.length - 1];
+  const fontSize = fontSizes[fontSizes.length - 1];
   const lineHeight = fontSize * LINE_HEIGHT_MULTIPLIER;
   return {
     fits: false,

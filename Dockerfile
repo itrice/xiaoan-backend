@@ -14,7 +14,8 @@ WORKDIR /app
 
 COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
-RUN apk add --no-cache fontconfig \
+RUN apk add --no-cache fontconfig ffmpeg python3 py3-pip \
+    && python3 -m pip install --no-cache-dir --break-system-packages "edge-tts==7.4.3" \
     && npm install --global pnpm@11.25.0 --no-audit --no-fund \
     && pnpm install --prod --frozen-lockfile --libc musl \
     && chown -R node:node /app/node_modules

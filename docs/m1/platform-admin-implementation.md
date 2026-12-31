@@ -17,7 +17,7 @@
 | 家庭列表与详情 | `GET /api/admin/families`、`GET /api/admin/families/{id}` | 只返回运营所需元数据，不返回密码哈希或设备令牌哈希 |
 | 家庭启停 | `PATCH /api/admin/families/{id}/status` | 停用后家庭会话立即失效；保留历史数据 |
 | 家庭配额 | `PATCH /api/admin/families/{id}/quota` | 同时约束孩子数与活动设备数 |
-| 设备吊销 | `POST /api/admin/devices/{id}/revoke` | 吊销后绑定与长期令牌立即失效 |
+| 设备吊销 | `POST /api/admin/devices/{id}/revoke` | 吊销后绑定与长期令牌立即失效，家庭设备列表不再展示；平台审计详情保留吊销记录 |
 | 公共题库运营 | `GET /api/admin/question-bank`、`POST /api/admin/question-bank/{id}/retire` | 只允许对已发布公共题执行下架 |
 | 功能开关 | `GET /api/admin/feature-flags`、`PATCH /api/admin/feature-flags/{key}` | 仅开放可选能力，不控制核心学习与安全 |
 | 平台审计 | `GET /api/admin/audit` | 只返回操作者、动作、目标及安全摘要 |
@@ -37,7 +37,7 @@
 
 - 风险 AI 或旧兼容能力可通过功能开关快速停用；
 - 家庭停用时保留数据，恢复状态即可重新访问；
-- 设备吊销为安全撤销，不提供“恢复同一令牌”，重新接入必须重新配对；
+- 设备吊销为安全撤销，不提供“恢复同一令牌”；终端清除旧凭据后可重新扫码，生成新的设备记录和新令牌；
 - 公共题下架保留记录与引用，不物理删除；
 - 代码回滚不会删除 v39 新增表，旧版本可忽略该表；若需关闭菜单，直接回退 Web 部署即可，数据库无需降级。
 

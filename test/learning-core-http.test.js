@@ -975,6 +975,43 @@ test("内部学习页面代理只返回当前设备会话的安全墨水瓶页�
     assert.equal(mathFrame.length, 48000);
     assert.ok(mathFrame.some((byte) => byte !== 0xff));
 
+    const largePageResponse = await rawFetch(
+      `${baseUrl}/internal/v1/learning/pages/${mathPageId}?text_scale=large`,
+      { headers }
+    );
+    assert.equal(largePageResponse.status, 200);
+    const largeEtag = largePageResponse.headers.get("etag");
+    assert.ok(largeEtag);
+    assert.notEqual(largeEtag, mathEtag);
+    const largeFrame = Buffer.from(await largePageResponse.arrayBuffer());
+    assert.equal(largeFrame.length, 48000);
+    assert.notDeepEqual(largeFrame, mathFrame);
+
+    const cachedLargePage = await rawFetch(
+      `${baseUrl}/internal/v1/learning/pages/${mathPageId}?text_scale=large`,
+      {
+        headers: { ...headers, "if-none-match": largeEtag }
+      }
+    );
+    assert.equal(cachedLargePage.status, 304);
+    assert.equal(cachedLargePage.headers.get("etag"), largeEtag);
+
+    const cachedDefaultPage = await rawFetch(
+      `${baseUrl}/internal/v1/learning/pages/${mathPageId}`,
+      {
+        headers: { ...headers, "if-none-match": mathEtag }
+      }
+    );
+    assert.equal(cachedDefaultPage.status, 304);
+    assert.equal(cachedDefaultPage.headers.get("etag"), mathEtag);
+
+    const invalidScale = await rawFetch(
+      `${baseUrl}/internal/v1/learning/pages/${mathPageId}?text_scale=giant`,
+      { headers }
+    );
+    assert.equal(invalidScale.status, 400);
+    assert.equal((await invalidScale.json()).code, "LEARNING_TEXT_SCALE_INVALID");
+
     const notModified = await fetchPage(mathPageId, headers, {
       "if-none-match": mathEtag
     });

@@ -335,8 +335,8 @@ test("每日明细 HTTP 接口提供私有只读查询、详情、附件和稳�
       assert.equal(payload.summary.recordCount, 3);
       assert.equal(payload.summary.sessionCount, 3);
       assert.deepEqual(payload.summary.subjects, [
-        { subject: "english", correct: 2, incorrect: 0 },
-        { subject: "math", correct: 1, incorrect: 0 }
+        { subject: "english", correct: 2, incorrect: 0, unchecked: 0 },
+        { subject: "math", correct: 1, incorrect: 0, unchecked: 0 }
       ]);
       assert.equal(payload.timeZone, "Asia/Shanghai");
     }

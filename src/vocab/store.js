@@ -1951,7 +1951,8 @@ export function createVocabStore(db) {
        VALUES (?, ?, ?, ?, ?, ?)`
     );
 
-    db.exec("BEGIN IMMEDIATE");
+    const ownsTransaction = !db.isTransaction;
+    if (ownsTransaction) db.exec("BEGIN IMMEDIATE");
     try {
       for (const review of reviews) {
         const row = requireItem(studentId, review.itemId);
@@ -1992,9 +1993,9 @@ export function createVocabStore(db) {
           next.intervalIndex
         );
       }
-      db.exec("COMMIT");
+      if (ownsTransaction) db.exec("COMMIT");
     } catch (error) {
-      db.exec("ROLLBACK");
+      if (ownsTransaction && db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }
 

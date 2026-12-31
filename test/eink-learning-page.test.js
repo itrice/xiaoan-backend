@@ -6,6 +6,7 @@ import {
   buildLearningPageSvg,
   renderEinkLearningPage
 } from "../src/eink/learning.js";
+import { chooseDictationAnswerLayout } from "../src/eink/dictation-layout.js";
 
 test("学习页面复用现有墨水屏排版并输出 48000 字节 1bpp 帧", async () => {
   const model = {
@@ -64,7 +65,7 @@ test("听写页面可显示带声调的语文拼音和英语中文释义", () =>
   assert.doesNotMatch(englishSvg, /apple/i);
 });
 
-test("听写提示固定 56px，仅显示居中提示并支持最多三行", () => {
+test("听写提示默认 56px，仅显示居中提示并支持最多三行", () => {
   const oneLine = buildLearningPageSvg({
     variant: "dictation_cue",
     headerLeft: "英语 · 单词听写",
@@ -206,4 +207,107 @@ test("听写完成页一屏显示最多 24 项长单词和四字成语答案", a
       error instanceof EinkLearningPageError &&
       error.code === "LEARNING_PAGE_TEXT_TOO_LONG"
   );
+});
+
+test("学习正文按五档字号重新排版且不改变默认页面", () => {
+  const model = { body: "请认真阅读题目" };
+  const sizes = Object.fromEntries(
+    ["xsmall", "small", "default", "large", "xlarge"].map((scale) => {
+      const svg = buildLearningPageSvg(model, { textScale: scale });
+      const match = /font-size="(\d+)"[^>]*>请认真阅读题目</.exec(svg);
+      assert.ok(match, `missing body text for ${scale}`);
+      return [scale, Number(match[1])];
+    })
+  );
+  assert.deepEqual(sizes, {
+    xsmall: 20,
+    small: 24,
+    default: 28,
+    large: 34,
+    xlarge: 40
+  });
+  assert.equal(
+    buildLearningPageSvg(model),
+    buildLearningPageSvg(model, { textScale: "default" })
+  );
+});
+
+test("听写提示按字号档位调整，大字号放不下时回退而不截断", () => {
+  const shortCue = {
+    variant: "dictation_cue",
+    headerLeft: "英语 · 单词听写",
+    body: "图书馆"
+  };
+  assert.match(
+    buildLearningPageSvg(shortCue, { textScale: "xsmall" }),
+    /font-size="40"/
+  );
+  assert.match(
+    buildLearningPageSvg(shortCue, { textScale: "small" }),
+    /font-size="48"/
+  );
+  assert.match(
+    buildLearningPageSvg(shortCue, { textScale: "default" }),
+    /font-size="56"/
+  );
+  assert.match(
+    buildLearningPageSvg(shortCue, { textScale: "large" }),
+    /font-size="64"/
+  );
+  assert.match(
+    buildLearningPageSvg(shortCue, { textScale: "xlarge" }),
+    /font-size="72"/
+  );
+
+  const denseCue = {
+    ...shortCue,
+    body: "这是一个用于验证大字号放不下时仍完整显示并回退到可读字号的中文释义内容。"
+  };
+  const dense = buildLearningPageSvg(denseCue, { textScale: "xlarge" });
+  assert.doesNotMatch(dense, /font-size="72"/);
+  assert.match(dense, /font-size="56"|font-size="60"|font-size="64"|font-size="68"/);
+  const visibleText = [
+    ...dense.matchAll(/text-anchor="middle">([^<]*)<\/text>/g)
+  ].map((match) => match[1]).join("");
+  assert.equal(visibleText, denseCue.body);
+});
+
+test("听写完成页大字号可改用三栏，不为放大截断长单词", () => {
+  const answers = Array.from({ length: 24 }, (_, index) =>
+    index === 1 ? "communication" : `word${index + 1}`
+  );
+  const large = buildLearningPageSvg(
+    {
+      variant: "dictation_answers",
+      headerLeft: "英语单词听写 · 已完成",
+      headerRight: "共 24 项",
+      answers
+    },
+    { textScale: "large" }
+  );
+  assert.match(large, /<rect x="270" y="82"/);
+  assert.match(large, /<rect x="528" y="82"/);
+  assert.match(
+    large,
+    /<text x="44" y="143" font-size="29" font-weight="700" text-anchor="start">communication<\/text>/
+  );
+  assert.match(large, /font-size="29"[^>]*>word24<\/text>/);
+  assert.doesNotMatch(large, /font-size="31"/);
+});
+
+test("大字号听写答案不会压到右下角状态条", () => {
+  for (const scale of ["large", "xlarge"]) {
+    for (const count of [18, 20, 24]) {
+      const layout = chooseDictationAnswerLayout(
+        Array.from({ length: count }, (_, index) => `word${index + 1}`),
+        scale
+      );
+      const lastBaseline =
+        layout.firstBaseline + (layout.rowsPerColumn - 1) * layout.rowHeight;
+      assert.ok(
+        lastBaseline + layout.size * 0.35 <= 440,
+        `${scale}/${count} overlaps the x620..792 y440..476 status strip`
+      );
+    }
+  }
 });

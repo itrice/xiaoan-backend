@@ -4,6 +4,8 @@
 
 - 后端新增 `PUBLIC_WEB_URL`，用于生成终端二维码中的家长确认地址；默认
   `http://192.168.1.66`。本机使用其他端口或域名时在 ConfigMap/环境变量中覆盖。
+  `dev` 必须使用 `http://xiaoan-dev.home.arpa`，因为其 Web Ingress 按域名路由；
+  直接填写服务器 IP 会打开 Ingress 默认 404，而不是 `/pair` 页面。
 - 后端需升级到 schema v43；迁移为加法迁移，不删除旧错题、听写、家庭和设备数据。
 - `LEARNING_AGENT_SERVICE_TOKEN` 用于 Agent 内部学习接口；生产环境应设置独立的
   `LEARNING_CURSOR_SECRET` 作为家长每日学习明细的分页游标签名密钥。游标密钥未设
@@ -56,7 +58,9 @@ GET /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
 4. 终端使用只保存在 RAM/受控存储中的轮询密钥，单次领取 `device_id` 与
    `device_token`，写入 NVS 后自动重启。
 5. 二维码默认 10 分钟有效，二维码中不含长期令牌；重复领取返回 409。家长可在
-   设备页查看在线、改绑或吊销；遇到撤销时终端长按 BOOT 清除旧凭据并重新显示二维码。
+   设备页查看在线、改绑或吊销。吊销后该记录从家庭设备列表隐藏，旧令牌立即失效；
+   同一终端长按 BOOT 清除旧凭据并重新显示二维码后仍可再次扫码绑定，系统会生成新的
+   有效设备记录和新令牌，旧记录只保留在审计中。
 
 手动配对码接口仍保留，供离线或调试场景使用。
 
@@ -67,4 +71,4 @@ GET /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
 2. Agent：`pytest tests/test_learning_api_client.py tests/test_app_m1.py`；
 3. Web：`pnpm check && pnpm test && pnpm build`；
 4. 固件：在 ESP-IDF 6.1 环境构建 `study-ai/study-s3-epaper75-simplex`，烧录后验证
-   扫码确认、在线心跳、断网恢复、改绑/吊销与长按重新配对。
+   扫码确认、在线心跳、断网恢复、改绑/吊销、吊销后列表隐藏及长按重新扫码绑定。

@@ -74,6 +74,10 @@ import {
 } from "./question-bank/subject-policy.js";
 import { createVocabStore } from "./vocab/store.js";
 import { VocabAudioCatalog } from "./vocab/audio.js";
+import {
+  createVocabAudioGenerationRuntime,
+  createVocabAudioGenerationService
+} from "./vocab/audio-generation.js";
 import { parseVocabTable } from "./vocab/table-import.js";
 import {
   parseDateKey as parseVocabDateKey,
@@ -81,6 +85,7 @@ import {
 } from "./vocab/schedule.js";
 import { createLearningService } from "./learning/service.js";
 import { createDailyLearningDetailService } from "./learning/daily-detail.js";
+import { createLegacyReportHistoryService } from "./learning/legacy-reports.js";
 import { createLearningHttpHandlers } from "./learning/http.js";
 import { createLearningPageService } from "./learning/pages.js";
 import { createCompanionMemoryService } from "./companion/memory-service.js";
@@ -99,6 +104,10 @@ const databasePath =
 const vocabAudioDirectory = path.resolve(
   process.env.VOCAB_AUDIO_DIR ||
     path.join(path.dirname(databasePath), "vocab-audio")
+);
+const vocabAudioPrivateDirectory = path.resolve(
+  process.env.VOCAB_AUDIO_PRIVATE_DIR ||
+    path.join(path.dirname(databasePath), "vocab-audio-private")
 );
 const attachmentsDirectory = process.env.ATTACHMENTS_DIR
   ? path.resolve(process.env.ATTACHMENTS_DIR)
@@ -129,6 +138,16 @@ const vocabStore = createVocabStore(repository.db);
 const vocabAudioCatalog = new VocabAudioCatalog({
   rootDir: vocabAudioDirectory
 });
+const vocabAudioGenerationRuntime =
+  await createVocabAudioGenerationRuntime(process.env);
+const vocabAudioGeneration = createVocabAudioGenerationService({
+  db: repository.db,
+  catalog: vocabAudioCatalog,
+  privateDir: vocabAudioPrivateDirectory,
+  provider: vocabAudioGenerationRuntime.provider,
+  transcoder: vocabAudioGenerationRuntime.transcoder
+});
+vocabAudioGeneration.markInterruptedJobsFailed();
 const learningTools = createLearningTools(repository);
 const llmGateway = createGatewayFromEnvironment(process.env);
 const attachmentStore = new AttachmentStore({
@@ -147,12 +166,17 @@ const dailyLearningDetailService = createDailyLearningDetailService({
     process.env.LEARNING_AGENT_SERVICE_TOKEN ||
     ""
 });
+const legacyReportHistoryService = createLegacyReportHistoryService({
+  repository
+});
 const learningPageService = createLearningPageService({ repository });
 const learningHttpHandlers = createLearningHttpHandlers({
   service: learningService,
   dailyDetailService: dailyLearningDetailService,
+  legacyReportService: legacyReportHistoryService,
   pageService: learningPageService,
   vocabAudioCatalog,
+  vocabAudioGeneration,
   serveAudioAsset,
   agentServiceToken: process.env.LEARNING_AGENT_SERVICE_TOKEN || ""
 });
@@ -235,7 +259,8 @@ function sendJson(
 ) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": cacheControl
+    "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff"
   });
   response.end(JSON.stringify(value));
 }
@@ -504,6 +529,16 @@ function currentVocabStudentId() {
   const student = repository.getStudent();
   if (!student) throw new HttpError(400, "缺少默认学生，无法使用字词模块");
   return student.id;
+}
+
+function requireParentSessionContext(request) {
+  const context = request.tenantContext;
+  if (!context || context.source !== "parent_session") {
+    throw new HttpError(403, "只有家长会话可以管理词书音频", {
+      code: "PARENT_SESSION_REQUIRED"
+    });
+  }
+  return context;
 }
 
 function requireFamilyStudent(studentId) {
@@ -1171,20 +1206,44 @@ async function handleTenantApi(request, response, url) {
     );
   }
 
+  const privateParentLearningPath =
+    /^\/api\/parent\/(?:children\/[^/]+\/daily-learning|learning-records)(?:\/|$)/.test(
+      url.pathname
+    );
+  const privateLearningRecordPath =
+    /^\/api\/learning\/v2\/record-sessions(?:\/|$)/.test(url.pathname);
+  const privateLegacyReportPath =
+    /^\/api\/learning\/v2\/reports\/history(?:\/|$)/.test(url.pathname);
   if (
     !request.tenantContext &&
-    /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
-      url.pathname
-    ) &&
+    (privateParentLearningPath ||
+      privateLearningRecordPath ||
+      privateLegacyReportPath) &&
     String(request.headers["x-platform-session"] || "").trim()
   ) {
     resolvePlatformAdminContext({
       repository,
       headers: request.headers
     });
-    throw new HttpError(403, "平台管理员不能绕过家庭授权查看学习明细", {
-      code: "LEARNING_DAILY_DETAIL_FORBIDDEN"
-    });
+    const isDailyDetail =
+      /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
+        url.pathname
+      );
+    throw new HttpError(
+      403,
+      isDailyDetail
+        ? "平台管理员不能绕过家庭授权查看学习明细"
+        : privateLegacyReportPath
+          ? "平台管理员不能绕过家庭授权查看历史报告"
+          : "平台管理员不能绕过家庭授权查看学习记录",
+      {
+        code: isDailyDetail
+          ? "LEARNING_DAILY_DETAIL_FORBIDDEN"
+          : privateLegacyReportPath
+            ? "LEGACY_REPORT_FORBIDDEN"
+            : "LEARNING_RECORD_FORBIDDEN"
+      }
+    );
   }
 
   if (await learningHttpHandlers.handleBrowser(request, response, url)) {
@@ -3291,7 +3350,13 @@ async function handleTenantApi(request, response, url) {
       subject,
       itemId
     );
-    const asset = await vocabAudioCatalog.resolve(subject, audioTerm, "ogg");
+    const asset = await vocabAudioGeneration.resolveAudio({
+      familyId: request.tenantContext.familyId,
+      subject,
+      term: audioTerm,
+      format: "ogg",
+      textbookId: vocabStore.getSettings(studentId).textbooks[subject] ?? null
+    });
     if (!asset) {
       throw new HttpError(404, "该词条没有可用的 OGG 音频", {
         code: "AUDIO_NOT_FOUND"
@@ -3389,7 +3454,11 @@ async function handleTenantApi(request, response, url) {
     ) {
       throw new HttpError(400, "删除学习数据需要明确确认");
     }
-    return sendJson(response, 200, repository.deleteAllLearningData());
+    const deleted = repository.deleteAllLearningData();
+    await vocabAudioGeneration.deleteFamilyAudio(
+      request.tenantContext.familyId
+    );
+    return sendJson(response, 200, deleted);
   }
 
   if (request.method === "GET" && url.pathname === "/api/feedback/daily") {
@@ -3999,12 +4068,15 @@ async function handleTenantApi(request, response, url) {
     if (confirmation !== "DELETE_VOCAB_WORDBOOK") {
       throw new HttpError(400, "删除词书需要明确的二次确认");
     }
+    const textbookId = parseVocabItemId(
+      vocabTextbookMatch[1],
+      "词书编号"
+    );
+    await vocabAudioGeneration.deleteBookAudio(textbookId);
     return sendJson(
       response,
       200,
-      vocabStore.deleteEnglishWordbook(
-        parseVocabItemId(vocabTextbookMatch[1], "词书编号")
-      )
+      vocabStore.deleteEnglishWordbook(textbookId)
     );
   }
 
@@ -4153,6 +4225,98 @@ async function handleTenantApi(request, response, url) {
       total: rows.length,
       rows: resultRows
     });
+  }
+
+  const vocabAudioSummaryMatch = url.pathname.match(
+    /^\/api\/vocab\/textbooks\/(\d+)\/audio-summary$/
+  );
+  if (vocabAudioSummaryMatch && request.method === "GET") {
+    const context = requireParentSessionContext(request);
+    return sendJson(
+      response,
+      200,
+      vocabAudioGeneration.summary({
+        familyId: context.familyId,
+        textbookId: parseVocabItemId(
+          vocabAudioSummaryMatch[1],
+          "词书编号"
+        )
+      })
+    );
+  }
+
+  const vocabAudioJobsMatch = url.pathname.match(
+    /^\/api\/vocab\/textbooks\/(\d+)\/audio-jobs$/
+  );
+  if (vocabAudioJobsMatch && request.method === "POST") {
+    const context = requireParentSessionContext(request);
+    const body = await readJson(request);
+    const job = vocabAudioGeneration.startJob({
+      familyId: context.familyId,
+      textbookId: parseVocabItemId(
+        vocabAudioJobsMatch[1],
+        "词书编号"
+      ),
+      mode: body.mode
+    });
+    return sendJson(response, job.reused ? 200 : 202, job);
+  }
+
+  const vocabAudioJobMatch = url.pathname.match(
+    /^\/api\/vocab\/textbooks\/(\d+)\/audio-jobs\/([A-Za-z0-9_-]+)$/
+  );
+  if (vocabAudioJobMatch && request.method === "GET") {
+    const context = requireParentSessionContext(request);
+    return sendJson(
+      response,
+      200,
+      vocabAudioGeneration.getJobForBook({
+        familyId: context.familyId,
+        textbookId: parseVocabItemId(
+          vocabAudioJobMatch[1],
+          "词书编号"
+        ),
+        jobId: vocabAudioJobMatch[2]
+      })
+    );
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/vocab/audio") {
+    const context = requireParentSessionContext(request);
+    const subject = parseVocabSubject(url.searchParams.get("subject"));
+    const term = requireText(
+      url.searchParams.get("term"),
+      "听写词条",
+      100
+    );
+    const textbookId = parseVocabOptionalId(
+      url.searchParams.get("textbookId")
+    );
+    const format = String(
+      url.searchParams.get("format") || "mp3"
+    )
+      .trim()
+      .toLowerCase();
+    if (!["mp3", "ogg"].includes(format)) {
+      throw new HttpError(400, "format 只能是 mp3 或 ogg");
+    }
+    const asset = await vocabAudioGeneration.resolveAudio({
+      familyId: context.familyId,
+      subject,
+      term,
+      format,
+      textbookId
+    });
+    if (!asset) {
+      throw new HttpError(404, "该听写音频暂不可用", {
+        code: "AUDIO_NOT_FOUND"
+      });
+    }
+    await serveAudioAsset(request, response, {
+      ...asset,
+      cacheControl: "private, no-store, no-transform"
+    });
+    return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/vocab/occurrences") {
@@ -4322,7 +4486,10 @@ async function handleTenantApi(request, response, url) {
     return sendJson(
       response,
       200,
-      vocabStore.submitReviews({ studentId, reviews, now: new Date() })
+      learningService.submitLegacyVocabReviews(
+        request.tenantContext,
+        { studentId, reviews }
+      )
     );
   }
 
@@ -4726,7 +4893,8 @@ async function serveAudioAsset(request, response, asset) {
   const commonHeaders = {
     "Content-Type": asset.contentType,
     "Accept-Ranges": "bytes",
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control":
+      asset.cacheControl || "public, max-age=31536000, immutable",
     "X-Content-Type-Options": "nosniff"
   };
   if (range?.invalid) {
@@ -4885,6 +5053,8 @@ const server = http.createServer(async (request, response) => {
       throw new HttpError(405, "不支持该请求");
     }
   } catch (error) {
+    const publicError =
+      error instanceof HttpError || Number.isInteger(error.status);
     const status =
       error instanceof HttpError
         ? error.status
@@ -4895,22 +5065,26 @@ const server = http.createServer(async (request, response) => {
       console.error(error.stack || error.message || String(error));
     }
     if (!response.headersSent) {
-      const dailyLearningPath =
-        /^\/api\/parent\/children\/[^/]+\/daily-learning(?:\/|$)/.test(
+      const privateParentLearningPath =
+        /^\/api\/parent\/(?:children\/[^/]+\/daily-learning|learning-records)(?:\/|$)/.test(
           url.pathname
         );
+      const privateLearningRecordPath =
+        /^\/api\/learning\/v2\/record-sessions(?:\/|$)/.test(url.pathname);
+      const privateLegacyReportPath =
+        /^\/api\/learning\/v2\/reports\/history(?:\/|$)/.test(url.pathname);
       sendJson(
         response,
         status,
         {
-          error:
-            error instanceof HttpError || error.code
-              ? error.message
-              : "服务器暂时出错",
-          ...(error.code ? { code: error.code } : {})
+          error: publicError ? error.message : "服务器暂时出错",
+          ...(publicError && error.code ? { code: error.code } : {})
         },
         {
-          cacheControl: dailyLearningPath
+          cacheControl:
+            privateParentLearningPath ||
+            privateLearningRecordPath ||
+            privateLegacyReportPath
             ? "private, no-store"
             : "no-store"
         }

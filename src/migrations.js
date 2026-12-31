@@ -4046,6 +4046,402 @@ const QUESTION_ATTACHMENT_ASSET_ROLES_CHECKSUM_SOURCE = JSON.stringify({
   immutableHistory: "existing_learning_snapshots_are_not_rewritten"
 });
 
+const M1_SESSION_RECORD_TABLES_SQL = `
+  CREATE TABLE IF NOT EXISTS learning_session_records (
+    session_id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('dictation')),
+    subject TEXT NOT NULL CHECK (subject IN ('chinese', 'english')),
+    source TEXT NOT NULL CHECK (source IN ('web', 'esp32_terminal')),
+    status TEXT NOT NULL
+      CHECK (status IN ('pending_verification', 'completed')),
+    title TEXT NOT NULL DEFAULT '',
+    learning_date TEXT NOT NULL CHECK (length(learning_date) = 10),
+    time_zone TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    terminal_completed_at TEXT,
+    completed_at TEXT,
+    policy_version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      (
+        status = 'pending_verification' AND
+        terminal_completed_at IS NOT NULL AND
+        completed_at IS NULL
+      ) OR (
+        status = 'completed' AND
+        completed_at IS NOT NULL
+      )
+    ),
+    FOREIGN KEY(session_id) REFERENCES learning_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_session_records_status
+  ON learning_session_records(
+    family_id, student_id, status, terminal_completed_at, completed_at
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_session_records_date
+  ON learning_session_records(
+    family_id, student_id, learning_date, status, completed_at
+  );
+
+  CREATE TABLE IF NOT EXISTS learning_session_record_items (
+    created_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id TEXT NOT NULL UNIQUE,
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL UNIQUE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    item_type TEXT NOT NULL CHECK (item_type IN ('new', 'review')),
+    task_kind TEXT NOT NULL,
+    task_source TEXT NOT NULL,
+    learning_phase TEXT NOT NULL DEFAULT '',
+    knowledge_point TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL CHECK (content_type = 'vocabulary'),
+    content_id INTEGER NOT NULL,
+    snapshot_task_id TEXT,
+    snapshot_status TEXT NOT NULL
+      CHECK (snapshot_status IN ('available', 'unavailable')),
+    track_key TEXT NOT NULL,
+    policy_version TEXT NOT NULL,
+    hint_level INTEGER NOT NULL DEFAULT 0 CHECK (hint_level BETWEEN 0 AND 5),
+    answer_revealed INTEGER NOT NULL DEFAULT 0
+      CHECK (answer_revealed IN (0, 1)),
+    assistance TEXT NOT NULL DEFAULT 'none',
+    result TEXT
+      CHECK (result IS NULL OR result IN ('correct', 'incorrect', 'unchecked')),
+    answer_mode TEXT,
+    verification TEXT,
+    operator_role TEXT,
+    operator_user_id INTEGER,
+    error_category TEXT NOT NULL DEFAULT '',
+    submitted_record_id TEXT,
+    submitted_at TEXT,
+    committed_seq INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+      (result IS NULL AND submitted_at IS NULL) OR
+      (result IS NOT NULL AND submitted_at IS NOT NULL)
+    ),
+    FOREIGN KEY(session_id)
+      REFERENCES learning_session_records(session_id) ON DELETE CASCADE,
+    FOREIGN KEY(task_id) REFERENCES learning_tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY(snapshot_task_id)
+      REFERENCES learning_task_snapshots(task_id) ON DELETE CASCADE,
+    FOREIGN KEY(submitted_record_id)
+      REFERENCES learning_submitted_records(record_id) ON DELETE SET NULL,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_session_record_items_owner
+  ON learning_session_record_items(
+    family_id, student_id, session_id, position
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_session_record_items_committed
+  ON learning_session_record_items(
+    family_id, student_id, result, committed_seq
+  );
+
+  CREATE TABLE IF NOT EXISTS learning_session_verification_receipts (
+    family_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    session_id TEXT NOT NULL UNIQUE,
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (family_id, student_id, event_id),
+    FOREIGN KEY(session_id)
+      REFERENCES learning_session_records(session_id) ON DELETE CASCADE,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_learning_session_verification_receipts_session
+  ON learning_session_verification_receipts(
+    family_id, student_id, session_id, created_at
+  );
+
+  CREATE VIEW IF NOT EXISTS learning_daily_visible_records AS
+  SELECT
+    r.record_id,
+    r.family_id,
+    r.student_id,
+    r.session_id,
+    r.task_id,
+    r.evidence_id,
+    r.snapshot_task_id,
+    r.source_event_id,
+    r.learning_date,
+    r.time_zone,
+    r.submitted_at,
+    r.occurred_at,
+    r.received_at,
+    r.subject,
+    r.session_kind,
+    r.session_title,
+    r.task_kind,
+    r.task_source,
+    r.learning_phase,
+    r.knowledge_point,
+    r.content_type,
+    r.content_id,
+    r.submitted_answer,
+    r.result,
+    r.correct,
+    r.verification,
+    r.answer_mode,
+    r.confidence,
+    r.assistance,
+    r.operator_role,
+    r.operator_user_id,
+    r.hint_level,
+    r.hint_used,
+    r.answer_revealed,
+    r.independent,
+    r.error_category,
+    r.previous_stage,
+    r.next_stage,
+    r.interval_days,
+    r.policy_version,
+    r.snapshot_status,
+    r.created_at,
+    r.created_seq AS visible_seq,
+    sr.source AS session_source,
+    COALESCE(sr.completed_at, ls.completed_at) AS session_completed_at
+  FROM learning_submitted_records r
+  LEFT JOIN learning_session_records sr
+    ON sr.session_id = r.session_id
+   AND sr.family_id = r.family_id
+   AND sr.student_id = r.student_id
+  LEFT JOIN learning_sessions ls
+    ON ls.id = r.session_id
+   AND ls.family_id = r.family_id
+   AND ls.student_id = r.student_id
+  UNION ALL
+  SELECT
+    i.item_id AS record_id,
+    i.family_id,
+    i.student_id,
+    i.session_id,
+    i.task_id,
+    NULL AS evidence_id,
+    i.snapshot_task_id,
+    i.item_id AS source_event_id,
+    sr.learning_date,
+    sr.time_zone,
+    i.submitted_at,
+    i.submitted_at AS occurred_at,
+    i.created_at AS received_at,
+    sr.subject,
+    sr.kind AS session_kind,
+    sr.title AS session_title,
+    i.task_kind,
+    i.task_source,
+    i.learning_phase,
+    i.knowledge_point,
+    i.content_type,
+    i.content_id,
+    '' AS submitted_answer,
+    i.result,
+    NULL AS correct,
+    CASE
+      WHEN i.result = 'unchecked' THEN NULL
+      ELSE i.verification
+    END AS verification,
+    CASE
+      WHEN i.result = 'unchecked' THEN 'unchecked'
+      ELSE i.answer_mode
+    END AS answer_mode,
+    'none' AS confidence,
+    i.assistance,
+    CASE
+      WHEN i.result = 'unchecked' THEN NULL
+      ELSE i.operator_role
+    END AS operator_role,
+    CASE
+      WHEN i.result = 'unchecked' THEN NULL
+      ELSE i.operator_user_id
+    END AS operator_user_id,
+    i.hint_level,
+    CASE WHEN i.hint_level > 0 THEN 1 ELSE 0 END AS hint_used,
+    i.answer_revealed,
+    0 AS independent,
+    CASE
+      WHEN i.result = 'unchecked' THEN ''
+      ELSE i.error_category
+    END AS error_category,
+    'NOT_STARTED' AS previous_stage,
+    'NOT_STARTED' AS next_stage,
+    0 AS interval_days,
+    i.policy_version,
+    i.snapshot_status,
+    i.created_at,
+    i.committed_seq AS visible_seq,
+    sr.source AS session_source,
+    sr.completed_at AS session_completed_at
+  FROM learning_session_record_items i
+  JOIN learning_session_records sr
+    ON sr.session_id = i.session_id
+   AND sr.family_id = i.family_id
+   AND sr.student_id = i.student_id
+  WHERE sr.status = 'completed'
+    AND i.result IS NOT NULL
+    AND i.submitted_record_id IS NULL;
+`;
+
+const M1_SESSION_RECORD_TRIGGERS_SQL = `
+  CREATE TRIGGER IF NOT EXISTS trg_learning_session_records_identity_immutable
+  BEFORE UPDATE ON learning_session_records
+  WHEN
+    NEW.session_id != OLD.session_id OR
+    NEW.family_id != OLD.family_id OR
+    NEW.student_id != OLD.student_id OR
+    NEW.kind != OLD.kind OR
+    NEW.subject != OLD.subject OR
+    NEW.source != OLD.source OR
+    NEW.title != OLD.title OR
+    NEW.learning_date != OLD.learning_date OR
+    NEW.time_zone != OLD.time_zone OR
+    NEW.started_at != OLD.started_at OR
+    NEW.terminal_completed_at IS NOT OLD.terminal_completed_at OR
+    NEW.policy_version != OLD.policy_version OR
+    NEW.created_at != OLD.created_at
+  BEGIN
+    SELECT RAISE(ABORT, 'learning session record identity is immutable');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_session_records_completed_immutable
+  BEFORE UPDATE ON learning_session_records
+  WHEN OLD.status = 'completed'
+  BEGIN
+    SELECT RAISE(ABORT, 'completed learning session records are immutable');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_session_record_items_identity_immutable
+  BEFORE UPDATE ON learning_session_record_items
+  WHEN
+    NEW.item_id != OLD.item_id OR
+    NEW.family_id != OLD.family_id OR
+    NEW.student_id != OLD.student_id OR
+    NEW.session_id != OLD.session_id OR
+    NEW.task_id != OLD.task_id OR
+    NEW.position != OLD.position OR
+    NEW.item_type != OLD.item_type OR
+    NEW.task_kind != OLD.task_kind OR
+    NEW.task_source != OLD.task_source OR
+    NEW.learning_phase != OLD.learning_phase OR
+    NEW.knowledge_point != OLD.knowledge_point OR
+    NEW.content_type != OLD.content_type OR
+    NEW.content_id != OLD.content_id OR
+    NEW.snapshot_task_id IS NOT OLD.snapshot_task_id OR
+    NEW.snapshot_status != OLD.snapshot_status OR
+    NEW.track_key != OLD.track_key OR
+    NEW.policy_version != OLD.policy_version OR
+    NEW.hint_level != OLD.hint_level OR
+    NEW.answer_revealed != OLD.answer_revealed OR
+    NEW.assistance != OLD.assistance OR
+    NEW.created_at != OLD.created_at
+  BEGIN
+    SELECT RAISE(ABORT, 'learning session record item identity is immutable');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_session_record_items_final_immutable
+  BEFORE UPDATE ON learning_session_record_items
+  WHEN OLD.result IS NOT NULL
+  BEGIN
+    SELECT RAISE(
+      ABORT,
+      'learning session record item result is immutable'
+    );
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_learning_session_verification_receipts_immutable
+  BEFORE UPDATE ON learning_session_verification_receipts
+  BEGIN
+    SELECT RAISE(ABORT, 'learning session verification receipts are immutable');
+  END;
+`;
+
+const M1_SESSION_RECORDS_CHECKSUM_SOURCE = JSON.stringify({
+  schema: `${M1_SESSION_RECORD_TABLES_SQL}\n${M1_SESSION_RECORD_TRIGGERS_SQL}`,
+  source: "web_or_esp32_terminal",
+  statuses: "pending_verification,completed",
+  results: "correct,incorrect,unchecked",
+  manualCheck: "operator_neutral",
+  unchecked: "no_evidence_no_scheduling",
+  legacy: "backfill_from_submitted_records_only",
+  verificationReceipt: "event_hash_and_session_unique"
+});
+
+const VOCAB_AUDIO_GENERATION_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS vocab_audio_assets (
+    family_id INTEGER NOT NULL,
+    textbook_id INTEGER NOT NULL,
+    subject TEXT NOT NULL CHECK (subject IN ('english')),
+    term_key TEXT NOT NULL,
+    reading_text TEXT NOT NULL,
+    mp3_storage_key TEXT NOT NULL,
+    mp3_size INTEGER NOT NULL CHECK (mp3_size > 0),
+    ogg_storage_key TEXT NOT NULL,
+    ogg_size INTEGER NOT NULL CHECK (ogg_size > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (family_id, textbook_id, subject, term_key),
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(textbook_id) REFERENCES textbooks(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_vocab_audio_assets_lookup
+  ON vocab_audio_assets(family_id, subject, term_key, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS vocab_audio_jobs (
+    id TEXT PRIMARY KEY,
+    family_id INTEGER NOT NULL,
+    textbook_id INTEGER NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('missing', 'all')),
+    status TEXT NOT NULL CHECK (
+      status IN ('queued', 'running', 'completed', 'partial_failed', 'failed')
+    ),
+    total INTEGER NOT NULL CHECK (total > 0),
+    processed INTEGER NOT NULL DEFAULT 0 CHECK (processed >= 0),
+    succeeded INTEGER NOT NULL DEFAULT 0 CHECK (succeeded >= 0),
+    failed INTEGER NOT NULL DEFAULT 0 CHECK (failed >= 0),
+    terms_json TEXT NOT NULL,
+    error_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    FOREIGN KEY(family_id) REFERENCES families(id) ON DELETE CASCADE,
+    FOREIGN KEY(textbook_id) REFERENCES textbooks(id) ON DELETE CASCADE
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_vocab_audio_jobs_active
+  ON vocab_audio_jobs(family_id, textbook_id)
+  WHERE status IN ('queued', 'running');
+
+  CREATE INDEX IF NOT EXISTS idx_vocab_audio_jobs_book
+  ON vocab_audio_jobs(family_id, textbook_id, created_at DESC, id DESC);
+`;
+
+const VOCAB_AUDIO_GENERATION_CHECKSUM_SOURCE = JSON.stringify({
+  schema: VOCAB_AUDIO_GENERATION_SCHEMA_SQL,
+  scope: "family_wordbook_english",
+  modes: "missing,all",
+  formats: "mp3+ogg_opus",
+  activeJob: "one_per_family_book",
+  source: "explicit_batch_generation_only"
+});
+
 const M2_COMPANION_MEMORY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS companion_memories (
     id TEXT PRIMARY KEY,
@@ -5032,6 +5428,102 @@ export const SCHEMA_MIGRATIONS = [
       db.exec(QUESTION_ATTACHMENT_ASSET_ROLES_SCHEMA_SQL);
       assertRequiredColumns(db, "attachments", ["asset_role"]);
     }
+  },
+  {
+    version: 48,
+    name: "m1_session_records_and_verification",
+    checksumSource: M1_SESSION_RECORDS_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(M1_SESSION_RECORD_TABLES_SQL);
+      db.exec(M1_SESSION_RECORD_TRIGGERS_SQL);
+      backfillLegacySessionRecords(db);
+      assertRequiredColumns(db, "learning_session_records", [
+        "session_id",
+        "family_id",
+        "student_id",
+        "kind",
+        "subject",
+        "source",
+        "status",
+        "title",
+        "learning_date",
+        "time_zone",
+        "started_at",
+        "terminal_completed_at",
+        "completed_at",
+        "policy_version"
+      ]);
+      assertRequiredColumns(db, "learning_session_record_items", [
+        "created_seq",
+        "item_id",
+        "family_id",
+        "student_id",
+        "session_id",
+        "task_id",
+        "position",
+        "item_type",
+        "snapshot_task_id",
+        "snapshot_status",
+        "track_key",
+        "result",
+        "answer_mode",
+        "verification",
+        "operator_role",
+        "submitted_record_id",
+        "submitted_at",
+        "committed_seq"
+      ]);
+      assertRequiredColumns(db, "learning_session_verification_receipts", [
+        "family_id",
+        "student_id",
+        "event_id",
+        "session_id",
+        "request_hash",
+        "result_json",
+        "created_at"
+      ]);
+      assertRequiredColumns(db, "learning_daily_visible_records", [
+        "record_id",
+        "result",
+        "visible_seq",
+        "session_source",
+        "session_completed_at"
+      ]);
+    }
+  },
+  {
+    version: 49,
+    name: "vocab_audio_generation",
+    checksumSource: VOCAB_AUDIO_GENERATION_CHECKSUM_SOURCE,
+    up(db) {
+      db.exec(VOCAB_AUDIO_GENERATION_SCHEMA_SQL);
+      assertRequiredColumns(db, "vocab_audio_assets", [
+        "family_id",
+        "textbook_id",
+        "subject",
+        "term_key",
+        "reading_text",
+        "mp3_storage_key",
+        "mp3_size",
+        "ogg_storage_key",
+        "ogg_size",
+        "updated_at"
+      ]);
+      assertRequiredColumns(db, "vocab_audio_jobs", [
+        "id",
+        "family_id",
+        "textbook_id",
+        "mode",
+        "status",
+        "total",
+        "processed",
+        "succeeded",
+        "failed",
+        "terms_json",
+        "error_code",
+        "created_at"
+      ]);
+    }
   }
 ];
 
@@ -5203,6 +5695,134 @@ function backfillLegacySubmittedRecords(db) {
       row.policy_version || "m1-v2.0",
       "unavailable",
       timestamp
+    );
+  }
+}
+
+function backfillLegacySessionRecords(db) {
+  const sessions = db
+    .prepare(
+      `SELECT s.id, s.family_id, s.student_id, s.kind, s.subject,
+              s.policy_version, s.created_by_source, s.created_at,
+              s.completed_at AS session_completed_at, s.updated_at,
+              r.learning_date, r.time_zone, r.submitted_at
+       FROM learning_sessions s
+       JOIN learning_submitted_records r
+         ON r.session_id = s.id
+        AND r.family_id = s.family_id
+        AND r.student_id = s.student_id
+       WHERE s.kind = 'dictation'
+         AND r.created_seq = (
+           SELECT MIN(r2.created_seq)
+           FROM learning_submitted_records r2
+           WHERE r2.session_id = s.id
+             AND r2.family_id = s.family_id
+             AND r2.student_id = s.student_id
+         )
+       ORDER BY s.created_at ASC, s.id ASC`
+    )
+    .all();
+  const insertRecord = db.prepare(
+    `INSERT OR IGNORE INTO learning_session_records (
+       session_id, family_id, student_id, kind, subject, source, status,
+       title, learning_date, time_zone, started_at, terminal_completed_at,
+       completed_at, policy_version, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+  );
+  const timestamp = new Date().toISOString();
+  for (const row of sessions) {
+    const source =
+      row.created_by_source === "internal_service"
+        ? "esp32_terminal"
+        : "web";
+    insertRecord.run(
+      row.id,
+      Number(row.family_id),
+      Number(row.student_id),
+      row.kind,
+      row.subject,
+      source,
+      legacySessionTitle(row),
+      row.learning_date,
+      row.time_zone,
+      row.created_at || row.submitted_at || timestamp,
+      row.session_completed_at || row.submitted_at || timestamp,
+      row.policy_version || "m1-v2.0",
+      row.created_at || timestamp,
+      row.updated_at || row.submitted_at || timestamp
+    );
+  }
+
+  const records = db
+    .prepare(
+      `SELECT r.record_id, r.family_id, r.student_id, r.session_id,
+              r.task_id, r.created_seq, r.task_kind, r.task_source,
+              r.learning_phase, r.knowledge_point, r.content_type,
+              r.content_id, r.snapshot_task_id, r.snapshot_status,
+              r.policy_version, r.hint_level, r.answer_revealed,
+              r.assistance, r.result, r.answer_mode, r.verification,
+              r.operator_role, r.operator_user_id, r.error_category,
+              r.submitted_at, r.created_at, t.position, e.track_key
+       FROM learning_submitted_records r
+       JOIN learning_session_records sr
+         ON sr.session_id = r.session_id
+        AND sr.family_id = r.family_id
+        AND sr.student_id = r.student_id
+       JOIN learning_tasks t ON t.id = r.task_id
+       LEFT JOIN learning_evidence e ON e.id = r.evidence_id
+       WHERE sr.kind = 'dictation'
+       ORDER BY r.created_seq ASC`
+    )
+    .all();
+  const insertItem = db.prepare(
+    `INSERT OR IGNORE INTO learning_session_record_items (
+       item_id, family_id, student_id, session_id, task_id, position,
+       item_type, task_kind, task_source, learning_phase, knowledge_point,
+       content_type, content_id, snapshot_task_id, snapshot_status,
+       track_key, policy_version, hint_level, answer_revealed, assistance,
+       result, answer_mode, verification, operator_role, operator_user_id,
+       error_category, submitted_record_id, submitted_at, committed_seq,
+       created_at, updated_at
+     ) VALUES (
+       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+       ?, ?, ?, ?, ?, ?, ?, ?
+     )`
+  );
+  for (const row of records) {
+    insertItem.run(
+      `lsri_legacy_${row.record_id}`,
+      Number(row.family_id),
+      Number(row.student_id),
+      row.session_id,
+      row.task_id,
+      Number(row.position || 0),
+      row.task_source === "new" ? "new" : "review",
+      row.task_kind,
+      row.task_source || "",
+      row.learning_phase || "",
+      row.knowledge_point || "",
+      row.content_type,
+      Number(row.content_id),
+      row.snapshot_status === "available" ? row.snapshot_task_id : null,
+      row.snapshot_status === "available" ? "available" : "unavailable",
+      row.track_key || `legacy:${row.task_id}`,
+      row.policy_version || "m1-v2.0",
+      Number(row.hint_level || 0),
+      row.answer_revealed ? 1 : 0,
+      row.assistance || "none",
+      row.result,
+      row.answer_mode || "",
+      row.verification || null,
+      row.operator_role || "legacy_unknown",
+      row.operator_user_id === null || row.operator_user_id === undefined
+        ? null
+        : Number(row.operator_user_id),
+      row.error_category || "",
+      row.record_id,
+      row.submitted_at,
+      Number(row.created_seq),
+      row.created_at || row.submitted_at || timestamp,
+      row.submitted_at || row.created_at || timestamp
     );
   }
 }

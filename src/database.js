@@ -82,6 +82,9 @@ const DEFAULT_DEVICE_QUOTA = 10;
 const LEARNING_CHILD_DATA_DELETE_TABLES = Object.freeze([
   "learning_result_page_grants",
   "learning_page_grants",
+  "learning_session_verification_receipts",
+  "learning_session_record_items",
+  "learning_session_records",
   "learning_submitted_record_corrections",
   "learning_submitted_records",
   "learning_snapshot_assets",
@@ -2661,13 +2664,16 @@ export class LearningRepository {
     };
   }
 
-  listFamilyDevices(familyId) {
+  listFamilyDevices(familyId, { includeRevoked = false } = {}) {
+    const statusClause = includeRevoked
+      ? ""
+      : " AND d.status = 'active' AND d.revoked_at IS NULL";
     return this.db
       .prepare(
         `SELECT d.*, s.name AS student_name, s.grade AS student_grade
          FROM devices d
          JOIN students s ON s.id = d.bound_student_id
-         WHERE d.family_id = ?
+         WHERE d.family_id = ?${statusClause}
          ORDER BY d.status, d.id`
       )
       .all(Number(familyId))

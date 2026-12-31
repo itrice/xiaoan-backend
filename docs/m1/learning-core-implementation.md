@@ -1,9 +1,9 @@
 # M1 学习核心实现说明
 
-> 状态：数学/听写闭环、统一人工核对、复习实例重调度和家长每日学习明细后端已实现；`xiaoan-web` 的 `/parent/daily` 页面尚未开发，须先完成设计图确认
-> 日期：2026-12-25
-> 分支：`codex/configurable-chinese-dictation-wait`
-> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[ADR-0015](../../../xiaoan/docs/decisions/ADR-0015-english-dictation-auto-wait-setting.md)、[ADR-0016](../../../xiaoan/docs/decisions/ADR-0016-chinese-dictation-auto-wait-setting.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
+> 状态：数学/听写闭环、统一人工核对、复习实例重调度、家长每日学习明细、学习场次记录与 ESP32 待核对后端已实现；`xiaoan-web` 的每日明细、学习记录和核对界面尚未开发，须先完成设计图确认
+> 日期：2026-12-27
+> 分支：`codex/m1-session-records`
+> 上游：[产品开发指导](../../../xiaoan/docs/PRODUCT_DEVELOPMENT_GUIDE.md)、[ADR-0010](../../../xiaoan/docs/decisions/ADR-0010-unified-manual-check-and-review-rescheduling.md)、[ADR-0011](../../../xiaoan/docs/decisions/ADR-0011-parent-daily-learning-detail.md)、[ADR-0015](../../../xiaoan/docs/decisions/ADR-0015-english-dictation-auto-wait-setting.md)、[ADR-0016](../../../xiaoan/docs/decisions/ADR-0016-chinese-dictation-auto-wait-setting.md)、[ADR-0021](../../../xiaoan/docs/decisions/ADR-0021-learning-session-records-and-unchecked-items.md)、[每日学习明细设计](../../../xiaoan/docs/design/parent-daily-learning-detail.md)、[学习场次记录设计](../../../xiaoan/docs/design/learning-session-records-and-terminal-verification.md)、[计算题模型](../../../xiaoan/docs/design/math-calculation-question-model.md)、[M1 架构](../../../xiaoan/docs/architecture/M1-lean-architecture.md)、[语言听写设计](../../../xiaoan/docs/design/language-dictation.md)
 
 ## 1. 基线与复用决策
 
@@ -25,13 +25,14 @@
 | 文件 | 职责 |
 |---|---|
 | `src/learning/policy.js` | 掌握阶段、间隔、数学/听写证据推导、错因分类 |
-| `src/learning/service.js` | 会话创建/恢复、任务编排、事件幂等、掌握/复习写入、音频授权 |
+| `src/learning/service.js` | 会话创建/恢复、任务编排、事件幂等、掌握/复习写入、场次核对与音频授权 |
 | `src/learning/family-time.js` | 家庭时区规范化、自然日键和“下一次复习严格晚于当前自然日”约束 |
 | `src/learning/daily-detail.js` | 只读每日明细、详情、受权附件、HMAC 游标分页、系统更正 |
-| `src/learning/http.js` | 浏览器 API、每日明细路由、Agent 内部协议适配、设备绑定校验 |
+| `src/learning/session-records.js` | 场次记录、待核对、核对回执、家庭/孩子隔离查询和不可变明细投影 |
+| `src/learning/http.js` | 浏览器 API、每日明细和学习记录路由、Agent 内部协议适配、设备绑定校验 |
 | `src/learning/pages.js` | 签发和校验设备/会话绑定的不透明页面授权，管理安全快照、失效和 48KB 帧响应 |
 | `src/eink/learning.js` | 复用现有字体、字号、排版、SVG 光栅化和 1bpp 打包输出学习页面 |
-| `src/migrations.js` v33～v47 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45 增加当前孩子英语自动等待设置；v46 增加当前孩子语文自动等待设置；v47 区分正式题图和 OCR 来源证据 |
+| `src/migrations.js` v33～v48 | 加法建立 `learning_*`、页面授权、扫码绑定、数学/听写流程；v43 增加展示快照、已提交记录、复习实例、更正和游标修订；v44 增加小问级计算形式；v45/v46 增加自动等待设置；v47 区分正式题图和 OCR 来源证据；v48 增加学习场次、待核对、核对回执和每日可见视图 |
 | `src/security/device-pairing-qr.js` | 生成家长确认二维码 SVG 与终端 800×480 1bpp 二维码页帧 |
 | `test/learning-core-policy.test.js` | 新政策核心规则 |
 | `test/learning-core.test.js` | 领域与会话集成 |
@@ -42,6 +43,8 @@
 | `test/learning-family-time.test.js` | 家庭时区日期与自然日边界 |
 | `test/learning-daily-detail.test.js` | 已提交事实、历史快照、分页、权限、更正和删除联动 |
 | `test/learning-daily-detail-http.test.js` | 三条家长只读接口、私有缓存、Agent 人工核对、日志最小化与不可用路径 |
+| `test/learning-session-records.test.js` | 唯一场次、待核对、原子核对、未核对隔离、幂等、跨日、隔离和删除联动 |
+| `test/learning-session-records-http.test.js` | HTTP 场次流程、旧接口兼容、家长只读、权限、私有缓存和日志边界 |
 | `test/question-image-assets.test.js` | 正式题图与 OCR 证据隔离、裁剪/扫描限制、历史题面结构过滤、题目与家庭删除联动 |
 
 旧政策测试保留在 `test/learning-policy.test.js`，没有因新增测试而删除历史回归覆盖。
@@ -155,6 +158,45 @@ v47 新增：
   `imageDerivations` 不含 `storageKey` 均有契约约束；
 - 删除题目、孩子或家庭时，正式题图和 OCR 证据元数据、文件及后续缓存均联动清理。
 
+v48 新增：
+
+- 加法建立 `learning_session_records`、`learning_session_record_items`、
+  `learning_session_verification_receipts` 与只读视图
+  `learning_daily_visible_records`；身份、完成结果和回执由数据库触发器保护，普通产品
+  流程不能覆盖已完成场次；
+- 场次来源固定为 `web` 或 `esp32_terminal`，状态固定为
+  `pending_verification` 或 `completed`；`sessionId` 同时是场次记录、待核对和
+  `xiaoan-web` 待办的唯一关联键，不另建第二套状态；
+- Web 听写在最后一项人工核对提交后只形成一条 `web/completed`；旧
+  `/api/vocab/reviews` 响应保持原形状，并在同一事务映射为 `web/completed`；
+- ESP32 使用现有内部 `complete_session` 上报后形成一条
+  `esp32_terminal/pending_verification`，只固化已经呈现过的目标前缀；终端只依赖现有
+  听写完成能力，不新增 OCR、手写识别或固件判题；
+- 学端在同一个 `POST /api/learning/v2/record-sessions/{sessionId}/verification`
+  原子提交完整且唯一的逐项结果。`correct` / `incorrect` 仍写统一
+  `manual_check` 证据、掌握和复习实例；`unchecked` 只形成最终展示事实，不写证据、
+  错因、掌握或调度，也不消费复习实例；
+- 正确复习项仍遵循 ADR-0010 在同一事务消费到期实例、移出当天队列并安排到后续家庭
+  自然日；未核对的新词仍是未学新词，未核对的复习词保留原实例和原到期；
+- 终端完成上报时冻结 `learningDate` 与 `timeZone`，隔日核对不改变归属日；待核对
+  场次不进入每日明细，确认完成后才按终端上报日期出现，并把 `unchecked` 单列而不
+  纳入正确率或错误率分母；
+- 核对回执以家庭、孩子和 `eventId` 幂等，并保存请求哈希；相同载荷重放返回原响应，
+  相同 `eventId` 的不同载荷或已完成场次的新 `eventId` 返回 409，不产生第二条记录；
+- 新增接口：`GET /api/learning/v2/record-sessions?status=`、单场详情、上述核对
+  POST，以及家长只读 `GET /api/parent/learning-records?childId=&status=` 和单场
+  详情。家长路径非 GET 返回 405，不存在家长专属判题或重评接口；
+- 所有学端/家长学习记录响应及错误响应使用 `Cache-Control: private, no-store` 和
+  `X-Content-Type-Options: nosniff`；平台管理员、设备令牌、匿名、跨家庭和跨孩子
+  访问均被拒绝；日志和审计只含场次 ID、状态与数量，不含词条、释义、答案、完整
+  请求体或查询串；
+- 记录读取只依据服务端认证上下文；浏览器会话不能向内部服务创建的 ESP32 场次写入
+  事件，防止通过 Web 入口冒充终端来源。当前 `family_users` 仅有家庭所有者账号，
+  因此现有学端家庭会话的操作者按认证主体审计为 `parent`，不接收客户端伪造的
+  `operatorRole`，也不在没有学生登录身份时伪造 `student`；
+- 删除孩子或家庭时同事务清理场次、项、核对回执和后续游标缓存；OpenAPI 升为
+  `0.39.0`，冻结五个新路径及只读/私有缓存约束。
+
 ## 3. 政策与证据
 
 ### 3.1 数学
@@ -189,7 +231,7 @@ v47 新增：
 - 相同教材相同单元的词语包含某生字时，该生字不单独出题；未覆盖生字使用 occurrence 上固定组词，不由模型临时组词；
 - 听写队列顺序固定为“多次错词的到期复习 → 其他到期复习 → 近期未修复错词 → 家长计划或未学过的新词”；
 - `vocab_settings.daily_limit` 控制同一自然日（Asia/Shanghai）内不同有效词条的总上限；同一天多个会话共享已用配额，错词订正、重复提交和同一词条再次出现不重复占名额；
-- 单场听写最多选择 24 项；每日上限大于 24 时，剩余配额留到后续会话。进入队列的答案必须能在 `dictation_complete` 固定版式（27px、单栏 318px）中完整显示，超宽英文对白或短语不进入听写队列，也不占用本场名额；
+- 单场听写最多选择 24 项；每日上限大于 24 时，剩余配额留到后续会话。进入队列的答案必须能在 `dictation_complete` 默认版式（27px、两栏 318px）中完整显示，超宽英文对白或短语不进入听写队列，也不占用本场名额；
 - 有已保存训练计划时，新词数仍受当日剩余配额约束：按天数模式取“计划剩余日均新词数”，按每日词数模式取家长设置的固定每日新词数；无计划时从当前有效教材的未学过词补充；
 - 单会话同时受数量和活跃时间双限额。暂停停止计时，恢复继续；计划、当前任务、累计活跃时间和完成状态持久化在 SQLite，进程重启后可从后端恢复；达到时间上限时先保存本轮已提交证据，再跳过剩余任务并自动完成；
 - 慢速音频不在当前 M1 范围：不进入 `allowedActions`，直接请求返回 `422 LEARNING_AUDIO_RATE_UNSUPPORTED`；`GET ...?rate=slow` 同样明确拒绝，不能把正常音频伪装成慢速。
@@ -227,6 +269,8 @@ GET  /api/learning/v2/sessions/{session_id}/tasks/{task_id}/assets/{asset_ref}
 GET  /api/learning/v2/audio/{audio_id}?format=mp3|ogg
 GET  /api/learning/v2/progress
 GET  /api/learning/v2/reports/weekly?to=<ISO time>
+GET  /api/learning/v2/reports/history
+GET  /api/learning/v2/reports/history/{report_type}/{period_key}
 GET  /api/parent/children/{child_id}/daily-learning
 GET  /api/parent/children/{child_id}/daily-learning/records/{record_id}
 GET  /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
@@ -280,8 +324,9 @@ GET  /api/parent/children/{child_id}/daily-learning/assets/{asset_ref}
   只包含本次分页的已提交记录，按英语、语文、数学和提交时间稳定排序；
 - 游标使用 HMAC 签名，绑定家庭、孩子、日期、学科、排序版本、快照点和修订代次，
   默认 15 分钟过期；跨作用域返回 409，过期或修订代次变化返回 410；
-- 列表只读取 `learning_submitted_records` 与冻结快照，不读取当前待复习队列或
-  当前可编辑题库；分页快照保证后续新提交不会插入旧游标的结果；
+- 列表只读取 `learning_daily_visible_records` 与冻结快照，不读取当前待复习队列
+  或当前可编辑题库；该视图只投影已完成听写场次及普通数学已提交记录，`unchecked`
+  项单列且没有证据 ID、错因或操作者；分页快照保证后续新提交不会插入旧游标的结果；
 - 详情返回单条记录和追加式系统更正；`snapshotStatus=unavailable` 时不得向当前
   题库补题；纸笔/人工核对记录的 `capturedAnswer` 为 `null`，仅真实采集过的
   `typed` 答案返回文本；
@@ -473,6 +518,8 @@ If-None-Match: "<last-etag>"   # 可选
 
 - `200`：`application/octet-stream`、恰好 48,000 字节、800×480、1bpp、MSB 在左、`0=黑/1=白`、无 `Content-Encoding`；
 - 返回 `ETag` / `X-Etag`、`X-Layout-Version: eink-learning-v3`、`X-Page-Type`、`X-Page-Expires-At`、`X-Cache-Epoch` 和 `Cache-Control: private, no-cache, no-transform`；
+- 支持 `?text_scale=xsmall|small|default|large|xlarge`，缺省为 `default`；非法值返回 `400 LEARNING_TEXT_SCALE_INVALID`。渲染缓存键和 ETag 均包含字号，避免不同字号错误复用 304；
+- 默认字号继续使用既有 56px 听写提示和 27px 听写核对版式。放大后如内容放不下，正文/提示逐级回退到可读字号或明确拒绝，听写完成页可改用三栏；任何档位都不得截断题目、选项或答案；
 - 设备的 `cache_epoch` 持久化在 `devices` 表中；改绑孩子、吊销设备或清除家庭学习数据时递增。Agent 和固件在代次变化时先清空本地安全页面缓存与未确认事件，再保存新代次；
 - `If-None-Match` 命中同一帧时返回 `304` 且无 body；
 - 参数错误/越权不是位图：不存在或跨设备/家庭/孩子返回 `404 LEARNING_PAGE_NOT_FOUND`；设备绑定失效返回 `403 LEARNING_DEVICE_BINDING_INVALID`；会话或任务已切换/完成返回 `409 LEARNING_PAGE_STALE`；授权或会话过期返回 `410 LEARNING_PAGE_EXPIRED`；
@@ -487,8 +534,8 @@ If-None-Match: "<last-etag>"   # 可选
 | `math_question` | 数学当前任务、无提示、未揭示答案 | 当前题面；若只有图片而无安全文字题面，不签发页面 |
 | `math_hint` | 数学当前任务已请求提示、未揭示答案 | 后端返回的当前提示文本，提示后作答不记独立掌握 |
 | `math_retry` | 数学当前任务已揭示答案 | 只显示“独立重做”引导，不在新页面重复答案解析 |
-| `dictation_prompt` | 英语/语文听写任务、未揭示答案 | 保留顶部学科与进度，正文仅显示居中提示；语文为带声调拼音，英语为中文释义，固定 56px、最多三行；不包含答案或另外的操作说明 |
-| `dictation_complete` | 英语/语文听写完成后 | 一屏按题号显示本次听写全部正确答案，最多 24 项；左右两栏各 12 项，固定字号 27px、行距 33px；选题阶段已排除超宽答案并将单场上限设为 24，渲染阶段对异常旧数据仍拒绝超宽或超过 24 项的页面，不截断答案 |
+| `dictation_prompt` | 英语/语文听写任务、未揭示答案 | 保留顶部学科与进度，正文仅显示居中提示；语文为带声调拼音，英语为中文释义，默认 56px、最多三行，按字号档位调整并在放不下时回退；不包含答案或另外的操作说明 |
+| `dictation_complete` | 英语/语文听写完成后 | 一屏按题号显示本次听写全部正确答案，最多 24 项；默认左右两栏各 12 项、27px、行距 33px，大字号可改用三栏并在必要时回退；选题阶段已排除超宽答案并将单场上限设为 24，渲染阶段对异常旧数据仍拒绝超宽或超过 24 项的页面，不截断答案 |
 
 进行中页面状态与服务端当前任务强绑定：请求提示、揭示答案、进入下一任务、暂停/恢复、结束或超时都会使旧状态页面失效。听写完成后签发独立的 `dictation_complete` 核对页，授权仍绑定家庭、孩子、设备和该已完成会话；旧听写提示页立即返回 stale。旧 `/api/eink/*` 保留给旧路径和兼容调试，不作为新 Agent 主链路。
 
@@ -499,10 +546,12 @@ If-None-Match: "<last-etag>"   # 可选
 - 数学诊断、最小知识缺口、提示修补、独立练习、同知识点不同题的真实变式、延迟保持与下次复习展示；
 - 数学当前任务生成、提示阶梯、答案门控、确定性判题、独立/提示证据、练习后动态推进任务；
 - `/api/learning/v2/progress` 与周报汇总 `learning_evidence / learning_mastery / learning_review_items`，输出稳定知识点、优先缺口、家长行动和真实数据边界；
+- 历史报告只读接口从 `report_snapshots` 返回当前家庭、当前孩子的旧版日报/周报列表与详情；详情只白名单化呈现快照中的报告事实，损坏或缺失载荷显式返回 `snapshotStatus=unavailable`，不读取当前题库或待复习队列补算；平台管理员和终端身份不能绕过家庭授权；
 - 英语与语文听写任务、标准音频授权、统一 `manual_check`、键入校验、错词修复、延迟保持和隔离；
 - 学生与家长共用同一人工核对主链，实际操作者只进入审计字段，不改变政策结果；
 - 到期复习实例原子消费、当天离队和严格晚于家庭自然日的下一次调度；
 - 每日学习明细后端：不可变展示快照、已提交事实、历史日期、家庭时区、稳定游标分页、受权附件、显式缺失快照和审计更正；
+- 学习场次记录后端：一次学习一条唯一记录、ESP32 待核对、完整原子核对、`unchecked` 隔离、幂等回执、家庭/孩子只读隔离和每日明细衔接；
 - 删除家庭或按孩子删除学习数据时，在单事务内联动清理快照、记录、更正、复习实例和附件引用，并递增目标设备缓存代次与游标修订代次；仍被题库或其他孩子引用的共享图片不会误删；
 - 暂停、恢复、结束、主动完成和重听事件；
 - 会话请求幂等、事件幂等、设备绑定和跨家庭隔离；
@@ -516,13 +565,13 @@ If-None-Match: "<last-etag>"   # 可选
 - 跨知识点迁移题和更高难度的变式生成策略；
 - 跨设备同时打开多个听写会话的配额预留仲裁；当前每日配额按已提交的有效词条扣除，正常顺序恢复/继续学习不会超额；
 - 硬件终端图片型数学题、答案反馈页和更多题型的自定义页面排版；浏览器练习页已可读取任务快照图片，但当前无安全文字题面的图片题仍不向墨水屏签发页面；未开放的页面类型必须返回明确错误或省略 `page_id`；
-- `xiaoan-web` 的 `/parent/daily` 页面与导航入口尚未开发；按产品开发指导，必须先提交桌面端、移动端和关键状态设计图并经产品负责人确认后再编码；
+- `xiaoan-web` 的 `/parent/daily`、学习记录列表/详情和待核对页面尚未开发；按产品开发指导，必须先提交桌面端、移动端和关键状态设计图并经产品负责人确认后再编码；
 - 不开发家长专属判题、重评、修改阶段、重排复习或远程控制入口；慢速音频按 ADR-0005 不在本轮 M1 范围；
 - 真实固件编译、烧录后的扫码配对、心跳、断网复连、P95 延迟和极端内存测试；本机开发环境没有 ESP-IDF，需在已安装 ESP-IDF 的机器完成。
 
 ## 7. 迁移、回滚与上线
 
-- 当前 schema 为 v47，v33～v47 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
+- 当前 schema 为 v48，v33～v48 均为加法迁移，不改写旧错题、词书、复习事件和掌握表；
 - v43 为既有证据补建只读明细记录，缺失历史快照显式标记 `unavailable`，不回填当前题库内容；
 - v44 只新增 `mistake_parts.calculation_layout`，旧行保持 `NULL`；旧任务继续按
   原快照或题目级兼容值展示，不批量回填，也不影响旧题掌握状态；
@@ -530,6 +579,10 @@ If-None-Match: "<last-etag>"   # 可选
   忽略新增响应字段仍可使用，回滚镜像不删除该列，重新升级前仍须核对迁移校验和；
 - v46 只新增 `vocab_settings.chinese_auto_wait_seconds`，旧行默认 10 秒，并保留
   v45 英语配置；旧客户端忽略新增响应字段仍可使用，回滚镜像不删除该列；
+- v48 只新增学习场次、记录项、核对回执和只读每日视图，并从既有
+  `learning_submitted_records` 保守回填听写历史；缺失历史快照保持
+  `snapshotStatus=unavailable`，不从当前词书回填。回滚镜像不删除 v48 表，重新升级
+  前必须确认迁移校验和一致；
 - 迁移前沿用仓库一致性备份；生产数据升级后若回滚镜像，旧服务必须能够忽略新表；
 - 新学习链路应先灰度和影子验证，不与旧复习接口同时为同一事件写掌握；
 - 一旦新会话开始产生生产证据，回滚前必须停止相关写入并备份当前数据库；回滚镜像不会删除 v43/v44 表，但重新升级前必须确认迁移校验和一致；
@@ -539,13 +592,14 @@ If-None-Match: "<last-etag>"   # 可选
 
 本轮验证：
 
-- `pnpm test`：490/490 通过；
-- 本轮受影响测试：`vocab-api` 覆盖两学科默认值、3–60 边界、非法值、局部更新、学科独立和保留其他设置；`multi-family-child-context-http` 覆盖同家庭两个孩子和跨家庭隔离并忽略伪造 `studentId`；`migrations` 覆盖 v44→v45 英语默认 10 秒及 v45→v46 语文默认 10 秒、保留原值和数据库约束；`api-docs` 覆盖 OpenAPI `0.36.0` 和两字段范围；
+- `pnpm test`：517/517 通过；
+- 本轮受影响测试：`learning-session-records` 覆盖唯一场次、待核对、原子核对、幂等回执、`unchecked` 不推进、跨日归属、隔离、不可变快照和删除联动；`learning-session-records-http` 覆盖 Web/旧接口兼容、ESP32 上报、家长只读、匿名/设备/管理员拒绝、跨家庭/孩子、私有缓存及 500 日志最小化；`migrations` 覆盖 v47→v48 历史回填、视图和幂等；`api-docs` 覆盖 OpenAPI `0.40.0`、历史报告只读路径和私有缓存约束；
 - 既有学习核心回归继续通过：`learning-family-time`、`learning-core-v3`、`learning-daily-detail`、`learning-daily-detail-http`、`learning-dictation-plan`、`question-basic-types`、`question-intake-ocr-agent`；
 - 受影响源文件 `node --check` 与 `git diff --check` 通过；
 - 新增测试覆盖：Agent 协议字段、Bearer 服务身份、设备绑定/撤销边界、`request_id` 幂等、事件 `Idempotency-Key` 一致性、重复事件 `duplicate=true`、数学/听写证据确定性、统一 `manual_check`、操作者中立、修复任务音频授权、跨孩子同事件 ID 隔离、暂停/重听/提交及旧策略回归。
 - 页面测试覆盖：不透明 `page_id` 同状态复用、48,000 字节/极性/无压缩、ETag 与 304、跨设备/跨家庭拒绝、提示后旧页面 `409`、完成后失效、过期 `410`、设备吊销 `403`、数学/英语/语文安全快照不含答案，以及 v33→v34 加法迁移。
 - 每日明细测试覆盖：只记录已提交事实、正确复习离队后保留历史、跨时区自然日冻结、数学题面/附件快照、题库更新不改历史、旧记录 `snapshotStatus=unavailable`、稳定游标冻结与拒绝非法作用域、系统更正追加事实、家庭/孩子/管理员权限边界、日志最小化、家庭删除联动，以及按孩子删除的单事务回滚、跨孩子隔离、共享附件引用保护和缓存/游标失效。
+- 场次记录测试覆盖：一次听写唯一 `web/completed` 或 `esp32_terminal/pending_verification`、只固化已呈现前缀、完整逐项核对、未核对不写证据或调度、正确复习消费并延后、事务回滚、同 `eventId` 重放/冲突、不可由 Web 冒充终端来源、跨日冻结、家庭/孩子隔离、家长接口只读、快照不随词书修改和删除联动。
 - 数学任务展示测试覆盖：小问按 `partNo` 冻结、标准答案/学生答案/提示/解析不进入展示快照、题库后续编辑不改当前任务、旧 schema v1 任务只做不落库的兼容展示、页面安全题面包含全部小问，以及数学错题、复习和家长每日明细不纳入 OCR 来源证据。
 
 ## 9. 后续联调清单

@@ -17,8 +17,10 @@ import {
 } from "./text-layout.js";
 import {
   DICTATION_ANSWER_LAYOUT,
+  chooseDictationAnswerLayout,
   dictationAnswerFits
 } from "./dictation-layout.js";
+import { normalizeTextScale } from "./text-layout.js";
 
 export const EINK_LEARNING_LAYOUT_VERSION = "eink-learning-v3";
 
@@ -30,11 +32,16 @@ const HEADER_LEFT_SIZE = 26;
 const HEADER_RIGHT_SIZE = 24;
 const FOOTER_SIZE = 18;
 const DICTATION_CUE = Object.freeze({
-  size: 56,
-  lineHeight: 72,
   maxLines: 3,
   maxWidth: 704,
   centerY: 270
+});
+const DICTATION_CUE_SIZES = Object.freeze({
+  xsmall: Object.freeze([40]),
+  small: Object.freeze([48]),
+  default: Object.freeze([56]),
+  large: Object.freeze([64, 60, 56]),
+  xlarge: Object.freeze([72, 68, 64, 60, 56])
 });
 export class EinkLearningPageError extends Error {
   constructor(
@@ -87,33 +94,40 @@ function headerElements(model) {
   return elements;
 }
 
-function dictationCueElements(model) {
-  const lines = wrapText(
-    clean(model.body),
-    DICTATION_CUE.maxWidth,
-    DICTATION_CUE.size
-  );
-  if (lines.length > DICTATION_CUE.maxLines) {
-    throw new EinkLearningPageError("听写提示超过固定字号的三行上限", {
+function dictationCueElements(model, textScale) {
+  const body = clean(model.body);
+  let lines = [];
+  let size = 56;
+  for (const candidate of DICTATION_CUE_SIZES[textScale]) {
+    const candidateLines = wrapText(body, DICTATION_CUE.maxWidth, candidate);
+    if (candidateLines.length <= DICTATION_CUE.maxLines) {
+      lines = candidateLines;
+      size = candidate;
+      break;
+    }
+  }
+  if (!lines.length) {
+    throw new EinkLearningPageError("听写提示超过最大三行上限", {
       code: "LEARNING_PAGE_TEXT_TOO_LONG"
     });
   }
-  const middleBaseline = DICTATION_CUE.centerY + DICTATION_CUE.size * 0.35;
+  const lineHeight = Math.round(size * 1.28);
+  const middleBaseline = DICTATION_CUE.centerY + size * 0.35;
   const firstBaseline =
-    middleBaseline - ((lines.length - 1) * DICTATION_CUE.lineHeight) / 2;
+    middleBaseline - ((lines.length - 1) * lineHeight) / 2;
   return lines.map((line, index) =>
     textElement({
       x: EINK_WIDTH / 2,
-      y: Math.round(firstBaseline + index * DICTATION_CUE.lineHeight),
+      y: Math.round(firstBaseline + index * lineHeight),
       text: line,
-      size: DICTATION_CUE.size,
+      size,
       weight: 700,
       anchor: "middle"
     })
   );
 }
 
-function dictationAnswerElements(model) {
+function dictationAnswerElements(model, textScale) {
   const answers = Array.isArray(model.answers)
     ? model.answers.map(clean).filter(Boolean)
     : [];
@@ -125,32 +139,36 @@ function dictationAnswerElements(model) {
       code: "LEARNING_PAGE_TEXT_TOO_LONG"
     });
   }
+  const layout = chooseDictationAnswerLayout(answers, textScale);
   return [
-    '<rect x="404" y="82" width="1" height="382"/>',
+    ...layout.dividerXs.map(
+      (x) => `<rect x="${x}" y="82" width="1" height="382"/>`
+    ),
     ...answers.map((answer, index) => {
-      if (!dictationAnswerFits(answer)) {
+      if (!dictationAnswerFits(answer, layout)) {
         throw new EinkLearningPageError("听写答案超出单栏可读宽度", {
           code: "LEARNING_PAGE_TEXT_TOO_LONG"
         });
       }
-      const column = Math.floor(index / DICTATION_ANSWER_LAYOUT.rowsPerColumn);
-      const row = index % DICTATION_ANSWER_LAYOUT.rowsPerColumn;
-      const start = column === 0 ? 28 : 426;
+      const column = Math.floor(index / layout.rowsPerColumn);
+      const row = index % layout.rowsPerColumn;
+      const numberX = layout.numberStartX + column * layout.columnStep;
+      const textX = layout.textStartX + column * layout.columnStep;
       const y =
-        DICTATION_ANSWER_LAYOUT.firstBaseline +
-        row * DICTATION_ANSWER_LAYOUT.rowHeight;
+        layout.firstBaseline +
+        row * layout.rowHeight;
       return [
         textElement({
-          x: start,
+          x: numberX,
           y,
           text: `${index + 1}.`,
           size: 18
         }),
         textElement({
-          x: column === 0 ? 60 : 458,
+          x: textX,
           y,
           text: answer,
-          size: DICTATION_ANSWER_LAYOUT.size,
+          size: layout.size,
           weight: 700
         })
       ];
@@ -158,14 +176,18 @@ function dictationAnswerElements(model) {
   ];
 }
 
-export function buildLearningPageSvg(model) {
+export function buildLearningPageSvg(
+  model,
+  { textScale = "default" } = {}
+) {
+  const scale = normalizeTextScale(textScale) || "default";
   const variant = String(model.variant || "").trim();
   let body;
   let footerText = "";
   if (variant === "dictation_cue") {
-    body = dictationCueElements(model);
+    body = dictationCueElements(model, scale);
   } else if (variant === "dictation_answers") {
-    body = dictationAnswerElements(model);
+    body = dictationAnswerElements(model, scale);
   } else {
     const bodyText = clean(model.body);
     if (!bodyText) {
@@ -173,7 +195,8 @@ export function buildLearningPageSvg(model) {
     }
     const layout = layoutTextPage(bodyText, {
       width: BODY.width,
-      height: BODY.height
+      height: BODY.height,
+      textScale: scale
     });
     if (!layout.fits) {
       throw new EinkLearningPageError("内容超出墨水屏单页可读范围", {
@@ -213,9 +236,15 @@ export function buildLearningPageSvg(model) {
   return svgDocument(elements);
 }
 
-export async function renderEinkLearningPage(model) {
+export async function renderEinkLearningPage(
+  model,
+  { textScale = "default" } = {}
+) {
   ensureEinkFonts();
-  const rendered = await rasterizeSvg(buildLearningPageSvg(model));
+  const scale = normalizeTextScale(textScale) || "default";
+  const rendered = await rasterizeSvg(
+    buildLearningPageSvg(model, { textScale: scale })
+  );
   if (rendered.frame.length !== EINK_FRAME_BYTES) {
     throw new EinkLearningPageError("学习页面帧长度错误", {
       status: 500,
@@ -224,6 +253,7 @@ export async function renderEinkLearningPage(model) {
   }
   return {
     ...rendered,
-    layoutVersion: EINK_LEARNING_LAYOUT_VERSION
+    layoutVersion: EINK_LEARNING_LAYOUT_VERSION,
+    textScale: scale
   };
 }

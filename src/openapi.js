@@ -3657,6 +3657,86 @@ const vocabWordbookDeletedSchema = {
   additionalProperties: false
 };
 
+const vocabAudioJobFields = {
+  jobId: { type: "string" },
+  textbookId: { type: "integer", minimum: 1 },
+  mode: { type: "string", enum: ["missing", "all"] },
+  status: {
+    type: "string",
+    enum: ["queued", "running", "completed", "partial_failed", "failed"]
+  },
+  total: { type: "integer", minimum: 1 },
+  processed: { type: "integer", minimum: 0 },
+  succeeded: { type: "integer", minimum: 0 },
+  failed: { type: "integer", minimum: 0 },
+  errorCode: anyOfNullable({ type: "string" }),
+  createdAt: { type: "string", format: "date-time" },
+  startedAt: anyOfNullable({ type: "string", format: "date-time" }),
+  finishedAt: anyOfNullable({ type: "string", format: "date-time" })
+};
+
+const vocabAudioJobRequired = [
+  "jobId",
+  "textbookId",
+  "mode",
+  "status",
+  "total",
+  "processed",
+  "succeeded",
+  "failed",
+  "errorCode",
+  "createdAt",
+  "startedAt",
+  "finishedAt"
+];
+
+const vocabAudioJobSchema = {
+  type: "object",
+  required: vocabAudioJobRequired,
+  properties: vocabAudioJobFields,
+  additionalProperties: false
+};
+
+const vocabAudioJobStartedSchema = {
+  type: "object",
+  required: [...vocabAudioJobRequired, "reused"],
+  properties: {
+    ...vocabAudioJobFields,
+    reused: { type: "boolean" }
+  },
+  additionalProperties: false
+};
+
+const vocabAudioSummarySchema = {
+  type: "object",
+  required: [
+    "textbookId",
+    "generationAvailable",
+    "total",
+    "ready",
+    "missing",
+    "job"
+  ],
+  properties: {
+    textbookId: { type: "integer", minimum: 1 },
+    generationAvailable: { type: "boolean" },
+    total: { type: "integer", minimum: 0 },
+    ready: { type: "integer", minimum: 0 },
+    missing: { type: "integer", minimum: 0 },
+    job: anyOfNullable(ref("VocabAudioJob"))
+  },
+  additionalProperties: false
+};
+
+const vocabAudioJobInputSchema = {
+  type: "object",
+  required: ["mode"],
+  properties: {
+    mode: { type: "string", enum: ["missing", "all"] }
+  },
+  additionalProperties: false
+};
+
 const vocabWordbookImportInputSchema = {
   type: "object",
   required: ["text"],
@@ -4049,9 +4129,9 @@ const dailyLearningRecordSchema = {
     knowledgePoint: anyOfNullable({ type: "string" }),
     result: {
       type: "string",
-      enum: ["correct", "incorrect"]
+      enum: ["correct", "incorrect", "unchecked"]
     },
-    verification: { type: "string" },
+    verification: anyOfNullable({ type: "string" }),
     answerMode: { type: "string" },
     capturedAnswer: anyOfNullable({ type: "string" }),
     errorCategory: anyOfNullable({ type: "string" }),
@@ -4059,7 +4139,7 @@ const dailyLearningRecordSchema = {
     hintLevel: { type: "integer", minimum: 0 },
     answerRevealed: { type: "boolean" },
     assistance: { type: "string" },
-    operatorRole: { type: "string" },
+    operatorRole: anyOfNullable({ type: "string" }),
     submittedAt: { type: "string", format: "date-time" },
     timeZone: { type: "string" },
     correctionCount: { type: "integer", minimum: 0 },
@@ -4081,14 +4161,15 @@ const dailyLearningSummarySchema = {
       type: "array",
       items: {
         type: "object",
-        required: ["subject", "correct", "incorrect"],
+        required: ["subject", "correct", "incorrect", "unchecked"],
         properties: {
           subject: {
             type: "string",
             enum: ["english", "chinese", "math"]
           },
           correct: { type: "integer", minimum: 0 },
-          incorrect: { type: "integer", minimum: 0 }
+          incorrect: { type: "integer", minimum: 0 },
+          unchecked: { type: "integer", minimum: 0 }
         },
         additionalProperties: false
       }
@@ -4186,6 +4267,497 @@ const dailyLearningRecordDetailSchema = {
     record: dailyLearningRecordSchema
   },
   additionalProperties: false
+};
+
+const learningRecordSummarySchema = {
+  type: "object",
+  required: [
+    "total",
+    "judged",
+    "correct",
+    "incorrect",
+    "unchecked",
+    "pending"
+  ],
+  properties: {
+    total: { type: "integer", minimum: 0 },
+    judged: { type: "integer", minimum: 0 },
+    correct: { type: "integer", minimum: 0 },
+    incorrect: { type: "integer", minimum: 0 },
+    unchecked: { type: "integer", minimum: 0 },
+    pending: { type: "integer", minimum: 0 }
+  },
+  additionalProperties: false
+};
+
+const learningRecordSessionItemSchema = {
+  type: "object",
+  required: [
+    "taskId",
+    "position",
+    "itemType",
+    "taskStage",
+    "taskKind",
+    "snapshotStatus",
+    "item",
+    "result",
+    "verification",
+    "answerMode",
+    "errorCategory",
+    "assistance",
+    "operatorRole",
+    "hintUsed",
+    "hintLevel",
+    "answerRevealed",
+    "submittedAt"
+  ],
+  properties: {
+    taskId: { type: "string" },
+    position: { type: "integer", minimum: 1 },
+    itemType: { type: "string", enum: ["new", "review"] },
+    taskStage: { type: "string" },
+    taskKind: { type: "string" },
+    snapshotStatus: {
+      type: "string",
+      enum: ["available", "unavailable"]
+    },
+    item: dailyLearningItemSchema,
+    result: anyOfNullable({
+      type: "string",
+      enum: ["correct", "incorrect", "unchecked"]
+    }),
+    verification: anyOfNullable({ type: "string" }),
+    answerMode: anyOfNullable({ type: "string" }),
+    errorCategory: anyOfNullable({ type: "string" }),
+    assistance: { type: "string" },
+    operatorRole: anyOfNullable({
+      type: "string",
+      enum: ["parent", "student", "legacy_unknown"]
+    }),
+    hintUsed: { type: "boolean" },
+    hintLevel: { type: "integer", minimum: 0, maximum: 5 },
+    answerRevealed: { type: "boolean" },
+    submittedAt: anyOfNullable({ type: "string", format: "date-time" })
+  },
+  additionalProperties: false
+};
+
+const learningRecordSessionSchema = {
+  type: "object",
+  required: [
+    "sessionId",
+    "source",
+    "status",
+    "subject",
+    "kind",
+    "title",
+    "learningDate",
+    "timeZone",
+    "startedAt",
+    "terminalCompletedAt",
+    "completedAt",
+    "policyVersion",
+    "summary"
+  ],
+  properties: {
+    sessionId: { type: "string" },
+    source: { type: "string", enum: ["web", "esp32_terminal"] },
+    status: {
+      type: "string",
+      enum: ["pending_verification", "completed"]
+    },
+    subject: { type: "string", enum: ["chinese", "english"] },
+    kind: { const: "dictation" },
+    title: { type: "string" },
+    learningDate: { type: "string", format: "date" },
+    timeZone: { type: "string" },
+    startedAt: { type: "string", format: "date-time" },
+    terminalCompletedAt: anyOfNullable({
+      type: "string",
+      format: "date-time"
+    }),
+    completedAt: anyOfNullable({ type: "string", format: "date-time" }),
+    policyVersion: { type: "string" },
+    summary: learningRecordSummarySchema,
+    items: {
+      type: "array",
+      items: learningRecordSessionItemSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const learningRecordListSchema = {
+  type: "object",
+  required: [
+    "schemaVersion",
+    "generatedAt",
+    "childId",
+    "pendingVerificationCount",
+    "records"
+  ],
+  properties: {
+    schemaVersion: { const: 1 },
+    generatedAt: { type: "string", format: "date-time" },
+    childId: { type: "string" },
+    pendingVerificationCount: { type: "integer", minimum: 0 },
+    records: {
+      type: "array",
+      items: learningRecordSessionSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const learningRecordDetailSchema = {
+  type: "object",
+  required: ["schemaVersion", "generatedAt", "childId", "record"],
+  properties: {
+    schemaVersion: { const: 1 },
+    generatedAt: { type: "string", format: "date-time" },
+    childId: { type: "string" },
+    record: learningRecordSessionSchema
+  },
+  additionalProperties: false
+};
+
+const learningRecordVerificationResultSchema = {
+  type: "object",
+  required: ["schemaVersion", "childId", "record"],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    record: learningRecordSessionSchema
+  },
+  additionalProperties: false
+};
+
+const learningRecordVerificationInputSchema = {
+  type: "object",
+  required: ["eventId", "items"],
+  properties: {
+    eventId: {
+      type: "string",
+      minLength: 8,
+      maxLength: 128,
+      pattern: "^[A-Za-z0-9_.:-]{8,128}$"
+    },
+    items: {
+      type: "array",
+      minItems: 1,
+      items: {
+        oneOf: [
+          {
+            type: "object",
+            required: ["taskId", "result"],
+            properties: {
+              taskId: {
+                type: "string",
+                pattern: "^[A-Za-z0-9_.:-]{1,160}$"
+              },
+              result: {
+                type: "string",
+                enum: ["correct", "unchecked"]
+              }
+            },
+            additionalProperties: false
+          },
+          {
+            type: "object",
+            required: ["taskId", "result"],
+            properties: {
+              taskId: {
+                type: "string",
+                pattern: "^[A-Za-z0-9_.:-]{1,160}$"
+              },
+              result: { const: "incorrect" },
+              errorCategory: anyOfNullable({ type: "string" })
+            },
+            additionalProperties: false
+          }
+        ]
+      }
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportTextbookScopeSchema = {
+  type: "object",
+  required: ["label", "grade", "semester", "note"],
+  properties: {
+    label: anyOfNullable({ type: "string" }),
+    grade: anyOfNullable({ type: "integer" }),
+    semester: anyOfNullable({ type: "string" }),
+    note: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const legacyReportSummarySchema = {
+  type: "object",
+  required: ["headline", "sentences", "nextStep"],
+  properties: {
+    headline: { type: "string" },
+    sentences: {
+      type: "array",
+      items: { type: "string" }
+    },
+    nextStep: anyOfNullable({ type: "string" })
+  },
+  additionalProperties: false
+};
+
+const legacyReportTotalsSchema = {
+  type: "object",
+  required: [
+    "mistakes",
+    "activeMistakes",
+    "masteredMistakes",
+    "relearningMistakes",
+    "attempts",
+    "correctAttempts",
+    "partialAttempts",
+    "incorrectAttempts",
+    "independentCorrectAttempts",
+    "hintDependentCorrectAttempts",
+    "hints"
+  ],
+  properties: {
+    mistakes: { type: "integer", minimum: 0 },
+    activeMistakes: { type: "integer", minimum: 0 },
+    masteredMistakes: { type: "integer", minimum: 0 },
+    relearningMistakes: { type: "integer", minimum: 0 },
+    attempts: { type: "integer", minimum: 0 },
+    correctAttempts: { type: "integer", minimum: 0 },
+    partialAttempts: { type: "integer", minimum: 0 },
+    incorrectAttempts: { type: "integer", minimum: 0 },
+    independentCorrectAttempts: { type: "integer", minimum: 0 },
+    hintDependentCorrectAttempts: { type: "integer", minimum: 0 },
+    hints: { type: "integer", minimum: 0 }
+  },
+  additionalProperties: false
+};
+
+const legacyReportRatesSchema = {
+  type: "object",
+  required: [
+    "accuracy",
+    "independentCorrectRate",
+    "hintDependencyRate",
+    "independentAnswerRate"
+  ],
+  properties: {
+    accuracy: anyOfNullable({ type: "number", minimum: 0, maximum: 1 }),
+    independentCorrectRate: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    }),
+    hintDependencyRate: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    }),
+    independentAnswerRate: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    })
+  },
+  additionalProperties: false
+};
+
+const legacyReportKnowledgePointSchema = {
+  type: "object",
+  required: [
+    "knowledgePoint",
+    "unit",
+    "unitTitle",
+    "teachingUnitNo",
+    "unitMatched",
+    "mistakes",
+    "activeMistakes",
+    "masteredMistakes",
+    "relearningMistakes",
+    "attempts",
+    "correctAttempts",
+    "independentCorrectAttempts",
+    "hintDependentAttempts",
+    "hints",
+    "mastery"
+  ],
+  properties: {
+    knowledgePoint: { type: "string" },
+    unit: anyOfNullable({ type: "string" }),
+    unitTitle: anyOfNullable({ type: "string" }),
+    teachingUnitNo: anyOfNullable({ type: "integer" }),
+    unitMatched: { type: "boolean" },
+    mistakes: { type: "integer", minimum: 0 },
+    activeMistakes: { type: "integer", minimum: 0 },
+    masteredMistakes: { type: "integer", minimum: 0 },
+    relearningMistakes: { type: "integer", minimum: 0 },
+    attempts: { type: "integer", minimum: 0 },
+    correctAttempts: { type: "integer", minimum: 0 },
+    independentCorrectAttempts: { type: "integer", minimum: 0 },
+    hintDependentAttempts: { type: "integer", minimum: 0 },
+    hints: { type: "integer", minimum: 0 },
+    mastery: anyOfNullable({ type: "integer", minimum: 0, maximum: 100 })
+  },
+  additionalProperties: false
+};
+
+const legacyReportMasteryChangeSchema = {
+  type: "object",
+  required: [
+    "knowledgePoint",
+    "previousStatus",
+    "nextStatus",
+    "outcome",
+    "independent",
+    "createdAt"
+  ],
+  properties: {
+    knowledgePoint: { type: "string" },
+    previousStatus: anyOfNullable({ type: "string" }),
+    nextStatus: anyOfNullable({ type: "string" }),
+    outcome: anyOfNullable({ type: "string" }),
+    independent: anyOfNullable({ type: "boolean" }),
+    createdAt: anyOfNullable({ type: "string", format: "date-time" })
+  },
+  additionalProperties: false
+};
+
+const legacyReportMasteryChangesSchema = {
+  type: "object",
+  required: ["toMastered", "toRelearning", "items"],
+  properties: {
+    toMastered: { type: "integer", minimum: 0 },
+    toRelearning: { type: "integer", minimum: 0 },
+    items: {
+      type: "array",
+      items: legacyReportMasteryChangeSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportSchema = {
+  type: "object",
+  required: [
+    "reportType",
+    "periodKey",
+    "createdAt",
+    "snapshotStatus",
+    "textbookScope"
+  ],
+  properties: {
+    reportType: { type: "string", enum: ["daily", "weekly"] },
+    periodKey: { type: "string", format: "date" },
+    createdAt: { type: "string", format: "date-time" },
+    snapshotStatus: {
+      type: "string",
+      enum: ["available", "unavailable"]
+    },
+    textbookScope: legacyReportTextbookScopeSchema,
+    unavailableReason: {
+      type: "string",
+      enum: ["snapshot_payload_unavailable"]
+    },
+    period: {
+      type: "object",
+      required: ["from", "to"],
+      properties: {
+        from: anyOfNullable({ type: "string", format: "date-time" }),
+        to: anyOfNullable({ type: "string", format: "date-time" })
+      },
+      additionalProperties: false
+    },
+    hasData: { type: "boolean" },
+    insufficientData: { type: "boolean" },
+    dueCount: anyOfNullable({ type: "integer", minimum: 0 }),
+    summary: legacyReportSummarySchema,
+    totals: legacyReportTotalsSchema,
+    rates: legacyReportRatesSchema,
+    knowledgePoints: {
+      type: "array",
+      items: legacyReportKnowledgePointSchema
+    },
+    masteryChanges: legacyReportMasteryChangesSchema,
+    limitations: {
+      type: "array",
+      items: { type: "string" }
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportListSchema = {
+  type: "object",
+  required: [
+    "schemaVersion",
+    "childId",
+    "generatedAt",
+    "count",
+    "reports"
+  ],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    generatedAt: { type: "string", format: "date-time" },
+    count: { type: "integer", minimum: 0 },
+    reports: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "reportType",
+          "periodKey",
+          "createdAt",
+          "textbookLabel",
+          "snapshotStatus"
+        ],
+        properties: {
+          reportType: {
+            type: "string",
+            enum: ["daily", "weekly"]
+          },
+          periodKey: { type: "string", format: "date" },
+          createdAt: { type: "string", format: "date-time" },
+          textbookLabel: anyOfNullable({ type: "string" }),
+          snapshotStatus: {
+            type: "string",
+            enum: ["available", "unavailable"]
+          }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportDetailSchema = {
+  type: "object",
+  required: ["schemaVersion", "childId", "generatedAt", "report"],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    generatedAt: { type: "string", format: "date-time" },
+    report: legacyReportSchema
+  },
+  additionalProperties: false
+};
+
+const learningRecordSessionPathParameter = {
+  name: "sessionId",
+  in: "path",
+  required: true,
+  description: "学习场次的不透明编号。",
+  schema: {
+    type: "string",
+    pattern: "^[A-Za-z0-9_.:-]{4,160}$"
+  }
 };
 
 const dailyChildPathParameter = {
@@ -4361,12 +4933,27 @@ const components = {
     VocabWordbookCreated: vocabWordbookCreatedSchema,
     VocabWordbookPatch: vocabWordbookPatchSchema,
     VocabWordbookDeleted: vocabWordbookDeletedSchema,
+    VocabAudioJob: vocabAudioJobSchema,
+    VocabAudioJobStarted: vocabAudioJobStartedSchema,
+    VocabAudioSummary: vocabAudioSummarySchema,
+    VocabAudioJobInput: vocabAudioJobInputSchema,
     VocabWordbookImportInput: vocabWordbookImportInputSchema,
     VocabWordbookImportRow: vocabWordbookImportRowSchema,
     VocabWordbookImport: vocabWordbookImportSchema,
     DailyLearningRecord: dailyLearningRecordSchema,
     DailyLearningList: dailyLearningListSchema,
-    DailyLearningRecordDetail: dailyLearningRecordDetailSchema
+    DailyLearningRecordDetail: dailyLearningRecordDetailSchema,
+    LearningRecordSummary: learningRecordSummarySchema,
+    LearningRecordSessionItem: learningRecordSessionItemSchema,
+    LearningRecordSession: learningRecordSessionSchema,
+    LearningRecordList: learningRecordListSchema,
+    LearningRecordDetail: learningRecordDetailSchema,
+    LearningRecordVerificationResult:
+      learningRecordVerificationResultSchema,
+    LearningRecordVerificationInput:
+      learningRecordVerificationInputSchema,
+    LegacyReportList: legacyReportListSchema,
+    LegacyReportDetail: legacyReportDetailSchema
   }
 };
 
@@ -4496,6 +5083,89 @@ const paths = {
       }
     }
   },
+  "/api/learning/v2/record-sessions": {
+    get: {
+      tags: ["学习"],
+      summary: "列出孩子的听写场次记录",
+      description:
+        "按真实学习场次返回当前家庭、当前孩子的英语或语文听写记录。ESP32 终端上报先进入 pending_verification，不进入已完成统计；status 可筛选待核对或已完成。响应使用 Cache-Control: private, no-store。",
+      operationId: "listLearningRecordSessions",
+      parameters: [
+        familySessionHeader,
+        {
+          name: "status",
+          in: "query",
+          required: false,
+          description: "只返回指定状态的场次记录。",
+          schema: {
+            type: "string",
+            enum: ["pending_verification", "completed"]
+          }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("学习场次记录列表", ref("LearningRecordList")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("状态筛选参数非法"),
+        401: errorResponse("需要有效的家庭会话"),
+        403: errorResponse("当前身份不能访问学习场次记录"),
+        404: errorResponse("当前孩子不存在或不属于当前家庭")
+      }
+    }
+  },
+  "/api/learning/v2/record-sessions/{sessionId}": {
+    get: {
+      tags: ["学习"],
+      summary: "读取单场学习记录详情",
+      description:
+        "只返回当前家庭、当前孩子的不可变目标快照、逐项 final 结果、核对方式与人工操作者审计信息。缺失快照显式返回 snapshotStatus=unavailable，不从当前词书回填。响应使用 Cache-Control: private, no-store。",
+      operationId: "getLearningRecordSession",
+      parameters: [
+        familySessionHeader,
+        learningRecordSessionPathParameter
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("学习场次记录详情", ref("LearningRecordDetail")),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家庭会话"),
+        403: errorResponse("当前身份不能访问学习场次记录"),
+        404: errorResponse("学习场次不存在或无权访问")
+      }
+    }
+  },
+  "/api/learning/v2/record-sessions/{sessionId}/verification": {
+    post: {
+      tags: ["学习"],
+      summary: "确认 ESP32 听写场次核对结果",
+      description:
+        "学生与家长共用此学端写接口；items 必须完整且唯一覆盖场次全部目标，逐项提交 correct、incorrect 或 unchecked。前两者使用统一 manual_check，操作者仅用于审计；unchecked 不写证据、掌握或调度，也不消费复习实例。相同 eventId 重放返回原结果，不同载荷复用 eventId 或已完成场次再次判题返回 409。整个提交在同一事务中完成。",
+      operationId: "verifyLearningRecordSession",
+      parameters: [
+        familySessionHeader,
+        learningRecordSessionPathParameter
+      ],
+      requestBody: requestBody(ref("LearningRecordVerificationInput")),
+      responses: {
+        200: {
+          ...jsonResponse(
+            "完成后的学习场次记录",
+            ref("LearningRecordVerificationResult")
+          ),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("核对项缺项、重复、字段或结果非法"),
+        401: errorResponse("需要有效的家庭会话"),
+        403: errorResponse("当前身份不能核对学习场次"),
+        404: errorResponse("学习场次不存在或无权访问"),
+        409: errorResponse("场次状态、策略、快照或幂等标识冲突"),
+        413: errorResponse("请求体过大")
+      }
+    }
+  },
   "/api/learning/v2/audio/{audioId}": {
     get: {
       tags: ["学习"],
@@ -4551,6 +5221,64 @@ const paths = {
         }),
         400: errorResponse("时间范围无效"),
         401: errorResponse("需要有效的家庭会话")
+      }
+    }
+  },
+  "/api/learning/v2/reports/history": {
+    get: {
+      tags: ["学习", "反馈"],
+      summary: "只读列出当前孩子的历史报告快照",
+      description:
+        "只读返回当前家庭、当前孩子的旧版日报/周报快照元数据，按报告日期倒序排列。历史报告只来自 report_snapshots 保存事实，不读取当前题库或重新生成；损坏快照明确标记 snapshotStatus=unavailable。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "listLegacyLearningReports",
+      parameters: [familySessionHeader],
+      responses: {
+        200: {
+          ...jsonResponse("历史报告快照列表", ref("LegacyReportList")),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能查看历史报告"),
+        404: errorResponse("当前家庭中没有选中的孩子"),
+        503: errorResponse("历史报告暂不可用")
+      }
+    }
+  },
+  "/api/learning/v2/reports/history/{reportType}/{periodKey}": {
+    get: {
+      tags: ["学习", "反馈"],
+      summary: "只读读取单份历史报告快照详情",
+      description:
+        "只读返回当前家庭、当前孩子已保存的一份旧版日报或周报。内容按保存时的教材与统计口径展示，不从当前题库存量补算；快照缺失或损坏时显式返回 snapshotStatus=unavailable。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "getLegacyLearningReport",
+      parameters: [
+        familySessionHeader,
+        {
+          name: "reportType",
+          in: "path",
+          required: true,
+          description: "历史报告类型。",
+          schema: { type: "string", enum: ["daily", "weekly"] }
+        },
+        {
+          name: "periodKey",
+          in: "path",
+          required: true,
+          description: "历史报告归属日期 YYYY-MM-DD。",
+          schema: { type: "string", format: "date" }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("历史报告快照详情", ref("LegacyReportDetail")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("报告类型或日期格式非法"),
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能查看历史报告"),
+        404: errorResponse("当前孩子或历史报告不存在"),
+        405: errorResponse("历史报告接口只支持只读查询"),
+        503: errorResponse("历史报告暂不可用")
       }
     }
   },
@@ -4675,6 +5403,74 @@ const paths = {
         403: errorResponse("当前账号没有家长明细访问能力"),
         404: errorResponse("孩子、附件不存在或不属于当前家庭"),
         503: errorResponse("每日学习明细暂不可用")
+      }
+    }
+  },
+  "/api/parent/learning-records": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "只读列出孩子的学习场次记录",
+      description:
+        "家长管理端只读接口。必须指定当前家庭中的 childId，可按状态查看 ESP32 待核对和已完成听写场次；不提供家长专属判题、重评或远程核对能力。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "listParentLearningRecords",
+      parameters: [
+        familySessionHeader,
+        {
+          name: "childId",
+          in: "query",
+          required: true,
+          description: "当前家庭中的孩子编号。",
+          schema: { type: "string", pattern: "^[A-Za-z0-9_-]+$" }
+        },
+        {
+          name: "status",
+          in: "query",
+          required: false,
+          description: "只返回指定状态的场次记录。",
+          schema: {
+            type: "string",
+            enum: ["pending_verification", "completed"]
+          }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("孩子的学习场次记录列表", ref("LearningRecordList")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("状态筛选参数非法"),
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能访问学习记录"),
+        404: errorResponse("孩子不存在或不属于当前家庭")
+      }
+    }
+  },
+  "/api/parent/learning-records/{sessionId}": {
+    get: {
+      tags: ["学习", "家庭"],
+      summary: "只读查看单场学习记录",
+      description:
+        "家长管理端只读详情。仅返回当前家庭中的场次快照与逐项结果，不提供判断控件或写入接口；跨家庭、跨孩子和不存在的场次统一不可见。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "getParentLearningRecord",
+      parameters: [
+        familySessionHeader,
+        learningRecordSessionPathParameter,
+        {
+          name: "childId",
+          in: "query",
+          required: false,
+          description: "可选的孩子编号；提供时必须属于当前家庭。",
+          schema: { type: "string", pattern: "^[A-Za-z0-9_-]+$" }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("学习场次记录详情", ref("LearningRecordDetail")),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能访问学习记录"),
+        404: errorResponse("孩子、学习场次不存在或不属于当前家庭")
       }
     }
   },
@@ -7386,6 +8182,167 @@ Object.assign(paths, {
       }
     }
   },
+  "/api/vocab/textbooks/{id}/audio-summary": {
+    get: {
+      tags: ["字词"],
+      summary: "读取英语词书音频准备情况",
+      description:
+        "只针对用户自建英语词书，按当前家庭统计整本音频准备情况；公共预置音频也计为已准备。",
+      operationId: "getVocabWordbookAudioSummary",
+      parameters: [idParameter("英语词书编号")],
+      responses: {
+        200: jsonResponse("音频准备情况", ref("VocabAudioSummary"), {
+          textbookId: 12,
+          generationAvailable: true,
+          total: 100,
+          ready: 80,
+          missing: 20,
+          job: null
+        }),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("英语词书不存在"),
+        409: errorResponse("公共教材不使用家庭音频生成")
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/audio-jobs": {
+    post: {
+      tags: ["字词"],
+      summary: "生成或重新生成整本英语词书音频",
+      description:
+        "mode=missing 补齐缺少音频的词，mode=all 重新生成整本。同一家庭同一词书同时只运行一个任务；重复提交返回已有活动任务。",
+      operationId: "startVocabWordbookAudioJob",
+      parameters: [idParameter("英语词书编号")],
+      requestBody: requestBody(ref("VocabAudioJobInput"), {
+        example: { mode: "missing" }
+      }),
+      responses: {
+        200: jsonResponse(
+          "已有活动任务",
+          ref("VocabAudioJobStarted"),
+          {
+            jobId: "vaj_existing",
+            textbookId: 12,
+            mode: "missing",
+            status: "running",
+            total: 20,
+            processed: 3,
+            succeeded: 3,
+            failed: 0,
+            errorCode: null,
+            createdAt: "2026-12-28T00:00:00.000Z",
+            startedAt: "2026-12-28T00:00:01.000Z",
+            finishedAt: null,
+            reused: true
+          }
+        ),
+        202: jsonResponse(
+          "已开始整本音频任务",
+          ref("VocabAudioJobStarted"),
+          {
+            jobId: "vaj_new",
+            textbookId: 12,
+            mode: "missing",
+            status: "queued",
+            total: 20,
+            processed: 0,
+            succeeded: 0,
+            failed: 0,
+            errorCode: null,
+            createdAt: "2026-12-28T00:00:00.000Z",
+            startedAt: null,
+            finishedAt: null,
+            reused: false
+          }
+        ),
+        400: errorResponse("mode 或词书编号无效"),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("英语词书不存在"),
+        409: errorResponse("公共教材不可生成，或没有需要处理的词", {
+          error: "这本词书的音频已经齐全",
+          code: "VOCAB_AUDIO_NOTHING_TO_GENERATE"
+        }),
+        503: errorResponse("当前环境未开启音频生成", {
+          error: "当前环境未开启音频生成",
+          code: "VOCAB_AUDIO_GENERATION_UNAVAILABLE"
+        })
+      }
+    }
+  },
+  "/api/vocab/textbooks/{id}/audio-jobs/{jobId}": {
+    get: {
+      tags: ["字词"],
+      summary: "读取整本英语词书音频任务进度",
+      description:
+        "任务按当前家庭和英语词书隔离；完成后成功项已原子替换，失败项可直接重新发起任务。",
+      operationId: "getVocabWordbookAudioJob",
+      parameters: [
+        idParameter("英语词书编号"),
+        {
+          name: "jobId",
+          in: "path",
+          required: true,
+          schema: { type: "string", minLength: 1, maxLength: 80 }
+        }
+      ],
+      responses: {
+        200: jsonResponse("音频任务进度", ref("VocabAudioJob")),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("任务或英语词书不存在")
+      }
+    }
+  },
+  "/api/vocab/audio": {
+    get: {
+      tags: ["字词"],
+      summary: "读取当前家庭可用的听写音频",
+      description:
+        "英语词条优先使用当前家庭生成的音频，其次回退公共预置音频；语文使用公共预置音频。响应不进入共享缓存。",
+      operationId: "getVocabAudio",
+      parameters: [
+        {
+          name: "subject",
+          in: "query",
+          required: true,
+          schema: { type: "string", enum: ["chinese", "english"] }
+        },
+        {
+          name: "term",
+          in: "query",
+          required: true,
+          schema: { type: "string", minLength: 1, maxLength: 100 }
+        },
+        {
+          name: "textbookId",
+          in: "query",
+          required: false,
+          description:
+            "当前听写使用的词书编号；提供时只优先取该家庭在这本词书中的生成音频，缺省时按家庭当前生成音频选择。",
+          schema: { type: "integer", minimum: 1 }
+        },
+        {
+          name: "format",
+          in: "query",
+          required: false,
+          schema: {
+            type: "string",
+            enum: ["mp3", "ogg"],
+            default: "mp3"
+          }
+        }
+      ],
+      responses: {
+        200: binaryResponse("听写音频", "audio/*"),
+        206: binaryResponse("听写音频片段", "audio/*"),
+        400: errorResponse("学科、词条或格式无效"),
+        403: errorResponse("需要家长会话"),
+        404: errorResponse("该听写音频暂不可用", {
+          error: "该听写音频暂不可用",
+          code: "AUDIO_NOT_FOUND"
+        })
+      }
+    }
+  },
   "/api/vocab/occurrences": {
     get: {
       tags: ["字词"],
@@ -8069,7 +9026,9 @@ Object.assign(paths, {
   "/api/family/devices": {
     get: {
       tags: ["家庭"],
-      summary: "读取家庭设备列表",
+      summary: "读取家庭当前有效设备列表",
+      description:
+        "仅返回当前未吊销的设备。已吊销设备保留在服务端供安全审计和平台管理，不向家庭设备列表展示；同一终端重新扫码绑定会创建新的有效设备和令牌，旧令牌保持失效。",
       operationId: "listFamilyDevices",
       parameters: [{ name: "x-family-session", in: "header", required: true, schema: { type: "string" } }],
       responses: {
@@ -8779,7 +9738,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.37.0"
+  version = "0.40.0"
 } = {}) {
   return {
     openapi: "3.1.0",
