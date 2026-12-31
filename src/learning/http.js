@@ -22,6 +22,10 @@ const RECORD_VERIFICATION_PATH =
 const PARENT_RECORDS_PATH = /^\/api\/parent\/learning-records$/;
 const PARENT_RECORD_PATH =
   /^\/api\/parent\/learning-records\/([A-Za-z0-9_.:-]{4,160})$/;
+const LEGACY_REPORT_HISTORY_PATH =
+  /^\/api\/learning\/v2\/reports\/history$/;
+const LEGACY_REPORT_DETAIL_PATH =
+  /^\/api\/learning\/v2\/reports\/history\/([^/]+)\/([^/]+)$/;
 
 const INTERNAL_SESSION_PATH =
   /^\/internal\/v1\/learning\/sessions\/([A-Za-z0-9_-]+)$/;
@@ -261,6 +265,7 @@ function toProtocolEventResult(
 export function createLearningHttpHandlers({
   service,
   dailyDetailService = null,
+  legacyReportService = null,
   pageService = null,
   vocabAudioCatalog,
   vocabAudioGeneration = null,
@@ -431,6 +436,51 @@ export function createLearningHttpHandlers({
       );
     }
     if (!pathname.startsWith("/api/learning/v2/")) return false;
+
+    if (
+      /^\/api\/learning\/v2\/reports\/history(?:\/|$)/.test(pathname)
+    ) {
+      if (!legacyReportService) {
+        throw new LearningHttpError(
+          503,
+          "LEGACY_REPORT_UNAVAILABLE",
+          "历史报告暂不可用"
+        );
+      }
+      if (request.method !== "GET") {
+        throw new LearningHttpError(
+          405,
+          "LEGACY_REPORT_METHOD_NOT_ALLOWED",
+          "历史报告只支持只读查询"
+        );
+      }
+      if (LEGACY_REPORT_HISTORY_PATH.test(pathname)) {
+        sendJson(
+          response,
+          200,
+          legacyReportService.list(request.tenantContext)
+        );
+        return true;
+      }
+      const reportMatch = LEGACY_REPORT_DETAIL_PATH.exec(pathname);
+      if (reportMatch) {
+        sendJson(
+          response,
+          200,
+          legacyReportService.get(
+            request.tenantContext,
+            safeDecode(reportMatch[1]),
+            safeDecode(reportMatch[2])
+          )
+        );
+        return true;
+      }
+      throw new LearningHttpError(
+        404,
+        "LEGACY_REPORT_ROUTE_NOT_FOUND",
+        "历史报告接口不存在"
+      );
+    }
 
     if (RECORD_SESSIONS_PATH.test(pathname)) {
       if (request.method !== "GET") {

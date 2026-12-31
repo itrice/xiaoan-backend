@@ -4482,6 +4482,273 @@ const learningRecordVerificationInputSchema = {
   additionalProperties: false
 };
 
+const legacyReportTextbookScopeSchema = {
+  type: "object",
+  required: ["label", "grade", "semester", "note"],
+  properties: {
+    label: anyOfNullable({ type: "string" }),
+    grade: anyOfNullable({ type: "integer" }),
+    semester: anyOfNullable({ type: "string" }),
+    note: { type: "string" }
+  },
+  additionalProperties: false
+};
+
+const legacyReportSummarySchema = {
+  type: "object",
+  required: ["headline", "sentences", "nextStep"],
+  properties: {
+    headline: { type: "string" },
+    sentences: {
+      type: "array",
+      items: { type: "string" }
+    },
+    nextStep: anyOfNullable({ type: "string" })
+  },
+  additionalProperties: false
+};
+
+const legacyReportTotalsSchema = {
+  type: "object",
+  required: [
+    "mistakes",
+    "activeMistakes",
+    "masteredMistakes",
+    "relearningMistakes",
+    "attempts",
+    "correctAttempts",
+    "partialAttempts",
+    "incorrectAttempts",
+    "independentCorrectAttempts",
+    "hintDependentCorrectAttempts",
+    "hints"
+  ],
+  properties: {
+    mistakes: { type: "integer", minimum: 0 },
+    activeMistakes: { type: "integer", minimum: 0 },
+    masteredMistakes: { type: "integer", minimum: 0 },
+    relearningMistakes: { type: "integer", minimum: 0 },
+    attempts: { type: "integer", minimum: 0 },
+    correctAttempts: { type: "integer", minimum: 0 },
+    partialAttempts: { type: "integer", minimum: 0 },
+    incorrectAttempts: { type: "integer", minimum: 0 },
+    independentCorrectAttempts: { type: "integer", minimum: 0 },
+    hintDependentCorrectAttempts: { type: "integer", minimum: 0 },
+    hints: { type: "integer", minimum: 0 }
+  },
+  additionalProperties: false
+};
+
+const legacyReportRatesSchema = {
+  type: "object",
+  required: [
+    "accuracy",
+    "independentCorrectRate",
+    "hintDependencyRate",
+    "independentAnswerRate"
+  ],
+  properties: {
+    accuracy: anyOfNullable({ type: "number", minimum: 0, maximum: 1 }),
+    independentCorrectRate: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    }),
+    hintDependencyRate: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    }),
+    independentAnswerRate: anyOfNullable({
+      type: "number",
+      minimum: 0,
+      maximum: 1
+    })
+  },
+  additionalProperties: false
+};
+
+const legacyReportKnowledgePointSchema = {
+  type: "object",
+  required: [
+    "knowledgePoint",
+    "unit",
+    "unitTitle",
+    "teachingUnitNo",
+    "unitMatched",
+    "mistakes",
+    "activeMistakes",
+    "masteredMistakes",
+    "relearningMistakes",
+    "attempts",
+    "correctAttempts",
+    "independentCorrectAttempts",
+    "hintDependentAttempts",
+    "hints",
+    "mastery"
+  ],
+  properties: {
+    knowledgePoint: { type: "string" },
+    unit: anyOfNullable({ type: "string" }),
+    unitTitle: anyOfNullable({ type: "string" }),
+    teachingUnitNo: anyOfNullable({ type: "integer" }),
+    unitMatched: { type: "boolean" },
+    mistakes: { type: "integer", minimum: 0 },
+    activeMistakes: { type: "integer", minimum: 0 },
+    masteredMistakes: { type: "integer", minimum: 0 },
+    relearningMistakes: { type: "integer", minimum: 0 },
+    attempts: { type: "integer", minimum: 0 },
+    correctAttempts: { type: "integer", minimum: 0 },
+    independentCorrectAttempts: { type: "integer", minimum: 0 },
+    hintDependentAttempts: { type: "integer", minimum: 0 },
+    hints: { type: "integer", minimum: 0 },
+    mastery: anyOfNullable({ type: "integer", minimum: 0, maximum: 100 })
+  },
+  additionalProperties: false
+};
+
+const legacyReportMasteryChangeSchema = {
+  type: "object",
+  required: [
+    "knowledgePoint",
+    "previousStatus",
+    "nextStatus",
+    "outcome",
+    "independent",
+    "createdAt"
+  ],
+  properties: {
+    knowledgePoint: { type: "string" },
+    previousStatus: anyOfNullable({ type: "string" }),
+    nextStatus: anyOfNullable({ type: "string" }),
+    outcome: anyOfNullable({ type: "string" }),
+    independent: anyOfNullable({ type: "boolean" }),
+    createdAt: anyOfNullable({ type: "string", format: "date-time" })
+  },
+  additionalProperties: false
+};
+
+const legacyReportMasteryChangesSchema = {
+  type: "object",
+  required: ["toMastered", "toRelearning", "items"],
+  properties: {
+    toMastered: { type: "integer", minimum: 0 },
+    toRelearning: { type: "integer", minimum: 0 },
+    items: {
+      type: "array",
+      items: legacyReportMasteryChangeSchema
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportSchema = {
+  type: "object",
+  required: [
+    "reportType",
+    "periodKey",
+    "createdAt",
+    "snapshotStatus",
+    "textbookScope"
+  ],
+  properties: {
+    reportType: { type: "string", enum: ["daily", "weekly"] },
+    periodKey: { type: "string", format: "date" },
+    createdAt: { type: "string", format: "date-time" },
+    snapshotStatus: {
+      type: "string",
+      enum: ["available", "unavailable"]
+    },
+    textbookScope: legacyReportTextbookScopeSchema,
+    unavailableReason: {
+      type: "string",
+      enum: ["snapshot_payload_unavailable"]
+    },
+    period: {
+      type: "object",
+      required: ["from", "to"],
+      properties: {
+        from: anyOfNullable({ type: "string", format: "date-time" }),
+        to: anyOfNullable({ type: "string", format: "date-time" })
+      },
+      additionalProperties: false
+    },
+    hasData: { type: "boolean" },
+    insufficientData: { type: "boolean" },
+    dueCount: anyOfNullable({ type: "integer", minimum: 0 }),
+    summary: legacyReportSummarySchema,
+    totals: legacyReportTotalsSchema,
+    rates: legacyReportRatesSchema,
+    knowledgePoints: {
+      type: "array",
+      items: legacyReportKnowledgePointSchema
+    },
+    masteryChanges: legacyReportMasteryChangesSchema,
+    limitations: {
+      type: "array",
+      items: { type: "string" }
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportListSchema = {
+  type: "object",
+  required: [
+    "schemaVersion",
+    "childId",
+    "generatedAt",
+    "count",
+    "reports"
+  ],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    generatedAt: { type: "string", format: "date-time" },
+    count: { type: "integer", minimum: 0 },
+    reports: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "reportType",
+          "periodKey",
+          "createdAt",
+          "textbookLabel",
+          "snapshotStatus"
+        ],
+        properties: {
+          reportType: {
+            type: "string",
+            enum: ["daily", "weekly"]
+          },
+          periodKey: { type: "string", format: "date" },
+          createdAt: { type: "string", format: "date-time" },
+          textbookLabel: anyOfNullable({ type: "string" }),
+          snapshotStatus: {
+            type: "string",
+            enum: ["available", "unavailable"]
+          }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  additionalProperties: false
+};
+
+const legacyReportDetailSchema = {
+  type: "object",
+  required: ["schemaVersion", "childId", "generatedAt", "report"],
+  properties: {
+    schemaVersion: { const: 1 },
+    childId: { type: "string" },
+    generatedAt: { type: "string", format: "date-time" },
+    report: legacyReportSchema
+  },
+  additionalProperties: false
+};
+
 const learningRecordSessionPathParameter = {
   name: "sessionId",
   in: "path",
@@ -4684,7 +4951,9 @@ const components = {
     LearningRecordVerificationResult:
       learningRecordVerificationResultSchema,
     LearningRecordVerificationInput:
-      learningRecordVerificationInputSchema
+      learningRecordVerificationInputSchema,
+    LegacyReportList: legacyReportListSchema,
+    LegacyReportDetail: legacyReportDetailSchema
   }
 };
 
@@ -4952,6 +5221,64 @@ const paths = {
         }),
         400: errorResponse("时间范围无效"),
         401: errorResponse("需要有效的家庭会话")
+      }
+    }
+  },
+  "/api/learning/v2/reports/history": {
+    get: {
+      tags: ["学习", "反馈"],
+      summary: "只读列出当前孩子的历史报告快照",
+      description:
+        "只读返回当前家庭、当前孩子的旧版日报/周报快照元数据，按报告日期倒序排列。历史报告只来自 report_snapshots 保存事实，不读取当前题库或重新生成；损坏快照明确标记 snapshotStatus=unavailable。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "listLegacyLearningReports",
+      parameters: [familySessionHeader],
+      responses: {
+        200: {
+          ...jsonResponse("历史报告快照列表", ref("LegacyReportList")),
+          headers: privateDailyLearningHeaders
+        },
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能查看历史报告"),
+        404: errorResponse("当前家庭中没有选中的孩子"),
+        503: errorResponse("历史报告暂不可用")
+      }
+    }
+  },
+  "/api/learning/v2/reports/history/{reportType}/{periodKey}": {
+    get: {
+      tags: ["学习", "反馈"],
+      summary: "只读读取单份历史报告快照详情",
+      description:
+        "只读返回当前家庭、当前孩子已保存的一份旧版日报或周报。内容按保存时的教材与统计口径展示，不从当前题库存量补算；快照缺失或损坏时显式返回 snapshotStatus=unavailable。响应和错误均使用 Cache-Control: private, no-store。",
+      operationId: "getLegacyLearningReport",
+      parameters: [
+        familySessionHeader,
+        {
+          name: "reportType",
+          in: "path",
+          required: true,
+          description: "历史报告类型。",
+          schema: { type: "string", enum: ["daily", "weekly"] }
+        },
+        {
+          name: "periodKey",
+          in: "path",
+          required: true,
+          description: "历史报告归属日期 YYYY-MM-DD。",
+          schema: { type: "string", format: "date" }
+        }
+      ],
+      responses: {
+        200: {
+          ...jsonResponse("历史报告快照详情", ref("LegacyReportDetail")),
+          headers: privateDailyLearningHeaders
+        },
+        400: errorResponse("报告类型或日期格式非法"),
+        401: errorResponse("需要有效的家长会话"),
+        403: errorResponse("当前身份不能查看历史报告"),
+        404: errorResponse("当前孩子或历史报告不存在"),
+        405: errorResponse("历史报告接口只支持只读查询"),
+        503: errorResponse("历史报告暂不可用")
       }
     }
   },
@@ -9411,7 +9738,7 @@ const INFO_DESCRIPTION = [
 
 export function buildOpenApiDocument({
   baseUrl = "/",
-  version = "0.39.0"
+  version = "0.40.0"
 } = {}) {
   return {
     openapi: "3.1.0",

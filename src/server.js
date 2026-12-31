@@ -85,6 +85,7 @@ import {
 } from "./vocab/schedule.js";
 import { createLearningService } from "./learning/service.js";
 import { createDailyLearningDetailService } from "./learning/daily-detail.js";
+import { createLegacyReportHistoryService } from "./learning/legacy-reports.js";
 import { createLearningHttpHandlers } from "./learning/http.js";
 import { createLearningPageService } from "./learning/pages.js";
 import { createCompanionMemoryService } from "./companion/memory-service.js";
@@ -165,10 +166,14 @@ const dailyLearningDetailService = createDailyLearningDetailService({
     process.env.LEARNING_AGENT_SERVICE_TOKEN ||
     ""
 });
+const legacyReportHistoryService = createLegacyReportHistoryService({
+  repository
+});
 const learningPageService = createLearningPageService({ repository });
 const learningHttpHandlers = createLearningHttpHandlers({
   service: learningService,
   dailyDetailService: dailyLearningDetailService,
+  legacyReportService: legacyReportHistoryService,
   pageService: learningPageService,
   vocabAudioCatalog,
   vocabAudioGeneration,
@@ -1207,9 +1212,13 @@ async function handleTenantApi(request, response, url) {
     );
   const privateLearningRecordPath =
     /^\/api\/learning\/v2\/record-sessions(?:\/|$)/.test(url.pathname);
+  const privateLegacyReportPath =
+    /^\/api\/learning\/v2\/reports\/history(?:\/|$)/.test(url.pathname);
   if (
     !request.tenantContext &&
-    (privateParentLearningPath || privateLearningRecordPath) &&
+    (privateParentLearningPath ||
+      privateLearningRecordPath ||
+      privateLegacyReportPath) &&
     String(request.headers["x-platform-session"] || "").trim()
   ) {
     resolvePlatformAdminContext({
@@ -1224,11 +1233,15 @@ async function handleTenantApi(request, response, url) {
       403,
       isDailyDetail
         ? "平台管理员不能绕过家庭授权查看学习明细"
-        : "平台管理员不能绕过家庭授权查看学习记录",
+        : privateLegacyReportPath
+          ? "平台管理员不能绕过家庭授权查看历史报告"
+          : "平台管理员不能绕过家庭授权查看学习记录",
       {
         code: isDailyDetail
           ? "LEARNING_DAILY_DETAIL_FORBIDDEN"
-          : "LEARNING_RECORD_FORBIDDEN"
+          : privateLegacyReportPath
+            ? "LEGACY_REPORT_FORBIDDEN"
+            : "LEARNING_RECORD_FORBIDDEN"
       }
     );
   }
@@ -5058,6 +5071,8 @@ const server = http.createServer(async (request, response) => {
         );
       const privateLearningRecordPath =
         /^\/api\/learning\/v2\/record-sessions(?:\/|$)/.test(url.pathname);
+      const privateLegacyReportPath =
+        /^\/api\/learning\/v2\/reports\/history(?:\/|$)/.test(url.pathname);
       sendJson(
         response,
         status,
@@ -5067,7 +5082,9 @@ const server = http.createServer(async (request, response) => {
         },
         {
           cacheControl:
-            privateParentLearningPath || privateLearningRecordPath
+            privateParentLearningPath ||
+            privateLearningRecordPath ||
+            privateLegacyReportPath
             ? "private, no-store"
             : "no-store"
         }
